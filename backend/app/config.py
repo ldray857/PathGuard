@@ -27,6 +27,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    demo_replay: bool = False
     data_mode: Literal["mock", "postgres"] = "mock"
     database_url: str = "postgresql://sw_backend:pathguard_123@127.0.0.1:5432/PathGuard"
     simulation_default_speed: float = 30.0

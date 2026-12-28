@@ -264,6 +264,7 @@ export interface HealthEvent {
 }
 
 export interface SimulationState {
+  playback_enabled: boolean
   status: SimulationStatus
   speed: number
   current_index: number

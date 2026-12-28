@@ -177,7 +177,7 @@ function milestonePercent(idx: number): string {
               :title="`跳转至 ${ms.time} ${ms.label}`"
               @click="jumpMilestone(ms.index)"
             >
-              <span class="tabular font-mono">{{ ms.time.slice(3, 8) }}</span>
+              <span class="tabular font-mono">{{ ms.time }}</span>
               <span>{{ ms.label }}</span>
             </button>
           </div>

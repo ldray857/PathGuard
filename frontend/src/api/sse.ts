@@ -37,7 +37,7 @@ export class PathGuardSseClient {
     }
 
     const forward = (eventName: string) => (ev: MessageEvent) => {
-      if (!ev.data) return
+      if (this.es !== es || !ev.data) return
       try {
         const parsed = JSON.parse(ev.data)
         this.handlers.onEvent(eventName, parsed)
@@ -53,7 +53,7 @@ export class PathGuardSseClient {
     es.onmessage = forward('message')
 
     es.onerror = () => {
-      if (this.manuallyClosed) return
+      if (this.es !== es || this.manuallyClosed) return
       es.close()
       this.es = null
       this.scheduleReconnect()

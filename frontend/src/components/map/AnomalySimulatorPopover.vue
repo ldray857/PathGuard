@@ -33,7 +33,7 @@ function trigger(type: InjectionType) {
         </div>
         <div>
           <h3 class="text-sm font-bold text-pg-ink">异常事件模拟</h3>
-          <p class="text-[11px] text-pg-ink-subtle">实时注入测试事件并观察分级联动</p>
+          <p class="text-[11px] text-pg-ink-subtle">{{ isOffline ? '已断联，请先恢复手表连接' : '跳转时间轴将清除临时注入的事件' }}</p>
         </div>
       </div>
       <button
@@ -51,6 +51,7 @@ function trigger(type: InjectionType) {
       <button
         type="button"
         class="apple-press flex items-center gap-3 rounded-2xl border border-violet-200/80 bg-violet-50/70 p-3 text-left transition-colors hover:bg-violet-100/70"
+        :disabled="isOffline" :class="{ 'opacity-50': isOffline }"
         @click="trigger('drift')"
       >
         <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
@@ -95,7 +96,8 @@ function trigger(type: InjectionType) {
         <button
           type="button"
           class="apple-press flex flex-col items-start gap-2 rounded-2xl border border-red-200 bg-red-50/80 p-3 text-left transition-colors hover:bg-red-100/80"
-          @click="trigger('sos')"
+          :disabled="isOffline" :class="{ 'opacity-50': isOffline }"
+        @click="trigger('sos')"
         >
           <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-red-600 text-white shadow-sm">
             <Siren class="h-4 w-4" aria-hidden="true" />
@@ -109,7 +111,8 @@ function trigger(type: InjectionType) {
         <button
           type="button"
           class="apple-press flex flex-col items-start gap-2 rounded-2xl border border-orange-200 bg-orange-50/80 p-3 text-left transition-colors hover:bg-orange-100/80"
-          @click="trigger('fall')"
+          :disabled="isOffline" :class="{ 'opacity-50': isOffline }"
+        @click="trigger('fall')"
         >
           <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-orange-500 text-white shadow-sm">
             <Activity class="h-4 w-4" aria-hidden="true" />
@@ -125,6 +128,7 @@ function trigger(type: InjectionType) {
       <button
         type="button"
         class="apple-press flex items-center gap-3 rounded-2xl border border-zju-200 bg-zju-50/80 p-3 text-left transition-colors hover:bg-zju-100/70"
+        :disabled="isOffline" :class="{ 'opacity-50': isOffline }"
         @click="trigger('return_corridor')"
       >
         <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zju-800 text-white shadow-sm">
@@ -132,7 +136,7 @@ function trigger(type: InjectionType) {
         </div>
         <div class="min-w-0">
           <div class="text-xs font-bold text-zju-950">模拟回归习惯走廊</div>
-          <div class="mt-0.5 text-[11px] text-zju-800/80">连续 3 个有效点回到走廊并自动解除</div>
+          <div class="mt-0.5 text-[11px] text-zju-800/80">连续 3 点回归，仅一级偏离自动解除</div>
         </div>
       </button>
     </div>

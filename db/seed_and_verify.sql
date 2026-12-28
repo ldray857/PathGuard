@@ -119,7 +119,16 @@ BEGIN
         FROM generate_series(0, 15) AS s;
     END LOOP;
 
-    -- 清理历史样本灌入产生的派生状态（保留 5 趟样本行程）
+    -- 待审核的绕行样本，西侧最大偏移 32 米，不改变默认 5 趟已确认样本。
+    v_t0 := '2026-12-27 08:30:00+08';
+    INSERT INTO sw.trip(binding_id,trip_id,route_name,started_at,ended_at)
+    VALUES(1001,8,'早市路线',v_t0,v_t0+interval '15 minutes');
+    INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
+    SELECT 1001,8,v_t0+s*interval '30 seconds',v_t0+s*interval '30 seconds',
+           public.ST_SetSRID(public.ST_MakePoint(v_ox-200-32*sin(pi()*s/30.0),v_oy-300+20*s),4549),91
+    FROM generate_series(0,30) s ORDER BY s;
+
+    -- 清理历史样本灌入产生的派生状态
     DELETE FROM sw.task_candidate;
     DELETE FROM sw.assist_task;
     DELETE FROM sw.alert_history;
@@ -557,7 +566,7 @@ BEGIN
     IF v_action <> 'auto_resolved' THEN RAISE EXCEPTION '连续 3 点返回应记录 auto_resolved，实际=%', v_action; END IF;
     RAISE NOTICE '[RULE PASS] 一级偏离连续 3 点返回后已自动关闭 (auto_resolved)';
 
-    -- 4.3 恢复整洁的小河直街演示基线（仅保留 trip 1..6 与对应的 181 点历史）
+    -- 4.3 恢复整洁的小河直街演示基线（保留历史样本及 trip 6 的 181 点）
     DELETE FROM sw.location_log WHERE binding_id = 1001 AND trip_id = 7;
     DELETE FROM sw.trip WHERE binding_id = 1001 AND trip_id = 7;
     DELETE FROM sw.task_candidate;

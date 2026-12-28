@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from app.auth import resolve_current_user, resolve_stream_user
 from app.config import get_settings
 from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS
+from app.operations import operations
 from app.repositories.base import PathGuardRepository
 from app.repositories.mock_repo import MockPathGuardRepository
 from app.repositories.postgres_repo import PostgresPathGuardRepository
@@ -40,6 +41,7 @@ from app.schemas import (
     TaskFeedbackRequest,
     TracksResponse,
 )
+from app.services.replay import PostgresReplay
 from app.services.simulator import TrajectorySimulator
 from app.sse import SSEBroadcaster
 
@@ -54,7 +56,11 @@ class AppContainer:
         self.mock_repo: MockPathGuardRepository | None = None
         self.simulator: TrajectorySimulator | None = None
         if self.settings.data_mode == "postgres":
-            self.repo: PathGuardRepository = PostgresPathGuardRepository(self.settings.database_url)
+            self.repo: PathGuardRepository = PostgresPathGuardRepository(self.settings.database_url, demo_replay=self.settings.demo_replay)
+            if self.settings.demo_replay:
+                self.simulator = TrajectorySimulator(
+                    PostgresReplay(self.settings.database_url), self.broadcaster, self.settings.simulation_default_speed
+                )
         else:
             mock_repo = MockPathGuardRepository()
             self.mock_repo = mock_repo
@@ -73,6 +79,8 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
+            if container.simulator is not None:
+                await container.simulator.initialize()
             yield
         finally:
             if container.simulator is not None:
@@ -85,6 +93,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.container = container
+    if isinstance(container.repo, PostgresPathGuardRepository):
+        app.include_router(operations(container.repo, container.broadcaster, container.simulator))
 
     app.add_middleware(
         CORSMiddleware,
@@ -311,8 +321,12 @@ def create_app() -> FastAPI:
         response_model=ConcurrentAcceptDemoResponse,
         tags=["tasks"],
     )
-    async def concurrent_accept_demo(task_id: int, repo: RepoDep) -> ConcurrentAcceptDemoResponse:
-        """演示网格员 301 与 302 并发抢单（保证仅一人成功）。"""
+    async def concurrent_accept_demo(task_id: int, repo: RepoDep, user: CurrentUserDep) -> ConcurrentAcceptDemoResponse:
+        """以两名受邀网格员演示并发接单。"""
+        if user.role not in ("elder", "family") or "location" not in await repo.get_user_effective_permissions(user):
+            raise HTTPException(403, "仅老人或获定位授权的家属可运行抢单演示")
+        if not any(t.task_id == task_id and not t.end_time and not t.assignee_id for t in await repo.list_tasks(user)):
+            raise HTTPException(409, "没有可操作的待接单任务")
         result = await repo.concurrent_accept_demo(task_id)
         await container.broadcaster.publish_per_user(
             "task",
@@ -336,34 +350,54 @@ def create_app() -> FastAPI:
     # 模拟回放控制与 SSE 流
     # ------------------------------------------------------------------
 
+    async def visible_state(user: DemoUserOut, state: SimulationStateOut) -> SimulationStateOut:
+        if user.role in ("elder", "family"):
+            scopes = await container.repo.get_user_effective_permissions(user)
+            if "location" in scopes:
+                if "alert" not in scopes:
+                    return state.model_copy(update={"active_alert_level": None})
+                if container.settings.data_mode == "postgres":
+                    # 接单、确认平安和 SOS 可以在暂停期间改变告警。
+                    alerts = await container.repo.list_alerts(user, DEMO_ELDER_ID)
+                    level = next((a.level for a in alerts if a.status == "open"), None)
+                    return state.model_copy(update={"active_alert_level": level})
+                return state
+        return state.model_copy(update={
+            "in_corridor": None, "in_circular_fence": None, "distance_to_home_m": None,
+            "distance_to_corridor_m": None, "distance_to_danger_m": None, "active_alert_level": None,
+            "last_reported_at": None, "offline": False, "corridor_area_m2": 0.0,
+        })
+
     @app.get("/api/simulation/state", response_model=SimulationStateOut, tags=["simulation"])
-    async def get_simulation_state() -> SimulationStateOut:
+    async def get_simulation_state(user: CurrentUserDep) -> SimulationStateOut:
         """获取当前模拟回放状态。"""
         if container.simulator is None:
             return SimulationStateOut(
-                status="idle",
+                playback_enabled=False, status="idle",
                 speed=container.settings.simulation_default_speed,
                 current_index=0,
                 total_points=SIM_TOTAL_POINTS,
                 circular_fence_area_m2=1_188_228.88,
                 corridor_area_m2=0.0,
             )
-        return container.simulator.get_state()
+        return await visible_state(user, container.simulator.get_state())
 
     @app.post("/api/simulation/control", response_model=SimulationStateOut, tags=["simulation"])
-    async def control_simulation(payload: SimulationControlRequest) -> SimulationStateOut:
+    async def control_simulation(payload: SimulationControlRequest, user: CurrentUserDep) -> SimulationStateOut:
         """控制模拟轨迹回放（start/pause/resume/reset/step/seek）。"""
         if container.simulator is None:
             raise HTTPException(status_code=501, detail="postgres 模式下请通过数据写入脚本推送轨迹")
-        return await container.simulator.control(payload)
+        return await visible_state(user, await container.simulator.control(payload))
 
     @app.post("/api/simulation/inject", response_model=ActionMessageResponse, tags=["simulation"])
-    async def inject_simulation_event(payload: SimulationInjectRequest) -> ActionMessageResponse:
+    async def inject_simulation_event(payload: SimulationInjectRequest, user: CurrentUserDep) -> ActionMessageResponse:
         """注入演示事件（drift/disconnect/reconnect/sos/fall/return_corridor）。"""
         if container.simulator is None:
             raise HTTPException(status_code=501, detail="postgres 模式下请通过数据写入脚本注入事件")
+        if user.role not in ("elder", "family") or "location" not in await container.repo.get_user_effective_permissions(user):
+            raise HTTPException(status_code=403, detail="仅老人或已授权定位的家属可注入演示事件")
         message, state = await container.simulator.inject(payload)
-        return ActionMessageResponse(ok=True, message=message, data=state.model_dump(mode="json"))
+        return ActionMessageResponse(ok=True, message=message, data=(await visible_state(user, state)).model_dump(mode="json"))
 
     @app.get("/api/stream", tags=["stream"])
     async def stream_events(user: StreamUserDep) -> StreamingResponse:
@@ -374,7 +408,7 @@ def create_app() -> FastAPI:
             try:
                 init_state: dict[str, Any]
                 if container.simulator is not None:
-                    init_state = container.simulator.get_state().model_dump(mode="json")
+                    init_state = container.simulator.public_progress()
                 else:
                     init_state = {"status": "idle", "total_points": SIM_TOTAL_POINTS, "elder_id": DEMO_ELDER_ID}
                 yield container.broadcaster.format_sse("status", {"user_id": user.user_id, "simulation": init_state})

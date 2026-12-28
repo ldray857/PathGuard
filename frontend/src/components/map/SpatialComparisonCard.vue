@@ -11,7 +11,7 @@ const corridorAreaM2 = computed(() => {
   if (store.simState?.corridor_area_m2) return store.simState.corridor_area_m2
   const feats = store.overview?.habit_corridors?.features ?? []
   const total = feats.reduce((sum, f) => sum + (Number(f.properties?.area_m2) || 0), 0)
-  return total > 0 ? total : 18700
+  return total
 })
 
 const circleAreaM2 = computed(() => {
@@ -23,12 +23,12 @@ const circleAreaM2 = computed(() => {
 })
 
 const areaRatio = computed(() => {
-  if (corridorAreaM2.value <= 0) return 63
+  if (corridorAreaM2.value <= 0) return 0
   return circleAreaM2.value / corridorAreaM2.value
 })
 
 const corridorBarPct = computed(() => {
-  if (circleAreaM2.value <= 0) return 2
+  if (circleAreaM2.value <= 0 || !corridorAreaM2.value) return 0
   return Math.max(3, Math.min(100, (corridorAreaM2.value / circleAreaM2.value) * 100))
 })
 
@@ -75,9 +75,9 @@ const showComparisonValues = computed(() => {
 
     <!-- Key Reduction Highlight -->
     <div class="mt-3 flex items-center justify-between rounded-2xl bg-zju-50/80 px-3.5 py-2.5 border border-zju-100">
-      <span class="text-xs font-medium text-zju-900">守护范围精准缩减</span>
+      <span class="text-xs font-medium text-zju-900">圆形围栏面积 / 走廊面积</span>
       <span class="tabular font-mono text-base font-bold text-zju-800">
-        {{ areaRatio > 1 ? areaRatio.toFixed(1) : '63.0' }} 倍
+        {{ areaRatio ? areaRatio.toFixed(1) + ' 倍' : '暂无可用走廊' }}
       </span>
     </div>
 
@@ -120,7 +120,7 @@ const showComparisonValues = computed(() => {
           </div>
         </div>
         <div class="rounded-2xl bg-pg-canvas px-3 py-2.5 border border-pg-border/70">
-          <div class="text-[11px] text-pg-ink-subtle">距临水禁入区</div>
+          <div class="text-[11px] text-pg-ink-subtle">距最近风险区</div>
           <div
             class="tabular mt-0.5 font-mono text-sm font-bold"
             :class="distanceToDanger != null && distanceToDanger <= 15 ? 'text-red-600' : 'text-pg-ink'"

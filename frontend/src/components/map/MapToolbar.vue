@@ -30,12 +30,12 @@ const areaRatioText = computed(() => {
       (sum, f) => sum + (Number(f.properties?.area_m2) || 0),
       0
     ) ??
-    18700
+    0
   const circleArea =
     store.simState?.circular_fence_area_m2 ??
     store.overview?.circular_fence?.area_m2 ??
     Math.PI * 615 * 615
-  if (cArea <= 0) return '63x'
+  if (cArea <= 0) return '—'
   return `${Math.round(circleArea / cArea)}x`
 })
 
@@ -117,6 +117,7 @@ function onBasemapChange(next: BasemapId) {
 
       <!-- Anomaly Simulator toggle button -->
       <button
+        v-if="store.simState?.playback_enabled && (store.currentRole === 'elder' || (store.currentRole === 'family' && store.permissions.can_view_location))"
         type="button"
         class="apple-press inline-flex h-10 items-center gap-2 rounded-full px-3.5 text-xs font-semibold transition-all"
         :class="

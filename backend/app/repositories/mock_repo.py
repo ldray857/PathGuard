@@ -380,7 +380,7 @@ class MockPathGuardRepository:
 
     def _has_active_grant(self, user_id: int, elder_id: int, scope: AccessScope, at: datetime | None = None) -> bool:
         """检查用户是否持有指定老人某范围的有效授权。"""
-        check_time = at or self._current_sim_time or datetime(2026, 12, 28, 8, 0, 0, tzinfo=BEIJING_TZ)
+        check_time = at or self._current_sim_time or self._trajectory[0].recorded_at
         for grant in self._access_grants:
             if grant.elder_id != elder_id or grant.user_id != user_id or grant.scope != scope:
                 continue
@@ -1362,7 +1362,7 @@ class MockPathGuardRepository:
         target = self._user_map.get(payload.user_id)
         if target is None:
             raise HTTPException(status_code=404, detail=f"未找到目标用户: {payload.user_id}")
-        valid_from = payload.valid_from or datetime(2026, 12, 1, 0, 0, 0, tzinfo=BEIJING_TZ)
+        valid_from = payload.valid_from or self._current_sim_time or self._trajectory[0].recorded_at
         # 若已存在同一主键授权则更新有效期
         for grant in self._access_grants:
             if grant.elder_id == elder_id and grant.user_id == payload.user_id and grant.scope == payload.scope:
@@ -1475,7 +1475,7 @@ class MockPathGuardRepository:
             if alert.status == "closed":
                 return self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
 
-            now = self._current_sim_time or datetime(2026, 12, 28, 8, 30, 0, tzinfo=BEIJING_TZ)
+            now = self._current_sim_time or self._trajectory[0].recorded_at
             alert.status = "closed"
             alert.updated_at = now
             self._record_history(alert, now, "confirm_safe", user.user_id, f"{user.name}已确认平安")
@@ -1521,7 +1521,7 @@ class MockPathGuardRepository:
             elder = self._get_elder_or_404(elder_id)
             if user is not None and (user.role != "elder" or elder.user_id != user.user_id):
                 raise HTTPException(status_code=403, detail="仅老人本人设备可主动上报 SOS/跌倒事件")
-            ts = recorded_at or self._current_sim_time or datetime(2026, 12, 28, 8, 18, 0, tzinfo=BEIJING_TZ)
+            ts = recorded_at or self._current_sim_time or self._trajectory[0].recorded_at
             label = "一键 SOS 求助" if event_type == "sos" else "检测到跌倒"
             self._health_events.append(
                 _HealthEventRecord(
@@ -1578,7 +1578,7 @@ class MockPathGuardRepository:
             if existing is not None:
                 raise HTTPException(status_code=409, detail="该告警已有进行中的协助任务")
 
-            now = self._current_sim_time or datetime(2026, 12, 28, 8, 18, 0, tzinfo=BEIJING_TZ)
+            now = self._current_sim_time or self._trajectory[0].recorded_at
             task = self._create_assist_task_internal(alert, requested_by=user.user_id, created_at=now)
             if task is None:
                 raise HTTPException(status_code=409, detail="无可用定位或同社区无值班网格员")
@@ -1596,7 +1596,7 @@ class MockPathGuardRepository:
         if task.assignee_id is not None:
             raise HTTPException(status_code=409, detail="该任务已被其他网格员接单")
 
-        now = self._current_sim_time or datetime(2026, 12, 28, 8, 20, 0, tzinfo=BEIJING_TZ)
+        now = self._current_sim_time or self._trajectory[0].recorded_at
         task.assignee_id = worker.user_id
         task.accepted_at = now
         alert = self._get_alert_by_id(task.alert_id)
@@ -1655,7 +1655,7 @@ class MockPathGuardRepository:
             task.result = result
             alert = self._get_alert_by_id(task.alert_id)
             if alert is not None:
-                now = self._current_sim_time or datetime(2026, 12, 28, 8, 25, 0, tzinfo=BEIJING_TZ)
+                now = self._current_sim_time or self._trajectory[0].recorded_at
                 self._record_history(alert, now, "feedback", user.user_id, f"{user.name}反馈：{result}")
             return self._build_task_out(user, task)
 

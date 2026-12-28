@@ -32,7 +32,7 @@ const batteryText = computed(() => {
   return typeof b === 'number' ? `${b}%` : '--'
 })
 
-const activeLevel = computed(() => store.activeAlert?.level ?? store.simState?.active_alert_level ?? null)
+const activeLevel = computed(() => store.activeAlert?.level ?? null)
 const activeLevelMeta = computed(() => (activeLevel.value ? ALERT_LEVEL_META[activeLevel.value] : null))
 
 const alertTone = computed(() => {
@@ -67,14 +67,14 @@ const alertTone = computed(() => {
           </h1>
           <StatusPill
             :tone="store.dataMode === 'postgres' ? 'zju' : 'warning'"
-            :title="store.dataMode === 'postgres' ? '已连接 PostgreSQL 16 + PostGIS' : '当前运行于内置模拟模式'"
+            :title="store.dataMode === 'postgres' ? '已连接 PostgreSQL + PostGIS' : '当前运行于内置模拟模式'"
           >
             <Database class="h-3 w-3" aria-hidden="true" />
             <span class="font-mono text-[10px]">{{ store.dataMode === 'postgres' ? 'PostGIS' : 'MOCK' }}</span>
           </StatusPill>
         </div>
         <p class="hidden truncate text-[11px] text-pg-ink-subtle sm:block">
-          杭州小河直街 · 个人时空习惯走廊守护台
+          杭州小河直街 · 模拟数据 · 北京时间
         </p>
       </div>
     </div>

@@ -35,7 +35,7 @@ const hasOpenTask = computed(() => {
 
 const sortedHistory = computed(() => {
   return [...store.alertHistory].sort((a, b) => {
-    return new Date(b.changed_at).getTime() - new Date(a.changed_at).getTime()
+    return new Date(b.changed_at).getTime() - new Date(a.changed_at).getTime() || b.history_id - a.history_id
   })
 })
 </script>

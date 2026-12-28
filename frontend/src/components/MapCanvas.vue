@@ -252,6 +252,10 @@ function syncFamiliarPlaces() {
 
 function syncTracks() {
   groups.tracks.clearLayers()
+  if (store.sampleLine && store.overview?.permissions?.can_view_location) {
+    L.geoJSON(store.sampleLine, { style: { color: '#7c3aed', weight: 5, dashArray: '8 5' } })
+      .bindTooltip('历史行程预览').addTo(groups.tracks)
+  }
   if (!store.layers.tracks || !store.tracks) return
 
   if (store.tracks.line) {
@@ -520,6 +524,7 @@ onMounted(() => {
   map.on('click', (e: L.LeafletMouseEvent) => {
     if (store.pickPlaceMode) {
       store.pickedCoord = { lon: e.latlng.lng, lat: e.latlng.lat }
+      if (store.activeTab === 'manage') store.pickPlaceMode = false
       store.notify(`已拾取坐标：${e.latlng.lng.toFixed(5)}, ${e.latlng.lat.toFixed(5)}`, 'success')
       return
     }
@@ -562,6 +567,7 @@ watch(
   () => [
     store.overview,
     store.tracks,
+    store.sampleLine,
     store.mapLayers,
     store.tasks,
     store.activeAlert,
@@ -632,7 +638,7 @@ watch(
         class="apple-glass-strong absolute left-1/2 top-16 z-[450] flex -translate-x-1/2 items-center gap-2.5 rounded-full border-zju-300 px-4 py-2 text-xs font-semibold text-zju-900"
       >
         <Crosshair class="h-4 w-4 text-zju-800" aria-hidden="true" />
-        <span>点击地图任意位置拾取常去地点坐标</span>
+        <span>点击地图选取位置</span>
         <button
           type="button"
           class="apple-press ml-1 flex h-6 w-6 items-center justify-center rounded-full bg-zju-50 text-zju-800 hover:bg-zju-100"
@@ -675,7 +681,7 @@ watch(
     <!-- Bottom Floating Stack: RLS Card (when active) + Floating Playback Capsule -->
     <div class="pointer-events-none absolute inset-x-4 bottom-4 z-[420] flex flex-col items-center gap-3 pr-12 sm:pr-14">
       <RlsMaskCard />
-      <PlaybackDock />
+      <PlaybackDock v-if="store.simState?.playback_enabled" />
     </div>
   </div>
 </template>

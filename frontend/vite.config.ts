@@ -15,7 +15,7 @@ export default defineConfig({
     strictPort: false,
     proxy: {
       '/api/stream': {
-        target: 'http://127.0.0.1:8000',
+        target: process.env.PATHGUARD_API || 'http://127.0.0.1:8000',
         changeOrigin: true,
         ws: false,
         configure: (proxy) => {
@@ -31,7 +31,7 @@ export default defineConfig({
         }
       },
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: process.env.PATHGUARD_API || 'http://127.0.0.1:8000',
         changeOrigin: true
       }
     }

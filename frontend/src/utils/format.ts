@@ -169,6 +169,7 @@ export function formatTimeShort(iso: string | null | undefined): string {
     return m ? m[1] : iso
   }
   return d.toLocaleTimeString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
     hour12: false,
     hour: '2-digit',
     minute: '2-digit',
@@ -180,9 +181,8 @@ export function formatDateTimeCompact(iso: string | null | undefined): string {
   if (!iso) return '无记录'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return `${mm}-${dd} ${formatTimeShort(iso)}`
+  const day = d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(5)
+  return day + ' ' + formatTimeShort(iso)
 }
 
 export function formatMeters(m: number | null | undefined): string {

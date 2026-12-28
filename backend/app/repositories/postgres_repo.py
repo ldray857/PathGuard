@@ -74,17 +74,18 @@ class PostgresPathGuardRepository:
     walkway, worker_location, alert, alert_history, assist_task, task_candidate。
     """
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, *, demo_replay: bool = False) -> None:
         """初始化数据库连接配置。
 
         Args:
             database_url: PostgreSQL 连接字符串。
         """
         self._database_url = database_url
+        self.demo_replay = demo_replay
         self._fallback_users = {u.user_id: u for u in get_demo_users()}
 
     @asynccontextmanager
-    async def _scoped_cursor(
+    async def scoped_cursor(
         self,
         user: DemoUserOut,
     ) -> AsyncIterator[psycopg.AsyncCursor[dict[str, Any]]]:
@@ -114,7 +115,7 @@ class PostgresPathGuardRepository:
     async def list_users(self) -> list[DemoUserOut]:
         """查询 app_user 表获取演示用户列表。"""
         admin = self._fallback_users[501]
-        async with self._scoped_cursor(admin) as cur:
+        async with self.scoped_cursor(admin) as cur:
             await cur.execute(
                 """
                 SELECT u.user_id, u.name, u.role, u.community, e.elder_id
@@ -143,7 +144,7 @@ class PostgresPathGuardRepository:
             return ["location", "tracks", "alert", "assist", "health", "manage_access", "sos"]
         if user.role == "admin":
             return ["manage_users", "manage_devices", "manage_public_map"]
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             if user.role == "worker":
                 await cur.execute("SELECT sw.fn_can_view_elder_latest(%s) AS can_loc", (DEMO_ELDER_ID,))
                 row = await cur.fetchone()
@@ -157,8 +158,8 @@ class PostgresPathGuardRepository:
                 FROM sw.care_access
                 WHERE elder_id = %s
                   AND user_id = %s
-                  AND valid_from <= now()
-                  AND (valid_until IS NULL OR valid_until > now())
+                  AND valid_from <= sw.business_time()
+                  AND (valid_until IS NULL OR valid_until > sw.business_time())
                 """,
                 (DEMO_ELDER_ID, user.user_id),
             )
@@ -169,7 +170,7 @@ class PostgresPathGuardRepository:
 
     async def list_elders(self, user: DemoUserOut) -> list[ElderSummaryOut]:
         """查询 elder / device_binding / device 可见老人列表（网格员不读取绑定表）。"""
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             if user.role == "worker":
                 await cur.execute(
                     """
@@ -221,7 +222,7 @@ class PostgresPathGuardRepository:
 
     async def get_elder_overview(self, user: DemoUserOut, elder_id: int) -> ElderOverviewOut:
         """通过 security_invoker = true 视图获取老人总览（严格按角色与授权裁剪）。"""
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             if user.role == "worker":
                 await cur.execute(
                     """
@@ -290,7 +291,7 @@ class PostgresPathGuardRepository:
                         battery,
                         quality_flag,
                         ST_AsGeoJSON(ST_Transform(geom, %s)) AS geom_json,
-                        (now() - last_reported_at) > interval '2 minutes' AS offline
+                        (sw.business_time() - last_reported_at) > interval '2 minutes' AS offline
                     FROM sw.v_elder_latest_state
                     WHERE elder_id = %s
                     """,
@@ -431,7 +432,7 @@ class PostgresPathGuardRepository:
         if user.role in ("worker", "doctor", "admin"):
             raise HTTPException(status_code=403, detail="当前角色无权查看历史轨迹")
 
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             if user.role == "family":
                 await cur.execute("SELECT sw.fn_has_care_scope(%s, 'location') AS ok", (elder_id,))
                 ok_row = await cur.fetchone()
@@ -482,7 +483,7 @@ class PostgresPathGuardRepository:
             if qflag == "valid":
                 valid_count += 1
                 line_coords.append(list(geom.coordinates))
-                if not bool(r["in_corridor"]):
+                if r["distance_to_corridor_m"] is not None and not bool(r["in_corridor"]):
                     outside_corridor += 1
             elif qflag == "pending":
                 pending_count += 1
@@ -541,7 +542,7 @@ class PostgresPathGuardRepository:
 
     async def get_map_layers(self, user: DemoUserOut) -> MapLayersResponse:
         """读取 danger_zone、walkway 与 worker_location 公共地图图层（医生不查网格员位置）。"""
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 SELECT zone_id, COALESCE(name, zone_type) AS name, zone_type, is_forbidden,
@@ -638,7 +639,7 @@ class PostgresPathGuardRepository:
         payload: FamiliarPlaceCreate,
     ) -> FamiliarPlaceOut:
         """向 familiar_place 插入常去地点（ST_Transform WGS84 -> EPSG:4549）。"""
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 INSERT INTO sw.familiar_place (elder_id, created_by, name, place_type, geom, radius_m)
@@ -680,7 +681,7 @@ class PostgresPathGuardRepository:
 
     async def delete_familiar_place(self, user: DemoUserOut, place_id: int) -> None:
         """删除自建常去地点。"""
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 "DELETE FROM sw.familiar_place WHERE place_id = %s RETURNING place_id",
                 (place_id,),
@@ -697,7 +698,7 @@ class PostgresPathGuardRepository:
         """更新老人自动协助开关（仅老人本人）。"""
         if user.role != "elder":
             raise HTTPException(status_code=403, detail="仅老人本人可更新自动协助设置")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 "UPDATE sw.elder SET auto_assist_enabled = %s WHERE elder_id = %s RETURNING elder_id",
                 (auto_assist_enabled, elder_id),
@@ -711,7 +712,7 @@ class PostgresPathGuardRepository:
         """查询 care_access 授权记录。"""
         if user.role not in ("elder", "family", "doctor"):
             raise HTTPException(status_code=403, detail="无权查看照护授权记录")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 SELECT ca.elder_id, ca.user_id, u.name AS user_name, u.role AS user_role,
@@ -746,11 +747,11 @@ class PostgresPathGuardRepository:
         """新增或更新 care_access 授权（仅老人本人）。"""
         if user.role != "elder":
             raise HTTPException(status_code=403, detail="仅老人本人可修改授权")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 INSERT INTO sw.care_access (elder_id, user_id, scope, valid_from, valid_until)
-                VALUES (%s, %s, %s, COALESCE(%s, now()), %s)
+                VALUES (%s, %s, %s, COALESCE(%s, sw.business_time()), %s)
                 ON CONFLICT (elder_id, user_id, scope)
                 DO UPDATE SET valid_from = EXCLUDED.valid_from, valid_until = EXCLUDED.valid_until
                 RETURNING elder_id, user_id, scope, valid_from, valid_until
@@ -781,7 +782,7 @@ class PostgresPathGuardRepository:
         """撤销 care_access 授权（仅老人本人）。"""
         if user.role != "elder":
             raise HTTPException(status_code=403, detail="仅老人本人可撤销授权")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 DELETE FROM sw.care_access
@@ -797,7 +798,7 @@ class PostgresPathGuardRepository:
         """查询 alert 表（网格员使用列级安全查询，不引用 a.geom）。"""
         if user.role in ("doctor", "admin"):
             return []
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             where = "WHERE a.elder_id = %s" if elder_id is not None else ""
             if user.role == "worker":
                 params_w: tuple[Any, ...] = (elder_id,) if elder_id is not None else ()
@@ -857,7 +858,7 @@ class PostgresPathGuardRepository:
         """查询 alert_history 时间线。"""
         if user.role in ("doctor", "admin"):
             raise HTTPException(status_code=403, detail="当前角色无权查看告警时间线")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 SELECT h.history_id, h.alert_id, h.changed_at, h.level,
@@ -889,7 +890,7 @@ class PostgresPathGuardRepository:
         """调用安全函数关闭告警并同步结束任务。"""
         if user.role not in ("elder", "family"):
             raise HTTPException(status_code=403, detail="仅老人本人或获授权家属可确认平安")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             try:
                 await cur.execute("SELECT sw.fn_confirm_safe(%s)", (alert_id,))
             except psycopg.errors.InsufficientPrivilege as exc:
@@ -904,7 +905,7 @@ class PostgresPathGuardRepository:
         """从 security_invoker 视图 v_health_events 读取健康记录（不含任何空间坐标）。"""
         if user.role not in ("elder", "doctor"):
             raise HTTPException(status_code=403, detail="仅老人本人或获授权医生可查看健康事件")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 SELECT event_id, binding_id, elder_id, recorded_at, event_type, value, note
@@ -940,11 +941,11 @@ class PostgresPathGuardRepository:
         caller = user or self._fallback_users[101]
         if caller.role != "elder":
             raise HTTPException(status_code=403, detail="仅老人本人设备可主动上报 SOS/跌倒事件")
-        async with self._scoped_cursor(caller) as cur:
+        async with self.scoped_cursor(caller) as cur:
             await cur.execute(
                 """
                 INSERT INTO sw.device_event (binding_id, recorded_at, event_type, value, note)
-                SELECT db.binding_id, COALESCE(%s, now()), %s, 1, %s
+                SELECT db.binding_id, COALESCE(%s, sw.business_time()), %s, 1, %s
                 FROM sw.device_binding db
                 WHERE db.elder_id = %s AND db.unbind_time IS NULL
                 RETURNING event_id
@@ -962,7 +963,7 @@ class PostgresPathGuardRepository:
         """查询任务列表，并使用 ST_Azimuth / ST_ClosestPoint / KNN <-> 为接单人计算指引。"""
         if user.role in ("doctor", "admin"):
             return []
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 SELECT
@@ -979,6 +980,7 @@ class PostgresPathGuardRepository:
                     CASE WHEN (t.assignee_id = %s AND t.end_time IS NULL) OR %s IN ('elder', 'family')
                          THEN u_eld.name
                          ELSE NULL END AS elder_name,
+                    (sw.business_time() - els.last_reported_at) > interval '2 minutes' AS offline,
                     els.last_reported_at,
                     els.last_valid_at,
                     els.battery,
@@ -1054,7 +1056,7 @@ class PostgresPathGuardRepository:
                         geom=_parse_geojson(r["elder_geom_json"]),
                         battery=int(r["battery"]) if r["battery"] is not None else None,
                         quality_flag=r["quality_flag"],
-                        offline=False,
+                        offline=bool(r["offline"]),
                     )
                     if r["elder_geom_json"] is not None
                     else None
@@ -1093,7 +1095,7 @@ class PostgresPathGuardRepository:
         """按同社区 KNN <-> 选取最近两名值班网格员创建协助任务。"""
         if user.role not in ("elder", "family"):
             raise HTTPException(status_code=403, detail="无权发起社区协助")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             try:
                 await cur.execute(
                     "SELECT sw.fn_request_assist(%s, %s) AS task_id",
@@ -1117,7 +1119,7 @@ class PostgresPathGuardRepository:
         """事务内条件更新原子抢单：仅更新未接单且未结束的任务。"""
         if user.role != "worker":
             raise HTTPException(status_code=403, detail="仅受邀候选网格员可接单")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute("SELECT sw.fn_is_task_candidate(%s) AS ok", (task_id,))
             cand = await cur.fetchone()
             if not cand or not bool(cand["ok"]):
@@ -1126,7 +1128,7 @@ class PostgresPathGuardRepository:
                 await cur.execute(
                     """
                     UPDATE sw.assist_task
-                    SET assignee_id = %s, accepted_at = now()
+                    SET assignee_id = %s, accepted_at = sw.business_time()
                     WHERE task_id = %s
                       AND assignee_id IS NULL
                       AND end_time IS NULL
@@ -1145,7 +1147,7 @@ class PostgresPathGuardRepository:
         return task
 
     async def concurrent_accept_demo(self, task_id: int) -> ConcurrentAcceptDemoResponse:
-        """使用两条独立数据库事务并发模拟网格员 301 与 302 抢单。"""
+        """使用两条独立事务模拟该任务实际受邀的两位网格员并发抢单。"""
 
         async def _attempt(worker_id: int) -> AcceptResultItem:
             worker = self._fallback_users[worker_id]
@@ -1167,7 +1169,17 @@ class PostgresPathGuardRepository:
                     message=str(exc.detail),
                 )
 
-        results = await asyncio.gather(_attempt(301), _attempt(302))
+        invited = []
+        for worker in self._fallback_users.values():
+            if worker.role == "worker":
+                async with self.scoped_cursor(worker) as cur:
+                    await cur.execute("SELECT sw.fn_is_task_candidate(%s) AS invited", (task_id,))
+                    row = await cur.fetchone()
+                    if row and row["invited"]:
+                        invited.append(worker.user_id)
+        if len(invited) != 2:
+            raise HTTPException(409, "需要两名受邀网格员才能演示并发接单")
+        results = await asyncio.gather(*(_attempt(uid) for uid in invited))
         winner = next((item for item in results if item.accepted), None)
         return ConcurrentAcceptDemoResponse(
             task_id=task_id,
@@ -1180,7 +1192,7 @@ class PostgresPathGuardRepository:
         """接单网格员提交处置反馈。"""
         if user.role != "worker":
             raise HTTPException(status_code=403, detail="仅接单网格员可提交反馈")
-        async with self._scoped_cursor(user) as cur:
+        async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
                 UPDATE sw.assist_task

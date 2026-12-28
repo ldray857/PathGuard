@@ -309,6 +309,7 @@ class ConcurrentAcceptDemoResponse(BaseModel):
 class SimulationStateOut(BaseModel):
     """仿真状态快照。"""
 
+    playback_enabled: bool = True
     status: SimulationStatus
     speed: float
     current_index: int

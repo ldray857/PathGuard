@@ -7,6 +7,7 @@ import AlertsTab from './AlertsTab.vue'
 import TasksTab from './TasksTab.vue'
 import AccessTab from './AccessTab.vue'
 import HealthTab from './HealthTab.vue'
+import ManagementTab from './ManagementTab.vue'
 import AdminTab from './AdminTab.vue'
 
 const store = usePathGuardStore()
@@ -16,13 +17,15 @@ const TAB_DEFS: Record<PanelTab, { label: string; icon: Component }> = {
   tasks: { label: '派单', icon: Users },
   access: { label: '授权', icon: KeyRound },
   health: { label: '健康', icon: HeartPulse },
+  manage: { label: '管理', icon: Database },
   admin: { label: '空间', icon: Database }
 }
 
 const visibleTabs = computed(() =>
   store.allowedTabs.map((key) => ({
     key,
-    ...TAB_DEFS[key]
+    ...TAB_DEFS[key],
+    label: key === 'manage' ? ({family:'行程',worker:'值班',admin:'管理'} as Record<string,string>)[store.currentRole] : TAB_DEFS[key].label
   }))
 )
 
@@ -113,6 +116,7 @@ const roleMeta = computed(() => ROLE_META[store.currentRole])
       <TasksTab v-else-if="store.activeTab === 'tasks'" />
       <AccessTab v-else-if="store.activeTab === 'access'" />
       <HealthTab v-else-if="store.activeTab === 'health'" />
+      <ManagementTab v-else-if="store.activeTab === 'manage'" :key="store.currentUserId" />
       <AdminTab v-else-if="store.activeTab === 'admin'" />
     </div>
   </aside>

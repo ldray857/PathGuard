@@ -107,7 +107,7 @@ async function sendFeedback(taskId: number) {
     <section
       v-if="store.concurrentDemoResult"
       class="apple-card border-zju-200 p-4 text-xs"
-      aria-label="甲乙并发抢单验证结果"
+      aria-label="受邀人并发抢单验证结果"
     >
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 font-bold text-pg-ink">
@@ -269,14 +269,14 @@ async function sendFeedback(taskId: number) {
             </AppleButton>
 
             <AppleButton
-              v-if="!task.end_time && task.assignee_id === null"
+              v-if="!isWorker && store.permissions.can_view_location && !task.end_time && task.assignee_id === null && task.candidate_ids?.length === 2"
               variant="warning"
               size="sm"
               :disabled="runningDemoTaskId === task.task_id"
               @click="runConcurrentDemo(task.task_id)"
             >
               <GitFork class="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{{ runningDemoTaskId === task.task_id ? '模拟并发中...' : '甲乙并发抢单验证' }}</span>
+              <span>{{ runningDemoTaskId === task.task_id ? '模拟并发中...' : '受邀人并发抢单验证' }}</span>
             </AppleButton>
 
             <span

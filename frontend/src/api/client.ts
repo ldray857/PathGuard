@@ -74,7 +74,23 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return (await res.json()) as T
 }
 
+export interface SampleTrip {
+  line: GeoJSON.LineString
+  binding_id: number
+  trip_id: number
+  route_name: string
+  started_at: string
+  is_habit_sample: boolean
+  points: number
+  meters: number
+}
+export interface DeviceRow { device_id: number; status: string }
+
 export const api = {
+  samples: (elder: number) => request<SampleTrip[]>('/api/manage/trips/' + elder),
+  devices: () => request<DeviceRow[]>('/api/manage/devices'),
+  manage: (path: string, method: 'POST' | 'PUT' | 'DELETE', body?: object) =>
+    request('/api/manage/' + path, {method, body: body ? JSON.stringify(body) : undefined}),
   health: () => request<HealthResponse>('/api/health'),
   users: () => request<AppUser[]>('/api/users'),
   me: () => request<MeResponse>('/api/me'),
@@ -161,7 +177,7 @@ export const api = {
       body: JSON.stringify(payload)
     }),
   simulationInject: (type: InjectionType) =>
-    request<unknown>('/api/simulation/inject', {
+    request<{ message: string; data: SimulationState }>('/api/simulation/inject', {
       method: 'POST',
       body: JSON.stringify({ type })
     })
