@@ -1,0 +1,31 @@
+# 本地私有目录
+ray/
+
+# 敏感环境配置（仅提交 .env.example）
+.env
+.env.*.local
+
+# Python 缓存与测试产物
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+
+# 前端依赖与构建产物
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

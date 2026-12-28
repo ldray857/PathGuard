@@ -1,0 +1,325 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --zju-blue: #003f88;
+    --zju-blue-hover: #00326e;
+    --zju-sky: #0a66c2;
+    --zju-ice: #ebf3fd;
+    --apple-canvas: #f4f7fb;
+    --apple-surface: #ffffff;
+    --apple-glass: rgba(255, 255, 255, 0.9);
+    --apple-ink: #0f1d2f;
+    --apple-border: rgba(0, 63, 136, 0.1);
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans",
+      "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    background-color: var(--apple-canvas);
+    color: var(--apple-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  select,
+  input,
+  textarea {
+    font-family: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--zju-blue);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Apple translucent frosted glass surface */
+  .apple-glass {
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow:
+      0 10px 30px rgba(0, 47, 104, 0.09),
+      0 1px 3px rgba(15, 29, 47, 0.05),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  .apple-glass-strong {
+    background: rgba(255, 255, 255, 0.98);
+    backdrop-filter: blur(26px) saturate(190%);
+    -webkit-backdrop-filter: blur(26px) saturate(190%);
+    border: 1px solid rgba(220, 229, 241, 0.95);
+    box-shadow:
+      0 18px 46px rgba(0, 47, 104, 0.14),
+      0 4px 12px rgba(15, 29, 47, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 1);
+  }
+
+  /* Apple Maps inspired cool-white tile treatment for OSM light mode */
+  .pg-basemap-light .leaflet-tile-pane {
+    filter: saturate(0.52) brightness(1.06) contrast(0.93) hue-rotate(-4deg);
+  }
+
+  /* Crisp ceramic white card */
+  .apple-card {
+    background: #ffffff;
+    border: 1px solid rgba(220, 229, 241, 0.85);
+    border-radius: 1.25rem;
+    box-shadow:
+      0 2px 10px rgba(0, 47, 104, 0.045),
+      0 1px 2px rgba(15, 29, 47, 0.03);
+  }
+
+  /* Tactile Apple press physics */
+  .apple-press {
+    transition:
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 180ms ease,
+      border-color 180ms ease,
+      box-shadow 180ms ease,
+      color 180ms ease;
+  }
+
+  .apple-press:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  /* Soft inset input styling */
+  .apple-input {
+    @apply rounded-xl border border-pg-border bg-pg-canvas/70 px-3 text-xs text-pg-ink placeholder:text-pg-ink-subtle transition-colors;
+  }
+
+  .apple-input:hover {
+    @apply border-pg-border-strong bg-white;
+  }
+
+  .apple-input:focus {
+    @apply border-zju-600 bg-white outline-none ring-2 ring-zju-500/15;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Leaflet overrides tuned for Apple Maps + ZJU Blue cartography */
+.leaflet-container {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans",
+    "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  background: #edf3f9;
+  z-index: 1;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+  backdrop-filter: blur(8px);
+  color: #64748b !important;
+  padding: 2px 8px !important;
+  border-top-left-radius: 10px;
+}
+
+.leaflet-control-zoom {
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  box-shadow:
+    0 8px 24px rgba(0, 47, 104, 0.11),
+    0 2px 6px rgba(15, 29, 47, 0.06) !important;
+  border-radius: 16px !important;
+  overflow: hidden;
+  margin-right: 14px !important;
+  margin-bottom: 14px !important;
+}
+
+.leaflet-control-zoom a {
+  background-color: rgba(255, 255, 255, 0.94) !important;
+  color: #0f1d2f !important;
+  border-bottom-color: #e6eef7 !important;
+  width: 38px !important;
+  height: 38px !important;
+  line-height: 36px !important;
+  font-size: 16px !important;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.leaflet-control-zoom a:hover {
+  background-color: #ebf3fd !important;
+  color: #003f88 !important;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 16px !important;
+  box-shadow:
+    0 16px 38px rgba(0, 47, 104, 0.14),
+    0 2px 8px rgba(15, 29, 47, 0.06) !important;
+  border: 1px solid rgba(220, 229, 241, 0.9);
+  color: #0f1d2f !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: blur(16px);
+}
+
+.leaflet-popup-tip {
+  background: rgba(255, 255, 255, 0.96) !important;
+}
+
+.leaflet-popup-content {
+  margin: 12px 14px !important;
+  font-size: 12px !important;
+  line-height: 1.55 !important;
+}
+
+.leaflet-tooltip.pg-map-label {
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(0, 63, 136, 0.14);
+  border-radius: 999px;
+  color: #0f1d2f;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  box-shadow: 0 4px 12px rgba(0, 47, 104, 0.12);
+  white-space: nowrap;
+}
+
+.leaflet-tooltip.pg-map-label::before {
+  display: none;
+}
+
+/* Elder location beacon animation */
+@keyframes pg-pulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(2.25);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.25);
+    opacity: 0;
+  }
+}
+
+.pg-beacon-ring {
+  animation: pg-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-beacon-ring {
+    animation: none;
+    opacity: 0.32;
+    transform: scale(1.35);
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Refined thin Apple-like scrollbars */
+.pg-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 63, 136, 0.18) transparent;
+}
+
+.pg-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.pg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pg-scroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 63, 136, 0.16);
+  border-radius: 999px;
+}
+
+.pg-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 63, 136, 0.32);
+}
+
+/* Playback range scrubber styled in ZJU Blue */
+input[type="range"].pg-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].pg-scrubber::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #003f88 0%,
+    #003f88 var(--scrub-pct, 0%),
+    #dbe5f2 var(--scrub-pct, 0%),
+    #dbe5f2 100%
+  );
+}
+
+input[type="range"].pg-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 3px solid #003f88;
+  box-shadow: 0 2px 8px rgba(0, 47, 104, 0.28);
+  margin-top: -6px;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease;
+}
+
+input[type="range"].pg-scrubber::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+  box-shadow: 0 3px 12px rgba(0, 63, 136, 0.38);
+}
+
+input[type="range"].pg-scrubber::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #dbe5f2;
+}
+
+input[type="range"].pg-scrubber::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: #003f88;
+}
+
+input[type="range"].pg-scrubber::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 3px solid #003f88;
+  box-shadow: 0 2px 8px rgba(0, 47, 104, 0.28);
+}

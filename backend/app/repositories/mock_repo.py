@@ -1,0 +1,1710 @@
+"""内存 Mock 仓储实现（完整 EPSG:4549 空间精度与 RLS 权限模拟）。
+
+在本地未安装 PostgreSQL 时提供与 PostGIS 设计完全一致的几何计算、
+规则引擎、状态机与角色行级可见性隔离。
+"""
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
+from typing import Any
+
+from fastapi import HTTPException
+from shapely.geometry import LineString, Point
+
+from app.constants import (
+    BEIJING_TZ,
+    CIRCULAR_FENCE_RADIUS_M,
+    CORRIDOR_BUFFER_M,
+    DEMO_COMMUNITY,
+    DEMO_DEVICE_ID,
+    DEMO_ELDER_ID,
+    SIM_INTERVAL_SECONDS,
+    TASK_CANDIDATE_COUNT,
+)
+from app.rules import (
+    CorridorSpec,
+    DangerZoneSpec,
+    FamiliarPlaceSpec,
+    TrackSample,
+    calculate_speed_mps,
+    classify_initial_quality,
+    compute_alert_level,
+    evaluate_valid_point,
+    get_active_corridors,
+    is_in_familiar_places,
+    review_pending_point,
+)
+from app.schemas import (
+    AcceptResultItem,
+    AccessScope,
+    AlertHistoryOut,
+    AlertOut,
+    AssistTaskOut,
+    CareAccessGrantCreate,
+    CareAccessOut,
+    CircularFenceOut,
+    ConcurrentAcceptDemoResponse,
+    DemoUserOut,
+    ElderOverviewOut,
+    ElderPermissionsOut,
+    ElderSummaryOut,
+    FamiliarPlaceCreate,
+    FamiliarPlaceOut,
+    GeoJSONFeature,
+    GeoJSONFeatureCollection,
+    GuidanceOut,
+    HealthEventOut,
+    LatestStateOut,
+    MapLayersResponse,
+    TracksResponse,
+    TrackSummaryOut,
+)
+from app.seed_data import (
+    SimulatedTrackPoint,
+    build_demo_trajectory,
+    build_habit_sample_lines,
+    build_home_and_market,
+    build_initial_health_events,
+    build_walkway_line,
+    build_waterfront_danger_zone,
+    build_worker_initial_positions,
+    get_demo_users,
+)
+from app.spatial import (
+    build_habit_corridor_geometry,
+    circle_area_m2,
+    compute_guidance,
+    lonlat_to_metric,
+    metric_geom_to_geojson,
+    metric_point_to_geojson,
+)
+
+DEMO_LIVE_TRIP_ID = 6
+
+
+@dataclass
+class _ElderRecord:
+    """老人实体记录。"""
+
+    elder_id: int
+    user_id: int
+    name: str
+    community: str
+    auto_assist_enabled: bool
+    device_id: int
+    device_status: str
+
+
+@dataclass
+class _AccessGrant:
+    """照护授权记录。"""
+
+    elder_id: int
+    user_id: int
+    scope: AccessScope
+    valid_from: datetime
+    valid_until: datetime | None = None
+
+
+@dataclass
+class _LocationLog:
+    """历史定位记录（坐标为 EPSG:4549）。"""
+
+    binding_id: int
+    trip_id: int
+    recorded_at: datetime
+    received_at: datetime
+    geom: Point
+    battery: int
+    quality_flag: str
+    speed_mps: float = 0.0
+    distance_to_corridor_m: float | None = None
+    in_corridor: bool = True
+    in_circular_fence: bool = True
+    distance_to_danger_m: float | None = None
+
+
+@dataclass
+class _LatestState:
+    """老人最新状态记录。"""
+
+    last_reported_at: datetime | None = None
+    last_valid_at: datetime | None = None
+    geom: Point | None = None
+    battery: int | None = None
+    quality_flag: str | None = None
+
+
+@dataclass
+class _WalkwayRecord:
+    """步道要素。"""
+
+    path_id: int
+    name: str
+    geom: LineString
+
+
+@dataclass
+class _WorkerLocationRecord:
+    """网格员值班位置记录。"""
+
+    user_id: int
+    recorded_at: datetime
+    geom: Point
+    on_duty: bool = True
+
+
+@dataclass
+class _AlertRecord:
+    """告警实体。"""
+
+    alert_id: int
+    elder_id: int
+    geom: Point | None
+    level: int
+    reason: list[str]
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class _AlertHistoryRecord:
+    """告警时间线记录。"""
+
+    history_id: int
+    alert_id: int
+    changed_at: datetime
+    level: int
+    reason: list[str]
+    action: str
+    actor_id: int | None
+    note: str | None = None
+
+
+@dataclass
+class _TaskRecord:
+    """社区协助任务实体。"""
+
+    task_id: int
+    alert_id: int
+    elder_id: int
+    community: str
+    requested_by: int | None
+    assignee_id: int | None
+    created_at: datetime
+    accepted_at: datetime | None = None
+    end_time: datetime | None = None
+    result: str | None = None
+    candidate_ids: list[int] = field(default_factory=list)
+
+
+@dataclass
+class _HealthEventRecord:
+    """健康与设备事件（不向医生暴露坐标）。"""
+
+    event_id: int
+    binding_id: int
+    elder_id: int
+    recorded_at: datetime
+    event_type: str
+    value: float | None = None
+    note: str | None = None
+
+
+@dataclass
+class IngestOutcome:
+    """定位入库处理结果，用于仿真器广播 SSE。"""
+
+    log: _LocationLog
+    alert_changed_id: int | None = None
+    task_changed_id: int | None = None
+
+
+class MockPathGuardRepository:
+    """完整内存空间仓储实现。"""
+
+    def __init__(self) -> None:
+        """初始化种子数据和运行时状态。"""
+        self._lock = asyncio.Lock()
+        self._users: list[DemoUserOut] = get_demo_users()
+        self._user_map: dict[int, DemoUserOut] = {u.user_id: u for u in self._users}
+        self._trajectory: list[SimulatedTrackPoint] = build_demo_trajectory()
+        self._home_point, self._market_point = build_home_and_market()
+        self._circular_fence_area_m2 = circle_area_m2(CIRCULAR_FENCE_RADIUS_M)
+
+        self._danger_zones: list[DangerZoneSpec] = [
+            DangerZoneSpec(
+                zone_id=1,
+                name="临水禁入区",
+                zone_type="waterfront",
+                is_forbidden=True,
+                geom=build_waterfront_danger_zone(),
+            )
+        ]
+        self._walkways: list[_WalkwayRecord] = [_WalkwayRecord(path_id=1, name="路口步道", geom=build_walkway_line())]
+        self._habit_sample_lines = build_habit_sample_lines()
+        forbidden = [z.geom for z in self._danger_zones if z.is_forbidden]
+        corridor_geom = build_habit_corridor_geometry(
+            [item[3] for item in self._habit_sample_lines],
+            forbidden,
+            buffer_m=CORRIDOR_BUFFER_M,
+        )
+        self._corridors: list[CorridorSpec] = [
+            CorridorSpec(
+                corridor_id=1,
+                route_name="早市路线",
+                day_type="daily",
+                start_time=time(7, 0, 0),
+                end_time=time(9, 0, 0),
+                geom=corridor_geom,
+            )
+        ]
+        self._corridor_area_m2 = float(corridor_geom.area) if corridor_geom is not None else 0.0
+
+        self._elders: dict[int, _ElderRecord] = {}
+        self._access_grants: list[_AccessGrant] = []
+        self._familiar_places: list[FamiliarPlaceSpec] = []
+        self._familiar_place_owners: dict[int, int] = {}
+        self._worker_locations: dict[int, _WorkerLocationRecord] = {}
+        self._location_logs: list[_LocationLog] = []
+        self._segment_valid_samples: list[TrackSample] = []
+        self._pending_log_index: int | None = None
+        self._pre_jump_valid_log: _LocationLog | None = None
+        self._latest_state: _LatestState = _LatestState()
+        self._disconnected: bool = False
+        self._current_sim_time: datetime | None = None
+        self._current_index: int = -1
+
+        self._alerts: list[_AlertRecord] = []
+        self._alert_history: list[_AlertHistoryRecord] = []
+        self._tasks: list[_TaskRecord] = []
+        self._health_events: list[_HealthEventRecord] = []
+
+        self._next_place_id = 1
+        self._next_alert_id = 1
+        self._next_history_id = 1
+        self._next_task_id = 1
+        self._next_event_id = 1
+
+        self.reset_runtime_state()
+
+    @property
+    def trajectory(self) -> list[SimulatedTrackPoint]:
+        """返回预置的 181 点演示轨迹。"""
+        return self._trajectory
+
+    @property
+    def corridor_area_m2(self) -> float:
+        """返回早市习惯走廊面积（平方米）。"""
+        return self._corridor_area_m2
+
+    @property
+    def circular_fence_area_m2(self) -> float:
+        """返回对照圆形围栏面积（平方米）。"""
+        return self._circular_fence_area_m2
+
+    @property
+    def disconnected(self) -> bool:
+        """当前是否处于模拟断联状态。"""
+        return self._disconnected
+
+    def reset_runtime_state(self) -> None:
+        """重置动态业务状态至初始演示基线（保留静态空间配置）。"""
+        base_grant_time = datetime(2026, 12, 1, 0, 0, 0, tzinfo=BEIJING_TZ)
+        self._elders = {
+            DEMO_ELDER_ID: _ElderRecord(
+                elder_id=DEMO_ELDER_ID,
+                user_id=101,
+                name="王奶奶",
+                community=DEMO_COMMUNITY,
+                auto_assist_enabled=True,
+                device_id=DEMO_DEVICE_ID,
+                device_status="online",
+            )
+        }
+        self._access_grants = [
+            _AccessGrant(DEMO_ELDER_ID, 201, "location", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 201, "alert", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 201, "assist", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 401, "health", base_grant_time),
+        ]
+        self._familiar_places = [
+            FamiliarPlaceSpec(1, "家", "home", self._home_point, 25.0),
+            FamiliarPlaceSpec(2, "菜场", "market", self._market_point, 25.0),
+        ]
+        self._familiar_place_owners = {1: 101, 2: 101}
+        self._next_place_id = 3
+
+        worker_positions = build_worker_initial_positions()
+        self._worker_locations = {
+            uid: _WorkerLocationRecord(user_id=uid, recorded_at=base_grant_time, geom=pt, on_duty=True)
+            for uid, pt in worker_positions.items()
+        }
+
+        self._location_logs = []
+        self._segment_valid_samples = []
+        self._pending_log_index = None
+        self._pre_jump_valid_log = None
+        self._latest_state = _LatestState()
+        self._disconnected = False
+        self._current_sim_time = None
+        self._current_index = -1
+
+        self._alerts = []
+        self._alert_history = []
+        self._tasks = []
+        self._next_alert_id = 1
+        self._next_history_id = 1
+        self._next_task_id = 1
+
+        raw_events = build_initial_health_events()
+        self._health_events = [
+            _HealthEventRecord(
+                event_id=int(str(e["event_id"])),
+                binding_id=int(str(e["binding_id"])),
+                elder_id=int(str(e["elder_id"])),
+                recorded_at=e["recorded_at"],  # type: ignore[arg-type]
+                event_type=str(e["event_type"]),
+                value=float(str(e["value"])) if e["value"] is not None else None,
+                note=str(e["note"]) if e["note"] is not None else None,
+            )
+            for e in raw_events
+        ]
+        self._next_event_id = len(self._health_events) + 1
+
+    # ------------------------------------------------------------------
+    # 权限鉴权 helper（模拟 PostgreSQL RLS 函数）
+    # ------------------------------------------------------------------
+
+    def _has_active_grant(self, user_id: int, elder_id: int, scope: AccessScope, at: datetime | None = None) -> bool:
+        """检查用户是否持有指定老人某范围的有效授权。"""
+        check_time = at or self._current_sim_time or datetime(2026, 12, 28, 8, 0, 0, tzinfo=BEIJING_TZ)
+        for grant in self._access_grants:
+            if grant.elder_id != elder_id or grant.user_id != user_id or grant.scope != scope:
+                continue
+            if grant.valid_from > check_time:
+                continue
+            if grant.valid_until is not None and grant.valid_until <= check_time:
+                continue
+            return True
+        return False
+
+    def _is_active_assignee(self, user_id: int, elder_id: int) -> bool:
+        """判断网格员是否为该老人当前未结束任务的接单人。"""
+        return any(t.elder_id == elder_id and t.assignee_id == user_id and t.end_time is None for t in self._tasks)
+
+    def _can_view_elder_latest(self, user: DemoUserOut, elder_id: int) -> bool:
+        """对应数据库 fn_can_view_elder_latest(elder_id)。"""
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            return False
+        if user.role == "elder":
+            return elder.user_id == user.user_id
+        if user.role == "family":
+            return self._has_active_grant(user.user_id, elder_id, "location")
+        if user.role == "worker":
+            return self._is_active_assignee(user.user_id, elder_id)
+        # 医生和系统管理员严禁查看老人坐标
+        return False
+
+    def _can_view_tracks(self, user: DemoUserOut, elder_id: int) -> bool:
+        """判断是否可查看老人历史轨迹（网格员、医生、管理员一律禁止）。"""
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            return False
+        if user.role == "elder":
+            return elder.user_id == user.user_id
+        if user.role == "family":
+            return self._has_active_grant(user.user_id, elder_id, "location")
+        return False
+
+    def _can_view_health(self, user: DemoUserOut, elder_id: int) -> bool:
+        """判断是否可查看心率/跌倒/SOS 健康事件。"""
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            return False
+        if user.role == "elder":
+            return elder.user_id == user.user_id
+        if user.role == "doctor":
+            return self._has_active_grant(user.user_id, elder_id, "health")
+        return False
+
+    def _can_view_alerts(self, user: DemoUserOut, elder_id: int) -> bool:
+        """判断是否可查看老人告警列表。"""
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            return False
+        if user.role == "elder":
+            return elder.user_id == user.user_id
+        if user.role == "family":
+            return self._has_active_grant(user.user_id, elder_id, "alert")
+        return False
+
+    def _can_confirm_safe(self, user: DemoUserOut, elder_id: int) -> bool:
+        """判断是否可确认平安关闭告警。"""
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            return False
+        if user.role == "elder":
+            return elder.user_id == user.user_id
+        if user.role == "family":
+            return self._has_active_grant(user.user_id, elder_id, "alert")
+        return False
+
+    def _can_request_assist(self, user: DemoUserOut, elder_id: int) -> bool:
+        """判断是否可代办发起协助请求。"""
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            return False
+        if user.role == "elder":
+            return elder.user_id == user.user_id
+        if user.role == "family":
+            return self._has_active_grant(user.user_id, elder_id, "assist")
+        return False
+
+    def _is_task_candidate(self, user_id: int, task: _TaskRecord) -> bool:
+        """对应数据库 fn_is_task_candidate(task_id)。"""
+        return user_id in task.candidate_ids
+
+    def _get_elder_or_404(self, elder_id: int) -> _ElderRecord:
+        elder = self._elders.get(elder_id)
+        if elder is None:
+            raise HTTPException(status_code=404, detail=f"未找到老人: {elder_id}")
+        return elder
+
+    def _get_active_alert(self, elder_id: int) -> _AlertRecord | None:
+        for alert in reversed(self._alerts):
+            if alert.elder_id == elder_id and alert.status != "closed":
+                return alert
+        return None
+
+    def _get_active_task_for_alert(self, alert_id: int) -> _TaskRecord | None:
+        for task in reversed(self._tasks):
+            if task.alert_id == alert_id and task.end_time is None:
+                return task
+        return None
+
+    def _get_active_task_for_elder(self, elder_id: int) -> _TaskRecord | None:
+        for task in reversed(self._tasks):
+            if task.elder_id == elder_id and task.end_time is None:
+                return task
+        return None
+
+    def _get_alert_by_id(self, alert_id: int) -> _AlertRecord | None:
+        return next((a for a in self._alerts if a.alert_id == alert_id), None)
+
+    def _get_task_by_id(self, task_id: int) -> _TaskRecord | None:
+        return next((t for t in self._tasks if t.task_id == task_id), None)
+
+    def _build_permissions(self, user: DemoUserOut, elder_id: int) -> ElderPermissionsOut:
+        return ElderPermissionsOut(
+            can_view_location=self._can_view_elder_latest(user, elder_id),
+            can_view_tracks=self._can_view_tracks(user, elder_id),
+            can_view_health=self._can_view_health(user, elder_id),
+            can_confirm_safe=self._can_confirm_safe(user, elder_id),
+            can_manage_access=user.role == "elder" and self._elders[elder_id].user_id == user.user_id,
+            can_request_assist=self._can_request_assist(user, elder_id),
+        )
+
+    def _build_elder_summary(self, elder: _ElderRecord) -> ElderSummaryOut:
+        return ElderSummaryOut(
+            elder_id=elder.elder_id,
+            user_id=elder.user_id,
+            name=elder.name,
+            community=elder.community,
+            auto_assist_enabled=elder.auto_assist_enabled,
+            device_id=elder.device_id,
+            device_status="offline" if self._disconnected else elder.device_status,
+        )
+
+    def _build_latest_state_out(self) -> LatestStateOut | None:
+        if self._latest_state.last_reported_at is None and self._latest_state.geom is None:
+            return None
+        return LatestStateOut(
+            last_reported_at=self._latest_state.last_reported_at,
+            last_valid_at=self._latest_state.last_valid_at,
+            geom=metric_point_to_geojson(self._latest_state.geom) if self._latest_state.geom is not None else None,
+            battery=self._latest_state.battery,
+            quality_flag=self._latest_state.quality_flag,
+            offline=self._disconnected,
+        )
+
+    def _build_corridor_fc(self) -> GeoJSONFeatureCollection:
+        features: list[GeoJSONFeature] = []
+        for corridor in self._corridors:
+            if corridor.geom is None or corridor.geom.is_empty:
+                continue
+            features.append(
+                GeoJSONFeature(
+                    id=corridor.corridor_id,
+                    geometry=metric_geom_to_geojson(corridor.geom),
+                    properties={
+                        "corridor_id": corridor.corridor_id,
+                        "route_name": corridor.route_name,
+                        "day_type": corridor.day_type,
+                        "start_time": corridor.start_time.strftime("%H:%M:%S"),
+                        "end_time": corridor.end_time.strftime("%H:%M:%S"),
+                        "area_m2": round(float(corridor.geom.area), 2),
+                    },
+                )
+            )
+        return GeoJSONFeatureCollection(features=features)
+
+    def _build_familiar_places_fc(self) -> GeoJSONFeatureCollection:
+        features = [
+            GeoJSONFeature(
+                id=place.place_id,
+                geometry=metric_point_to_geojson(place.geom),
+                properties={
+                    "place_id": place.place_id,
+                    "name": place.name,
+                    "place_type": place.place_type,
+                    "radius_m": place.radius_m,
+                    "created_by": self._familiar_place_owners.get(place.place_id, 101),
+                },
+            )
+            for place in self._familiar_places
+        ]
+        return GeoJSONFeatureCollection(features=features)
+
+    def _build_alert_out(self, alert: _AlertRecord, include_geom: bool) -> AlertOut:
+        elder = self._elders[alert.elder_id]
+        task = self._get_active_task_for_alert(alert.alert_id)
+        task_id = task.task_id if task is not None else None
+        return AlertOut(
+            alert_id=alert.alert_id,
+            elder_id=alert.elder_id,
+            elder_name=elder.name,
+            geom=metric_point_to_geojson(alert.geom) if (include_geom and alert.geom is not None) else None,
+            level=alert.level,
+            reason=list(alert.reason),
+            status="open" if alert.status != "closed" else "closed",
+            created_at=alert.created_at,
+            updated_at=alert.updated_at,
+            task_id=task_id,
+            active_task_id=task_id,
+        )
+
+    def _build_guidance_for_worker(self, worker_id: int) -> GuidanceOut | None:
+        worker_loc = self._worker_locations.get(worker_id)
+        if worker_loc is None or self._latest_state.geom is None:
+            return None
+        walkways = [(w.name, w.geom) for w in self._walkways]
+        return compute_guidance(worker_loc.geom, self._latest_state.geom, walkways)
+
+    def _build_task_out(self, user: DemoUserOut, task: _TaskRecord) -> AssistTaskOut:
+        alert = self._get_alert_by_id(task.alert_id)
+        elder = self._elders[task.elder_id]
+        is_candidate = self._is_task_candidate(user.user_id, task)
+        is_assignee = task.assignee_id == user.user_id
+        active = task.end_time is None
+
+        # 严格执行接单前 0 行、接单后仅接单人 1 行、结单后 0 行
+        show_location = False
+        if (
+            active
+            and user.role == "worker"
+            and is_assignee
+            or user.role in ("elder", "family")
+            and self._can_view_elder_latest(user, task.elder_id)
+        ):
+            show_location = True
+
+        elder_latest = self._build_latest_state_out() if show_location else None
+        guidance = (
+            self._build_guidance_for_worker(user.user_id)
+            if (active and user.role == "worker" and is_assignee)
+            else None
+        )
+
+        # 接单前网格员不显示老人真实姓名，仅显示社区/等级/原因
+        show_elder_name = user.role in ("elder", "family") or (user.role == "worker" and is_assignee and active)
+
+        req_name = self._user_map[task.requested_by].name if task.requested_by in self._user_map else None
+        assignee_name = self._user_map[task.assignee_id].name if task.assignee_id in self._user_map else None
+        alert_lvl = alert.level if alert is not None else 0
+        alert_rsn = list(alert.reason) if alert is not None else []
+        task_status = (
+            "closed" if task.end_time is not None else ("accepted" if task.assignee_id is not None else "pending")
+        )
+        return AssistTaskOut(
+            task_id=task.task_id,
+            alert_id=task.alert_id,
+            elder_id=task.elder_id,
+            elder_name=elder.name if show_elder_name else None,
+            community=task.community,
+            alert_level=alert_lvl,
+            alert_reason=alert_rsn,
+            level=alert_lvl,
+            reasons=alert_rsn,
+            status=task_status,
+            requested_by=task.requested_by,
+            requested_by_name=req_name,
+            assignee_id=task.assignee_id,
+            assignee_name=assignee_name,
+            candidate_ids=list(task.candidate_ids),
+            created_at=task.created_at,
+            accepted_at=task.accepted_at,
+            end_time=task.end_time,
+            result=task.result,
+            is_candidate=is_candidate,
+            is_assignee=is_assignee,
+            elder_latest=elder_latest,
+            guidance=guidance,
+        )
+
+    def _record_history(
+        self,
+        alert: _AlertRecord,
+        changed_at: datetime,
+        action: str,
+        actor_id: int | None,
+        note: str | None = None,
+    ) -> None:
+        self._alert_history.append(
+            _AlertHistoryRecord(
+                history_id=self._next_history_id,
+                alert_id=alert.alert_id,
+                changed_at=changed_at,
+                level=alert.level,
+                reason=list(alert.reason),
+                action=action,
+                actor_id=actor_id,
+                note=note,
+            )
+        )
+        self._next_history_id += 1
+
+    def _create_assist_task_internal(
+        self,
+        alert: _AlertRecord,
+        requested_by: int | None,
+        created_at: datetime,
+    ) -> _TaskRecord | None:
+        """创建协助任务并选取同社区最近 2 名值班网格员。"""
+        existing = self._get_active_task_for_alert(alert.alert_id)
+        if existing is not None:
+            return existing
+
+        ref_geom = self._latest_state.geom or alert.geom
+        if ref_geom is None:
+            self._record_history(alert, created_at, "dispatch_skipped", requested_by, "无可用定位，无法自动派单")
+            return None
+
+        elder = self._elders[alert.elder_id]
+        on_duty_workers: list[tuple[float, int]] = []
+        for uid, wloc in self._worker_locations.items():
+            user = self._user_map.get(uid)
+            if user is None or user.role != "worker" or user.community != elder.community or not wloc.on_duty:
+                continue
+            dist = float(wloc.geom.distance(ref_geom))
+            on_duty_workers.append((dist, uid))
+
+        if not on_duty_workers:
+            self._record_history(alert, created_at, "dispatch_skipped", requested_by, "同社区无值班网格员")
+            return None
+
+        on_duty_workers.sort(key=lambda item: (item[0], item[1]))
+        candidate_ids = [uid for _, uid in on_duty_workers[:TASK_CANDIDATE_COUNT]]
+
+        task = _TaskRecord(
+            task_id=self._next_task_id,
+            alert_id=alert.alert_id,
+            elder_id=alert.elder_id,
+            community=elder.community,
+            requested_by=requested_by,
+            assignee_id=None,
+            created_at=created_at,
+            candidate_ids=candidate_ids,
+        )
+        self._next_task_id += 1
+        self._tasks.append(task)
+        candidate_names = "、".join(self._user_map[uid].name for uid in candidate_ids)
+        dispatch_note = f"已向最近 {len(candidate_ids)} 名值班网格员派单：{candidate_names}"
+        self._record_history(alert, created_at, "assist_dispatched", requested_by, dispatch_note)
+        return task
+
+    def _upsert_alert_for_reasons(
+        self,
+        elder_id: int,
+        reasons: list[str],
+        geom: Point | None,
+        timestamp: datetime,
+        actor_id: int | None = None,
+        note: str | None = None,
+    ) -> tuple[int | None, int | None]:
+        """维护同一老人单条活动告警的创建/升级及三级自动协助。"""
+        if not reasons:
+            return None, None
+        active = self._get_active_alert(elder_id)
+        if active is None:
+            dedup_reasons = list(dict.fromkeys(reasons))
+            level = compute_alert_level(dedup_reasons) or 1
+            alert = _AlertRecord(
+                alert_id=self._next_alert_id,
+                elder_id=elder_id,
+                geom=geom,
+                level=level,
+                reason=dedup_reasons,
+                status="open",
+                created_at=timestamp,
+                updated_at=timestamp,
+            )
+            self._next_alert_id += 1
+            self._alerts.append(alert)
+            self._record_history(alert, timestamp, "triggered", actor_id, note)
+            task_id: int | None = None
+            if level >= 3 and self._elders[elder_id].auto_assist_enabled:
+                task = self._create_assist_task_internal(alert, requested_by=None, created_at=timestamp)
+                task_id = task.task_id if task is not None else None
+            return alert.alert_id, task_id
+
+        merged = list(dict.fromkeys([*active.reason, *reasons]))
+        new_level = max(active.level, compute_alert_level(merged) or active.level)
+        if new_level == active.level and set(merged) == set(active.reason):
+            if geom is not None:
+                active.geom = geom
+            active.updated_at = timestamp
+            return None, None
+
+        escalated = new_level > active.level
+        active.level = new_level
+        active.reason = merged
+        if geom is not None:
+            active.geom = geom
+        active.updated_at = timestamp
+        action = "escalated" if escalated else "updated"
+        self._record_history(active, timestamp, action, actor_id, note)
+
+        task_id = None
+        if new_level >= 3 and self._elders[elder_id].auto_assist_enabled:
+            task = self._create_assist_task_internal(active, requested_by=None, created_at=timestamp)
+            task_id = task.task_id if task is not None else None
+        return active.alert_id, task_id
+
+    # ------------------------------------------------------------------
+    # 定位入库与仿真内部方法（供 simulator 和 pytest 调用）
+    # ------------------------------------------------------------------
+
+    def _compute_log_metrics(
+        self, point: Point, recorded_at: datetime
+    ) -> tuple[bool, float | None, bool, float | None]:
+        """计算单点到适用走廊、圆形围栏与危险区的空间指标。"""
+        active_corridors = get_active_corridors(self._corridors, recorded_at)
+        if active_corridors:
+            in_corridor = any(c.geom is not None and c.geom.covers(point) for c in active_corridors)
+            dist_corridor = min(float(c.geom.distance(point)) for c in active_corridors if c.geom is not None)
+        else:
+            in_corridor = True
+            dist_corridor = None
+
+        in_circle = float(self._home_point.distance(point)) <= CIRCULAR_FENCE_RADIUS_M
+        dist_danger = min(float(z.geom.distance(point)) for z in self._danger_zones) if self._danger_zones else None
+        return in_corridor, dist_corridor, in_circle, dist_danger
+
+    def _append_valid_sample_and_eval(self, log: _LocationLog) -> tuple[int | None, int | None]:
+        """将按序有效点纳入当前段并执行实时告警规则。"""
+        in_familiar = is_in_familiar_places(log.geom, self._familiar_places)
+        self._segment_valid_samples.append(
+            TrackSample(
+                recorded_at=log.recorded_at,
+                point=log.geom,
+                in_corridor=log.in_corridor,
+                in_familiar_place=in_familiar,
+                speed_mps=log.speed_mps,
+            )
+        )
+        active_corridors = get_active_corridors(self._corridors, log.recorded_at)
+        evaluation = evaluate_valid_point(self._segment_valid_samples, active_corridors, self._danger_zones)
+
+        active_alert = self._get_active_alert(DEMO_ELDER_ID)
+        if evaluation.reasons:
+            return self._upsert_alert_for_reasons(
+                DEMO_ELDER_ID,
+                evaluation.reasons,
+                log.geom,
+                log.recorded_at,
+            )
+
+        # 仅一级偏离告警且连续 3 点回到走廊内时自动关闭
+        if (
+            active_alert is not None
+            and active_alert.level == 1
+            and set(active_alert.reason) == {"deviation"}
+            and evaluation.auto_resolve_deviation
+        ):
+            active_alert.status = "closed"
+            active_alert.updated_at = log.recorded_at
+            self._record_history(
+                active_alert,
+                log.recorded_at,
+                "auto_resolved",
+                None,
+                "连续 3 个有效点回到习惯走廊内，一级告警自动关闭",
+            )
+            return active_alert.alert_id, None
+
+        return None, None
+
+    async def ingest_location(
+        self,
+        point: Point,
+        recorded_at: datetime,
+        battery: int = 85,
+        trip_id: int = DEMO_LIVE_TRIP_ID,
+        received_at: datetime | None = None,
+        is_demo_index: int | None = None,
+    ) -> IngestOutcome:
+        """按第 4.3 节两步触发器逻辑入库单个定位点。"""
+        async with self._lock:
+            recv_at = received_at or recorded_at
+            if is_demo_index is not None:
+                self._current_index = is_demo_index
+
+            # 更新最后上报时间（待核与漂移点也计入设备在线）
+            if self._latest_state.last_reported_at is None or recv_at > self._latest_state.last_reported_at:
+                self._latest_state.last_reported_at = recv_at
+            if self._current_sim_time is None or recorded_at > self._current_sim_time:
+                self._current_sim_time = recorded_at
+
+            is_late = self._latest_state.last_valid_at is not None and recorded_at < self._latest_state.last_valid_at
+            in_corridor, dist_corridor, in_circle, dist_danger = self._compute_log_metrics(point, recorded_at)
+
+            # 迟到点：仅保留历史，不覆盖最新位置，不复核旧点，不重放告警
+            if is_late:
+                late_log = _LocationLog(
+                    binding_id=DEMO_DEVICE_ID,
+                    trip_id=trip_id,
+                    recorded_at=recorded_at,
+                    received_at=recv_at,
+                    geom=point,
+                    battery=battery,
+                    quality_flag="valid",
+                    speed_mps=0.0,
+                    distance_to_corridor_m=round(dist_corridor, 2) if dist_corridor is not None else None,
+                    in_corridor=in_corridor,
+                    in_circular_fence=in_circle,
+                    distance_to_danger_m=round(dist_danger, 2) if dist_danger is not None else None,
+                )
+                self._location_logs.append(late_log)
+                return IngestOutcome(log=late_log)
+
+            alert_changed_id: int | None = None
+            task_changed_id: int | None = None
+
+            # 步骤 1：如果上一条仍为 pending，先按顺序复核
+            if self._pending_log_index is not None and self._pre_jump_valid_log is not None:
+                pending_log = self._location_logs[self._pending_log_index]
+                pre_log = self._pre_jump_valid_log
+                pending_flag, new_flag = review_pending_point(
+                    pre_log.geom,
+                    pre_log.recorded_at,
+                    pending_log.geom,
+                    pending_log.recorded_at,
+                    point,
+                    recorded_at,
+                )
+                pending_log.quality_flag = pending_flag
+                if pending_flag == "valid":
+                    self._latest_state.last_valid_at = pending_log.recorded_at
+                    self._latest_state.geom = pending_log.geom
+                    self._latest_state.battery = pending_log.battery
+                    self._latest_state.quality_flag = "valid"
+                    self._pre_jump_valid_log = pending_log
+                self._pending_log_index = None
+
+                speed = calculate_speed_mps(
+                    self._pre_jump_valid_log.geom,
+                    self._pre_jump_valid_log.recorded_at,
+                    point,
+                    recorded_at,
+                )
+                log = _LocationLog(
+                    binding_id=DEMO_DEVICE_ID,
+                    trip_id=trip_id,
+                    recorded_at=recorded_at,
+                    received_at=recv_at,
+                    geom=point,
+                    battery=battery,
+                    quality_flag=new_flag,
+                    speed_mps=round(speed, 3),
+                    distance_to_corridor_m=round(dist_corridor, 2) if dist_corridor is not None else None,
+                    in_corridor=in_corridor,
+                    in_circular_fence=in_circle,
+                    distance_to_danger_m=round(dist_danger, 2) if dist_danger is not None else None,
+                )
+                self._location_logs.append(log)
+                if new_flag == "valid":
+                    self._latest_state.last_valid_at = log.recorded_at
+                    self._latest_state.geom = log.geom
+                    self._latest_state.battery = log.battery
+                    self._latest_state.quality_flag = "valid"
+                    self._pre_jump_valid_log = log
+                    alert_changed_id, task_changed_id = self._append_valid_sample_and_eval(log)
+                elif new_flag == "pending":
+                    self._pending_log_index = len(self._location_logs) - 1
+                return IngestOutcome(log=log, alert_changed_id=alert_changed_id, task_changed_id=task_changed_id)
+
+            # 常规初判
+            prev_geom = self._latest_state.geom
+            prev_time = self._latest_state.last_valid_at
+            quality_flag, speed = classify_initial_quality(prev_geom, prev_time, point, recorded_at)
+            log = _LocationLog(
+                binding_id=DEMO_DEVICE_ID,
+                trip_id=trip_id,
+                recorded_at=recorded_at,
+                received_at=recv_at,
+                geom=point,
+                battery=battery,
+                quality_flag=quality_flag,
+                speed_mps=round(speed, 3),
+                distance_to_corridor_m=round(dist_corridor, 2) if dist_corridor is not None else None,
+                in_corridor=in_corridor,
+                in_circular_fence=in_circle,
+                distance_to_danger_m=round(dist_danger, 2) if dist_danger is not None else None,
+            )
+            self._location_logs.append(log)
+
+            if quality_flag == "pending":
+                if prev_geom is not None and prev_time is not None:
+                    self._pre_jump_valid_log = next(
+                        (item for item in reversed(self._location_logs[:-1]) if item.quality_flag == "valid"),
+                        None,
+                    )
+                    self._pending_log_index = len(self._location_logs) - 1
+            else:
+                self._latest_state.last_valid_at = log.recorded_at
+                self._latest_state.geom = log.geom
+                self._latest_state.battery = log.battery
+                self._latest_state.quality_flag = "valid"
+                self._disconnected = False
+                self._pre_jump_valid_log = log
+                alert_changed_id, task_changed_id = self._append_valid_sample_and_eval(log)
+
+            return IngestOutcome(log=log, alert_changed_id=alert_changed_id, task_changed_id=task_changed_id)
+
+    async def inject_drift_burst(self) -> IngestOutcome:
+        """注入一次单点 GPS 跳出并回落（最终判定为 drift，不触发告警）。"""
+        base_time = self._current_sim_time or self._trajectory[0].recorded_at
+        base_pt = self._latest_state.geom or self._trajectory[0].point
+        jump_pt = Point(base_pt.x + 220.0, base_pt.y + 180.0)
+        return_pt = Point(base_pt.x + 2.0, base_pt.y + 1.0)
+        await self.ingest_location(jump_pt, base_time + timedelta(seconds=SIM_INTERVAL_SECONDS))
+        return await self.ingest_location(return_pt, base_time + timedelta(seconds=SIM_INTERVAL_SECONDS * 2))
+
+    async def set_disconnected(self, offline: bool) -> None:
+        """设置模拟断联状态，断联时清空规则累计段避免跨断联误判滞留。"""
+        async with self._lock:
+            self._disconnected = offline
+            if offline:
+                self._segment_valid_samples.clear()
+                self._pending_log_index = None
+
+    async def inject_return_corridor(self) -> list[IngestOutcome]:
+        """连续写入 3 个位于早市走廊内的有效点，测试一级告警 auto_resolved。"""
+        base_time = self._current_sim_time or self._trajectory[0].recorded_at
+        corridor_pt = self._trajectory[46].point  # (-200, 0) 岔路口，位于走廊内
+        outcomes: list[IngestOutcome] = []
+        # 先确保与当前位置之间不超过漂移速度阈值，分步返回
+        for i in range(1, 4):
+            ts = base_time + timedelta(seconds=i * 30)
+            outcomes.append(await self.ingest_location(corridor_pt, ts))
+        return outcomes
+
+    def get_simulation_snapshot(self, status: str, speed: float, current_index: int) -> dict[str, Any]:
+        """构造当前仿真状态快照 dict。"""
+        last_log = self._location_logs[-1] if self._location_logs else None
+        active_alert = self._get_active_alert(DEMO_ELDER_ID)
+        dist_home = (
+            round(float(self._latest_state.geom.distance(self._home_point)), 2)
+            if self._latest_state.geom is not None
+            else None
+        )
+        return {
+            "status": status,
+            "speed": speed,
+            "current_index": max(0, current_index),
+            "total_points": len(self._trajectory),
+            "sim_time": self._current_sim_time,
+            "offline": self._disconnected,
+            "last_reported_at": self._latest_state.last_reported_at,
+            "in_corridor": last_log.in_corridor if last_log is not None else None,
+            "in_circular_fence": last_log.in_circular_fence if last_log is not None else None,
+            "distance_to_corridor_m": last_log.distance_to_corridor_m if last_log is not None else None,
+            "distance_to_danger_m": last_log.distance_to_danger_m if last_log is not None else None,
+            "distance_to_home_m": dist_home,
+            "circular_fence_area_m2": round(self._circular_fence_area_m2, 2),
+            "corridor_area_m2": round(self._corridor_area_m2, 2),
+            "active_alert_level": active_alert.level if active_alert is not None else None,
+        }
+
+    # ------------------------------------------------------------------
+    # 对外 Repository 接口实现
+    # ------------------------------------------------------------------
+
+    async def list_users(self) -> list[DemoUserOut]:
+        """列出 7 个演示账号。"""
+        return list(self._users)
+
+    async def get_user_effective_permissions(self, user: DemoUserOut) -> list[str]:
+        """返回用户在前端展示用的有效权限标签。"""
+        perms: list[str] = []
+        if user.role == "elder":
+            return ["location", "tracks", "alert", "assist", "health", "manage_access", "sos"]
+        if user.role == "family":
+            for scope in ("location", "alert", "assist"):
+                if self._has_active_grant(user.user_id, DEMO_ELDER_ID, scope):
+                    perms.append(scope)
+                    if scope == "location":
+                        perms.append("tracks")
+            return perms
+        if user.role == "worker":
+            perms.append("view_invited_tasks")
+            if self._is_active_assignee(user.user_id, DEMO_ELDER_ID):
+                perms.append("view_assigned_latest_location")
+            return perms
+        if user.role == "doctor":
+            if self._has_active_grant(user.user_id, DEMO_ELDER_ID, "health"):
+                perms.append("health")
+            return perms
+        if user.role == "admin":
+            return ["manage_users", "manage_devices", "manage_public_map"]
+        return perms
+
+    async def list_elders(self, user: DemoUserOut) -> list[ElderSummaryOut]:
+        """按角色返回可见老人列表。"""
+        result: list[ElderSummaryOut] = []
+        for elder in self._elders.values():
+            if (
+                user.role == "elder"
+                and elder.user_id == user.user_id
+                or user.role == "family"
+                and (
+                    self._has_active_grant(user.user_id, elder.elder_id, "location")
+                    or self._has_active_grant(user.user_id, elder.elder_id, "alert")
+                    or self._has_active_grant(user.user_id, elder.elder_id, "assist")
+                )
+                or user.role == "worker"
+                and self._is_active_assignee(user.user_id, elder.elder_id)
+                or user.role == "doctor"
+                and self._has_active_grant(user.user_id, elder.elder_id, "health")
+                or user.role == "admin"
+            ):
+                result.append(self._build_elder_summary(elder))
+        return result
+
+    async def get_elder_overview(self, user: DemoUserOut, elder_id: int) -> ElderOverviewOut:
+        """获取老人总览（严格按角色与实时授权裁剪）。"""
+        elder = self._get_elder_or_404(elder_id)
+        perms = self._build_permissions(user, elder_id)
+        latest_state = self._build_latest_state_out() if perms.can_view_location else None
+
+        # 无个人空间权限者不暴露个人走廊和常去地点
+        show_personal_space = perms.can_view_location or perms.can_view_tracks
+        corridors = self._build_corridor_fc() if show_personal_space else GeoJSONFeatureCollection()
+        familiar = self._build_familiar_places_fc() if show_personal_space else GeoJSONFeatureCollection()
+
+        active_alert_raw = self._get_active_alert(elder_id)
+        active_alert: AlertOut | None = None
+        if active_alert_raw is not None:
+            if self._can_view_alerts(user, elder_id):
+                active_alert = self._build_alert_out(active_alert_raw, include_geom=perms.can_view_location)
+            elif user.role == "worker":
+                linked_task = self._get_active_task_for_alert(active_alert_raw.alert_id)
+                if linked_task is not None and (
+                    self._is_task_candidate(user.user_id, linked_task) or linked_task.assignee_id == user.user_id
+                ):
+                    active_alert = self._build_alert_out(active_alert_raw, include_geom=perms.can_view_location)
+
+        active_task_raw = self._get_active_task_for_elder(elder_id)
+        active_task: AssistTaskOut | None = None
+        if active_task_raw is not None and (
+            (user.role in ("elder", "family") and (perms.can_request_assist or self._can_view_alerts(user, elder_id)))
+            or (
+                user.role == "worker"
+                and (
+                    self._is_task_candidate(user.user_id, active_task_raw)
+                    or active_task_raw.assignee_id == user.user_id
+                )
+            )
+        ):
+            active_task = self._build_task_out(user, active_task_raw)
+
+        return ElderOverviewOut(
+            elder=self._build_elder_summary(elder),
+            latest_state=latest_state,
+            habit_corridors=corridors,
+            circular_fence=CircularFenceOut(
+                center=metric_point_to_geojson(self._home_point),
+                radius_m=CIRCULAR_FENCE_RADIUS_M,
+                area_m2=round(self._circular_fence_area_m2, 2),
+            ),
+            familiar_places=familiar,
+            active_alert=active_alert,
+            active_task=active_task,
+            permissions=perms,
+        )
+
+    async def get_elder_tracks(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        trip_id: int | None = None,
+        limit: int = 500,
+    ) -> TracksResponse:
+        """获取轨迹点、连线与汇总；无权角色返回 403。"""
+        self._get_elder_or_404(elder_id)
+        if not self._can_view_tracks(user, elder_id):
+            raise HTTPException(status_code=403, detail="当前角色或授权状态无权查看历史轨迹")
+
+        logs = [log for log in self._location_logs if trip_id is None or log.trip_id == trip_id]
+        logs = logs[-max(1, min(limit, 5000)) :]
+
+        features: list[GeoJSONFeature] = []
+        valid_coords: list[tuple[float, float]] = []
+        valid_count = 0
+        pending_count = 0
+        drift_count = 0
+        outside_corridor = 0
+        outside_circle = 0
+
+        for idx, log in enumerate(logs, start=1):
+            if log.quality_flag == "valid":
+                valid_count += 1
+                valid_coords.append((log.geom.x, log.geom.y))
+                if not log.in_corridor:
+                    outside_corridor += 1
+                if not log.in_circular_fence:
+                    outside_circle += 1
+            elif log.quality_flag == "pending":
+                pending_count += 1
+            elif log.quality_flag == "drift":
+                drift_count += 1
+
+            features.append(
+                GeoJSONFeature(
+                    id=idx,
+                    geometry=metric_point_to_geojson(log.geom),
+                    properties={
+                        "recorded_at": log.recorded_at.isoformat(),
+                        "quality_flag": log.quality_flag,
+                        "battery": log.battery,
+                        "distance_to_corridor_m": log.distance_to_corridor_m,
+                        "in_corridor": log.in_corridor,
+                        "in_circular_fence": log.in_circular_fence,
+                        "distance_to_danger_m": log.distance_to_danger_m,
+                        "speed_mps": log.speed_mps,
+                    },
+                )
+            )
+
+        line_feature: GeoJSONFeature | None = None
+        if len(valid_coords) >= 2:
+            line_geom = LineString(valid_coords)
+            line_feature = GeoJSONFeature(
+                id="track-line",
+                geometry=metric_geom_to_geojson(line_geom),
+                properties={"trip_id": trip_id or DEMO_LIVE_TRIP_ID, "point_count": len(valid_coords)},
+            )
+
+        return TracksResponse(
+            points=GeoJSONFeatureCollection(features=features),
+            line=line_feature,
+            summary=TrackSummaryOut(
+                total_points=len(logs),
+                valid_points=valid_count,
+                pending_points=pending_count,
+                drift_points=drift_count,
+                outside_corridor_points=outside_corridor,
+                outside_circular_fence_points=outside_circle,
+                outside_corridor_count=outside_corridor,
+                outside_circle_count=outside_circle,
+                corridor_area_m2=round(self._corridor_area_m2, 2),
+                circular_fence_area_m2=round(self._circular_fence_area_m2, 2),
+            ),
+        )
+
+    async def get_map_layers(self, user: DemoUserOut) -> MapLayersResponse:
+        """获取公共地图图层：危险区、步道与网格员位置。"""
+        danger_features = [
+            GeoJSONFeature(
+                id=z.zone_id,
+                geometry=metric_geom_to_geojson(z.geom),
+                properties={
+                    "zone_id": z.zone_id,
+                    "name": z.name,
+                    "zone_type": z.zone_type,
+                    "is_forbidden": z.is_forbidden,
+                },
+            )
+            for z in self._danger_zones
+        ]
+        walkway_features = [
+            GeoJSONFeature(
+                id=w.path_id,
+                geometry=metric_geom_to_geojson(w.geom),
+                properties={"path_id": w.path_id, "name": w.name},
+            )
+            for w in self._walkways
+        ]
+        worker_features: list[GeoJSONFeature] = []
+        for uid, wloc in self._worker_locations.items():
+            w_user = self._user_map[uid]
+            # 医生不展示具体网格员轨迹无关，但管理员/家属/老人/网格员可见值班点
+            if user.role == "worker" and uid != user.user_id:
+                continue
+            worker_features.append(
+                GeoJSONFeature(
+                    id=uid,
+                    geometry=metric_point_to_geojson(wloc.geom),
+                    properties={
+                        "user_id": uid,
+                        "name": w_user.name,
+                        "community": w_user.community,
+                        "on_duty": wloc.on_duty,
+                        "recorded_at": wloc.recorded_at.isoformat(),
+                    },
+                )
+            )
+        return MapLayersResponse(
+            danger_zones=GeoJSONFeatureCollection(features=danger_features),
+            walkways=GeoJSONFeatureCollection(features=walkway_features),
+            workers=GeoJSONFeatureCollection(features=worker_features),
+        )
+
+    async def create_familiar_place(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        payload: FamiliarPlaceCreate,
+    ) -> FamiliarPlaceOut:
+        """新增常去地点（获授权家属）。"""
+        self._get_elder_or_404(elder_id)
+        if user.role != "family" or not (
+            self._has_active_grant(user.user_id, elder_id, "location")
+            or self._has_active_grant(user.user_id, elder_id, "assist")
+        ):
+            raise HTTPException(status_code=403, detail="仅获授权家属可新增常去地点")
+
+        geom = lonlat_to_metric(payload.lon, payload.lat)
+        place_id = self._next_place_id
+        self._next_place_id += 1
+        spec = FamiliarPlaceSpec(place_id, payload.name, payload.place_type, geom, payload.radius_m)
+        self._familiar_places.append(spec)
+        self._familiar_place_owners[place_id] = user.user_id
+        return FamiliarPlaceOut(
+            place_id=place_id,
+            elder_id=elder_id,
+            name=payload.name,
+            place_type=payload.place_type,
+            radius_m=payload.radius_m,
+            created_by=user.user_id,
+            geom=metric_point_to_geojson(geom),
+        )
+
+    async def delete_familiar_place(self, user: DemoUserOut, place_id: int) -> None:
+        """删除自建常去地点。"""
+        owner = self._familiar_place_owners.get(place_id)
+        if owner is None:
+            raise HTTPException(status_code=404, detail=f"未找到常去地点: {place_id}")
+        if user.role != "family" or owner != user.user_id:
+            raise HTTPException(status_code=403, detail="仅创建人（家属）可删除自建常去地点")
+        self._familiar_places = [p for p in self._familiar_places if p.place_id != place_id]
+        self._familiar_place_owners.pop(place_id, None)
+
+    async def update_elder_settings(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        auto_assist_enabled: bool,
+    ) -> ElderSummaryOut:
+        """开关三级告警自动协助（仅老人本人）。"""
+        elder = self._get_elder_or_404(elder_id)
+        if user.role != "elder" or elder.user_id != user.user_id:
+            raise HTTPException(status_code=403, detail="仅老人本人可修改自动协助设置")
+        elder.auto_assist_enabled = auto_assist_enabled
+        return self._build_elder_summary(elder)
+
+    async def list_care_access(self, user: DemoUserOut, elder_id: int) -> list[CareAccessOut]:
+        """查看授权记录（老人本人或家属查看本人授权）。"""
+        elder = self._get_elder_or_404(elder_id)
+        if user.role == "elder" and elder.user_id == user.user_id:
+            grants = [g for g in self._access_grants if g.elder_id == elder_id]
+        elif user.role == "family":
+            grants = [g for g in self._access_grants if g.elder_id == elder_id and g.user_id == user.user_id]
+        else:
+            raise HTTPException(status_code=403, detail="无权查看照护授权记录")
+        return [
+            CareAccessOut(
+                elder_id=g.elder_id,
+                user_id=g.user_id,
+                user_name=self._user_map[g.user_id].name,
+                user_role=self._user_map[g.user_id].role,
+                scope=g.scope,
+                valid_from=g.valid_from,
+                valid_until=g.valid_until,
+            )
+            for g in grants
+        ]
+
+    async def grant_care_access(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        payload: CareAccessGrantCreate,
+    ) -> CareAccessOut:
+        """授予照护权限（仅老人本人）。"""
+        elder = self._get_elder_or_404(elder_id)
+        if user.role != "elder" or elder.user_id != user.user_id:
+            raise HTTPException(status_code=403, detail="仅老人本人可授予照护权限")
+        target = self._user_map.get(payload.user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"未找到目标用户: {payload.user_id}")
+        valid_from = payload.valid_from or datetime(2026, 12, 1, 0, 0, 0, tzinfo=BEIJING_TZ)
+        # 若已存在同一主键授权则更新有效期
+        for grant in self._access_grants:
+            if grant.elder_id == elder_id and grant.user_id == payload.user_id and grant.scope == payload.scope:
+                grant.valid_from = valid_from
+                grant.valid_until = payload.valid_until
+                return CareAccessOut(
+                    elder_id=elder_id,
+                    user_id=target.user_id,
+                    user_name=target.name,
+                    user_role=target.role,
+                    scope=payload.scope,
+                    valid_from=grant.valid_from,
+                    valid_until=grant.valid_until,
+                )
+        new_grant = _AccessGrant(
+            elder_id=elder_id,
+            user_id=target.user_id,
+            scope=payload.scope,
+            valid_from=valid_from,
+            valid_until=payload.valid_until,
+        )
+        self._access_grants.append(new_grant)
+        return CareAccessOut(
+            elder_id=elder_id,
+            user_id=target.user_id,
+            user_name=target.name,
+            user_role=target.role,
+            scope=payload.scope,
+            valid_from=new_grant.valid_from,
+            valid_until=new_grant.valid_until,
+        )
+
+    async def revoke_care_access(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        target_user_id: int,
+        scope: AccessScope,
+    ) -> None:
+        """撤销照护权限（仅老人本人），立即生效。"""
+        elder = self._get_elder_or_404(elder_id)
+        if user.role != "elder" or elder.user_id != user.user_id:
+            raise HTTPException(status_code=403, detail="仅老人本人可撤销照护权限")
+        before = len(self._access_grants)
+        self._access_grants = [
+            g
+            for g in self._access_grants
+            if not (g.elder_id == elder_id and g.user_id == target_user_id and g.scope == scope)
+        ]
+        if len(self._access_grants) == before:
+            raise HTTPException(status_code=404, detail="未找到对应授权记录")
+
+    async def list_alerts(self, user: DemoUserOut, elder_id: int | None = None) -> list[AlertOut]:
+        """按权限查询告警列表。"""
+        results: list[AlertOut] = []
+        for alert in reversed(self._alerts):
+            if elder_id is not None and alert.elder_id != elder_id:
+                continue
+            if self._can_view_alerts(user, alert.elder_id):
+                results.append(
+                    self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
+                )
+            elif user.role == "worker":
+                task = self._get_active_task_for_alert(alert.alert_id)
+                if task is not None and (
+                    self._is_task_candidate(user.user_id, task) or task.assignee_id == user.user_id
+                ):
+                    results.append(
+                        self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
+                    )
+        return results
+
+    async def get_alert_history(self, user: DemoUserOut, alert_id: int) -> list[AlertHistoryOut]:
+        """查询告警时间线。"""
+        alert = self._get_alert_by_id(alert_id)
+        if alert is None:
+            raise HTTPException(status_code=404, detail=f"未找到告警: {alert_id}")
+        allowed = self._can_view_alerts(user, alert.elder_id)
+        if not allowed and user.role == "worker":
+            task = next((t for t in self._tasks if t.alert_id == alert_id), None)
+            if task is not None and (self._is_task_candidate(user.user_id, task) or task.assignee_id == user.user_id):
+                allowed = True
+        if not allowed:
+            raise HTTPException(status_code=403, detail="无权查看该告警时间线")
+
+        records = [h for h in self._alert_history if h.alert_id == alert_id]
+        return [
+            AlertHistoryOut(
+                history_id=h.history_id,
+                alert_id=h.alert_id,
+                changed_at=h.changed_at,
+                level=h.level,
+                reason=list(h.reason),
+                action=h.action,
+                actor_id=h.actor_id,
+                actor_name=self._user_map[h.actor_id].name if h.actor_id in self._user_map else "系统",
+                note=h.note,
+            )
+            for h in records
+        ]
+
+    async def confirm_safe(self, user: DemoUserOut, alert_id: int) -> AlertOut:
+        """确认平安：关闭告警并同步结束任务，立即收回网格员位置可见性。"""
+        async with self._lock:
+            alert = self._get_alert_by_id(alert_id)
+            if alert is None:
+                raise HTTPException(status_code=404, detail=f"未找到告警: {alert_id}")
+            if not self._can_confirm_safe(user, alert.elder_id):
+                raise HTTPException(status_code=403, detail="无权确认平安")
+            if alert.status == "closed":
+                return self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
+
+            now = self._current_sim_time or datetime(2026, 12, 28, 8, 30, 0, tzinfo=BEIJING_TZ)
+            alert.status = "closed"
+            alert.updated_at = now
+            self._record_history(alert, now, "confirm_safe", user.user_id, f"{user.name}已确认平安")
+
+            active_task = self._get_active_task_for_alert(alert.alert_id)
+            if active_task is not None:
+                active_task.end_time = now
+                if not active_task.result:
+                    active_task.result = f"{user.name}确认平安，任务关闭"
+                self._record_history(alert, now, "task_closed", user.user_id, "协助任务已结束，位置共享已收回")
+
+            return self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
+
+    async def list_health_events(self, user: DemoUserOut, elder_id: int) -> list[HealthEventOut]:
+        """查询健康与设备事件（对医生严格不含任何位置坐标）。"""
+        self._get_elder_or_404(elder_id)
+        if not self._can_view_health(user, elder_id):
+            raise HTTPException(status_code=403, detail="无权查看健康事件记录")
+        events = [e for e in reversed(self._health_events) if e.elder_id == elder_id]
+        return [
+            HealthEventOut(
+                event_id=e.event_id,
+                binding_id=e.binding_id,
+                elder_id=e.elder_id,
+                recorded_at=e.recorded_at,
+                event_type=e.event_type,
+                value=e.value,
+                note=e.note,
+            )
+            for e in events
+        ]
+
+    async def trigger_device_event(
+        self,
+        user: DemoUserOut | None,
+        elder_id: int,
+        event_type: str,
+        recorded_at: datetime | None = None,
+        note: str | None = None,
+    ) -> AlertOut:
+        """触发 SOS 或跌倒事件（不等待定位，立即升为三级告警）。"""
+        async with self._lock:
+            elder = self._get_elder_or_404(elder_id)
+            if user is not None and (user.role != "elder" or elder.user_id != user.user_id):
+                raise HTTPException(status_code=403, detail="仅老人本人设备可主动上报 SOS/跌倒事件")
+            ts = recorded_at or self._current_sim_time or datetime(2026, 12, 28, 8, 18, 0, tzinfo=BEIJING_TZ)
+            label = "一键 SOS 求助" if event_type == "sos" else "检测到跌倒"
+            self._health_events.append(
+                _HealthEventRecord(
+                    event_id=self._next_event_id,
+                    binding_id=elder.device_id,
+                    elder_id=elder_id,
+                    recorded_at=ts,
+                    event_type=event_type,
+                    value=1.0,
+                    note=note or label,
+                )
+            )
+            self._next_event_id += 1
+
+            alert_id, _ = self._upsert_alert_for_reasons(
+                elder_id,
+                [event_type],
+                self._latest_state.geom,
+                ts,
+                actor_id=user.user_id if user is not None else elder.user_id,
+                note=note or label,
+            )
+            alert = self._get_alert_by_id(alert_id) if alert_id is not None else self._get_active_alert(elder_id)
+            assert alert is not None
+            include_geom = user is not None and self._can_view_elder_latest(user, elder_id)
+            return self._build_alert_out(alert, include_geom=include_geom)
+
+    async def list_tasks(self, user: DemoUserOut) -> list[AssistTaskOut]:
+        """按角色过滤协助任务列表。"""
+        results: list[AssistTaskOut] = []
+        for task in reversed(self._tasks):
+            if user.role == "worker":
+                if not (self._is_task_candidate(user.user_id, task) or task.assignee_id == user.user_id):
+                    continue
+                results.append(self._build_task_out(user, task))
+            elif user.role in ("elder", "family") and (
+                self._can_request_assist(user, task.elder_id) or self._can_view_alerts(user, task.elder_id)
+            ):
+                results.append(self._build_task_out(user, task))
+            # 医生与系统管理员不可见协助任务
+        return results
+
+    async def request_assist(self, user: DemoUserOut, alert_id: int) -> AssistTaskOut:
+        """人工发起社区协助申请。"""
+        async with self._lock:
+            alert = self._get_alert_by_id(alert_id)
+            if alert is None:
+                raise HTTPException(status_code=404, detail=f"未找到告警: {alert_id}")
+            if not self._can_request_assist(user, alert.elder_id):
+                raise HTTPException(status_code=403, detail="无权为该告警申请社区协助")
+            if alert.status == "closed":
+                raise HTTPException(status_code=409, detail="该告警已关闭，无法派单")
+            existing = self._get_active_task_for_alert(alert_id)
+            if existing is not None:
+                raise HTTPException(status_code=409, detail="该告警已有进行中的协助任务")
+
+            now = self._current_sim_time or datetime(2026, 12, 28, 8, 18, 0, tzinfo=BEIJING_TZ)
+            task = self._create_assist_task_internal(alert, requested_by=user.user_id, created_at=now)
+            if task is None:
+                raise HTTPException(status_code=409, detail="无可用定位或同社区无值班网格员")
+            return self._build_task_out(user, task)
+
+    async def _try_accept_locked(self, worker: DemoUserOut, task_id: int) -> AssistTaskOut:
+        """在持有锁状态下原子尝试接单。"""
+        task = self._get_task_by_id(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"未找到任务: {task_id}")
+        if worker.role != "worker" or not self._is_task_candidate(worker.user_id, task):
+            raise HTTPException(status_code=403, detail="仅受邀候选网格员可接单")
+        if task.end_time is not None:
+            raise HTTPException(status_code=409, detail="该任务已结束")
+        if task.assignee_id is not None:
+            raise HTTPException(status_code=409, detail="该任务已被其他网格员接单")
+
+        now = self._current_sim_time or datetime(2026, 12, 28, 8, 20, 0, tzinfo=BEIJING_TZ)
+        task.assignee_id = worker.user_id
+        task.accepted_at = now
+        alert = self._get_alert_by_id(task.alert_id)
+        if alert is not None:
+            guidance = self._build_guidance_for_worker(worker.user_id)
+            note = f"{worker.name}已接单" + (f"：{guidance.summary_text}" if guidance is not None else "")
+            self._record_history(alert, now, "task_accepted", worker.user_id, note)
+        return self._build_task_out(worker, task)
+
+    async def accept_task(self, user: DemoUserOut, task_id: int) -> AssistTaskOut:
+        """原子抢单，保证同一任务仅有一名候选网格员接单成功。"""
+        async with self._lock:
+            return await self._try_accept_locked(user, task_id)
+
+    async def concurrent_accept_demo(self, task_id: int) -> ConcurrentAcceptDemoResponse:
+        """并发模拟网格员 301 与 302 同时抢单。"""
+
+        async def _attempt(worker_id: int) -> AcceptResultItem:
+            worker = self._user_map[worker_id]
+            try:
+                out = await self.accept_task(worker, task_id)
+                summary = out.guidance.summary_text if out.guidance is not None else "接单成功"
+                return AcceptResultItem(
+                    user_id=worker.user_id,
+                    name=worker.name,
+                    status_code=200,
+                    accepted=True,
+                    message=summary,
+                )
+            except HTTPException as exc:
+                return AcceptResultItem(
+                    user_id=worker.user_id,
+                    name=worker.name,
+                    status_code=exc.status_code,
+                    accepted=False,
+                    message=str(exc.detail),
+                )
+
+        results = await asyncio.gather(_attempt(301), _attempt(302))
+        winner = next((item for item in results if item.accepted), None)
+        return ConcurrentAcceptDemoResponse(
+            task_id=task_id,
+            winner_id=winner.user_id if winner is not None else None,
+            winner_name=winner.name if winner is not None else None,
+            results=list(results),
+        )
+
+    async def submit_task_feedback(self, user: DemoUserOut, task_id: int, result: str) -> AssistTaskOut:
+        """接单人提交任务处置反馈。"""
+        async with self._lock:
+            task = self._get_task_by_id(task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail=f"未找到任务: {task_id}")
+            if user.role != "worker" or task.assignee_id != user.user_id:
+                raise HTTPException(status_code=403, detail="仅接单网格员可提交反馈")
+            task.result = result
+            alert = self._get_alert_by_id(task.alert_id)
+            if alert is not None:
+                now = self._current_sim_time or datetime(2026, 12, 28, 8, 25, 0, tzinfo=BEIJING_TZ)
+                self._record_history(alert, now, "feedback", user.user_id, f"{user.name}反馈：{result}")
+            return self._build_task_out(user, task)
+
+    async def build_sse_tick_payload(self, user_id: int, sim_state: dict[str, Any]) -> dict[str, Any]:
+        """按订阅者实时权限裁剪 SSE tick 事件载荷。"""
+        user = self._user_map.get(user_id)
+        if user is None:
+            return {"simulation": sim_state, "latest_state": None}
+        can_loc = self._can_view_elder_latest(user, DEMO_ELDER_ID)
+        latest_out = self._build_latest_state_out() if can_loc else None
+        payload: dict[str, Any] = {
+            "simulation": sim_state,
+            "latest_state": latest_out.model_dump(mode="json") if latest_out is not None else None,
+        }
+        if not can_loc:
+            # 对无位置权限的订阅者隐藏距离等空间泄露字段
+            safe_sim = dict(sim_state)
+            safe_sim["distance_to_corridor_m"] = None
+            safe_sim["distance_to_danger_m"] = None
+            safe_sim["distance_to_home_m"] = None
+            payload["simulation"] = safe_sim
+        return payload
+
+    async def build_sse_alert_payload(self, user_id: int, alert_id: int) -> dict[str, Any] | None:
+        """按订阅者实时权限构建 SSE alert 载荷。"""
+        user = self._user_map.get(user_id)
+        alert = self._get_alert_by_id(alert_id)
+        if user is None or alert is None:
+            return None
+        if self._can_view_alerts(user, alert.elder_id):
+            out = self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
+            return out.model_dump(mode="json")
+        if user.role == "worker":
+            task = next((t for t in self._tasks if t.alert_id == alert_id), None)
+            if task is not None and (self._is_task_candidate(user.user_id, task) or task.assignee_id == user.user_id):
+                out = self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
+                return out.model_dump(mode="json")
+        return None
+
+    async def build_sse_task_payload(self, user_id: int, task_id: int) -> dict[str, Any] | None:
+        """按订阅者实时权限构建 SSE task 载荷。"""
+        user = self._user_map.get(user_id)
+        task = self._get_task_by_id(task_id)
+        if user is None or task is None:
+            return None
+        if user.role == "worker" and (self._is_task_candidate(user.user_id, task) or task.assignee_id == user.user_id):
+            return self._build_task_out(user, task).model_dump(mode="json")
+        if user.role in ("elder", "family") and (
+            self._can_request_assist(user, task.elder_id) or self._can_view_alerts(user, task.elder_id)
+        ):
+            return self._build_task_out(user, task).model_dump(mode="json")
+        return None

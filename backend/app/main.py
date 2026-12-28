@@ -1,0 +1,403 @@
+"""知归 PathGuard FastAPI 主应用入口。"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from app.auth import resolve_current_user, resolve_stream_user
+from app.config import get_settings
+from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS
+from app.repositories.base import PathGuardRepository
+from app.repositories.mock_repo import MockPathGuardRepository
+from app.repositories.postgres_repo import PostgresPathGuardRepository
+from app.schemas import (
+    AccessScope,
+    ActionMessageResponse,
+    AlertHistoryOut,
+    AlertOut,
+    AssistTaskOut,
+    CareAccessGrantCreate,
+    CareAccessOut,
+    ConcurrentAcceptDemoResponse,
+    DemoUserOut,
+    ElderOverviewOut,
+    ElderSettingsUpdate,
+    ElderSummaryOut,
+    FamiliarPlaceCreate,
+    FamiliarPlaceOut,
+    HealthEventOut,
+    HealthResponse,
+    MapLayersResponse,
+    MeResponse,
+    SimulationControlRequest,
+    SimulationInjectRequest,
+    SimulationStateOut,
+    TaskFeedbackRequest,
+    TracksResponse,
+)
+from app.services.simulator import TrajectorySimulator
+from app.sse import SSEBroadcaster
+
+
+class AppContainer:
+    """运行期依赖容器。"""
+
+    def __init__(self) -> None:
+        """根据配置初始化 Mock 或 PostGIS 仓储与广播器。"""
+        self.settings = get_settings()
+        self.broadcaster = SSEBroadcaster()
+        self.mock_repo: MockPathGuardRepository | None = None
+        self.simulator: TrajectorySimulator | None = None
+        if self.settings.data_mode == "postgres":
+            self.repo: PathGuardRepository = PostgresPathGuardRepository(self.settings.database_url)
+        else:
+            mock_repo = MockPathGuardRepository()
+            self.mock_repo = mock_repo
+            self.repo = mock_repo
+            self.simulator = TrajectorySimulator(
+                repo=mock_repo,
+                broadcaster=self.broadcaster,
+                default_speed=self.settings.simulation_default_speed,
+            )
+
+
+def create_app() -> FastAPI:
+    """创建并配置 FastAPI 应用实例。"""
+    container = AppContainer()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if container.simulator is not None:
+                await container.simulator.shutdown()
+
+    app = FastAPI(
+        title="知归 PathGuard API",
+        version="0.1.0",
+        description="基于个人时空习惯走廊的老年人防走失智能守护系统后端接口",
+        lifespan=lifespan,
+    )
+    app.state.container = container
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=container.settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def get_repo() -> PathGuardRepository:
+        return container.repo
+
+    RepoDep = Annotated[PathGuardRepository, Depends(get_repo)]
+    CurrentUserDep = Annotated[DemoUserOut, Depends(resolve_current_user)]
+    StreamUserDep = Annotated[DemoUserOut, Depends(resolve_stream_user)]
+
+    async def broadcast_alert_and_task(alert_id: int | None, task_id: int | None) -> None:
+        if alert_id is not None:
+            await container.broadcaster.publish_per_user(
+                "alert",
+                lambda uid: container.repo.build_sse_alert_payload(uid, alert_id),
+            )
+        if task_id is not None:
+            await container.broadcaster.publish_per_user(
+                "task",
+                lambda uid: container.repo.build_sse_task_payload(uid, task_id),
+            )
+
+    # ------------------------------------------------------------------
+    # 基础健康检查与身份接口
+    # ------------------------------------------------------------------
+
+    @app.get("/api/health", response_model=HealthResponse, tags=["system"])
+    async def health() -> HealthResponse:
+        """健康检查接口，返回当前 data_mode。"""
+        return HealthResponse(status="ok", data_mode=container.settings.data_mode)
+
+    @app.get("/api/users", response_model=list[DemoUserOut], tags=["auth"])
+    async def list_users(repo: RepoDep) -> list[DemoUserOut]:
+        """获取 7 个演示账号信息。"""
+        return await repo.list_users()
+
+    @app.get("/api/me", response_model=MeResponse, tags=["auth"])
+    async def get_me(user: CurrentUserDep, repo: RepoDep) -> MeResponse:
+        """获取当前用户身份、实时有效权限和数据模式。"""
+        perms = await repo.get_user_effective_permissions(user)
+        return MeResponse(user=user, permissions=perms, data_mode=container.settings.data_mode)
+
+    # ------------------------------------------------------------------
+    # 老人、总览、轨迹与空间图层
+    # ------------------------------------------------------------------
+
+    @app.get("/api/elders", response_model=list[ElderSummaryOut], tags=["elders"])
+    async def list_elders(user: CurrentUserDep, repo: RepoDep) -> list[ElderSummaryOut]:
+        """获取当前角色可见的老人列表。"""
+        return await repo.list_elders(user)
+
+    @app.get("/api/elders/{elder_id}/overview", response_model=ElderOverviewOut, tags=["elders"])
+    async def get_elder_overview(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> ElderOverviewOut:
+        """获取老人总览信息（严格按角色与实时授权裁剪）。"""
+        return await repo.get_elder_overview(user, elder_id)
+
+    @app.get("/api/elders/{elder_id}/tracks", response_model=TracksResponse, tags=["elders"])
+    async def get_elder_tracks(
+        elder_id: int,
+        user: CurrentUserDep,
+        repo: RepoDep,
+        trip_id: int | None = Query(default=None),
+        limit: int = Query(default=500, ge=1, le=5000),
+    ) -> TracksResponse:
+        """获取老人轨迹（网格员、医生、管理员及撤销授权家属返回 403）。"""
+        return await repo.get_elder_tracks(user, elder_id, trip_id=trip_id, limit=limit)
+
+    @app.get("/api/map/layers", response_model=MapLayersResponse, tags=["map"])
+    async def get_map_layers(user: CurrentUserDep, repo: RepoDep) -> MapLayersResponse:
+        """获取危险区、步道与网格员位置公共图层。"""
+        return await repo.get_map_layers(user)
+
+    @app.post("/api/elders/{elder_id}/familiar-places", response_model=FamiliarPlaceOut, tags=["elders"])
+    async def create_familiar_place(
+        elder_id: int,
+        payload: FamiliarPlaceCreate,
+        user: CurrentUserDep,
+        repo: RepoDep,
+    ) -> FamiliarPlaceOut:
+        """新增常去地点（仅获授权家属）。"""
+        return await repo.create_familiar_place(user, elder_id, payload)
+
+    @app.delete("/api/familiar-places/{place_id}", response_model=ActionMessageResponse, tags=["elders"])
+    async def delete_familiar_place(place_id: int, user: CurrentUserDep, repo: RepoDep) -> ActionMessageResponse:
+        """删除自建常去地点。"""
+        await repo.delete_familiar_place(user, place_id)
+        return ActionMessageResponse(message="常去地点已删除")
+
+    @app.patch("/api/elders/{elder_id}/settings", response_model=ElderSummaryOut, tags=["elders"])
+    async def update_elder_settings(
+        elder_id: int,
+        payload: ElderSettingsUpdate,
+        user: CurrentUserDep,
+        repo: RepoDep,
+    ) -> ElderSummaryOut:
+        """开关三级告警自动协助（仅老人本人）。"""
+        return await repo.update_elder_settings(user, elder_id, payload.auto_assist_enabled)
+
+    # ------------------------------------------------------------------
+    # 授权管理
+    # ------------------------------------------------------------------
+
+    @app.get("/api/elders/{elder_id}/access", response_model=list[CareAccessOut], tags=["access"])
+    async def list_care_access(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> list[CareAccessOut]:
+        """查询照护授权列表。"""
+        return await repo.list_care_access(user, elder_id)
+
+    @app.post("/api/elders/{elder_id}/access", response_model=CareAccessOut, tags=["access"])
+    async def grant_care_access(
+        elder_id: int,
+        payload: CareAccessGrantCreate,
+        user: CurrentUserDep,
+        repo: RepoDep,
+    ) -> CareAccessOut:
+        """授予或更新照护权限（仅老人本人）。"""
+        result = await repo.grant_care_access(user, elder_id, payload)
+        await container.broadcaster.publish_per_user(
+            "status",
+            lambda uid: {"user_id": uid, "reason": "access_changed"},
+        )
+        return result
+
+    @app.delete(
+        "/api/elders/{elder_id}/access/{target_user_id}/{scope}",
+        response_model=ActionMessageResponse,
+        tags=["access"],
+    )
+    async def revoke_care_access(
+        elder_id: int,
+        target_user_id: int,
+        scope: AccessScope,
+        user: CurrentUserDep,
+        repo: RepoDep,
+    ) -> ActionMessageResponse:
+        """撤销照护权限（仅老人本人，立即生效）。"""
+        await repo.revoke_care_access(user, elder_id, target_user_id, scope)
+        await container.broadcaster.publish_per_user(
+            "status",
+            lambda uid: {"user_id": uid, "reason": "access_revoked"},
+        )
+        return ActionMessageResponse(message=f"已撤销用户 {target_user_id} 的 {scope} 权限")
+
+    # ------------------------------------------------------------------
+    # 告警与健康事件
+    # ------------------------------------------------------------------
+
+    @app.get("/api/alerts", response_model=list[AlertOut], tags=["alerts"])
+    async def list_alerts(
+        user: CurrentUserDep,
+        repo: RepoDep,
+        elder_id: int | None = Query(default=None),
+    ) -> list[AlertOut]:
+        """查询当前角色可见的告警列表。"""
+        return await repo.list_alerts(user, elder_id=elder_id)
+
+    @app.get("/api/alerts/{alert_id}/history", response_model=list[AlertHistoryOut], tags=["alerts"])
+    async def get_alert_history(alert_id: int, user: CurrentUserDep, repo: RepoDep) -> list[AlertHistoryOut]:
+        """查询告警时间线。"""
+        return await repo.get_alert_history(user, alert_id)
+
+    @app.post("/api/alerts/{alert_id}/confirm-safe", response_model=AlertOut, tags=["alerts"])
+    async def confirm_safe(alert_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
+        """确认平安并同步关闭关联任务，立即收回网格员位置可见性。"""
+        alert = await repo.confirm_safe(user, alert_id)
+        tasks = await repo.list_tasks(user)
+        linked_task_id = next((t.task_id for t in tasks if t.alert_id == alert_id), alert.task_id)
+        await broadcast_alert_and_task(alert.alert_id, linked_task_id)
+        await container.broadcaster.publish_per_user(
+            "status",
+            lambda uid: {"user_id": uid, "reason": "confirm_safe"},
+        )
+        return alert
+
+    @app.get("/api/elders/{elder_id}/health-events", response_model=list[HealthEventOut], tags=["health"])
+    async def list_health_events(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> list[HealthEventOut]:
+        """查询心率、跌倒、SOS 健康事件（医生无任何坐标字段）。"""
+        return await repo.list_health_events(user, elder_id)
+
+    @app.post("/api/elders/{elder_id}/sos", response_model=AlertOut, tags=["health"])
+    async def trigger_sos(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
+        """触发一键 SOS 求助（立即三级告警）。"""
+        alert = await repo.trigger_device_event(user, elder_id, "sos")
+        await broadcast_alert_and_task(alert.alert_id, alert.task_id)
+        return alert
+
+    @app.post("/api/elders/{elder_id}/fall", response_model=AlertOut, tags=["health"])
+    async def trigger_fall(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
+        """上报跌倒事件（立即三级告警）。"""
+        alert = await repo.trigger_device_event(user, elder_id, "fall")
+        await broadcast_alert_and_task(alert.alert_id, alert.task_id)
+        return alert
+
+    # ------------------------------------------------------------------
+    # 社区协助任务与并发抢单
+    # ------------------------------------------------------------------
+
+    @app.get("/api/tasks", response_model=list[AssistTaskOut], tags=["tasks"])
+    async def list_tasks(user: CurrentUserDep, repo: RepoDep) -> list[AssistTaskOut]:
+        """查询协助任务（接单前无老人位置，仅接单人活动期间可见位置与指引）。"""
+        return await repo.list_tasks(user)
+
+    @app.post("/api/alerts/{alert_id}/request-assist", response_model=AssistTaskOut, tags=["tasks"])
+    async def request_assist(alert_id: int, user: CurrentUserDep, repo: RepoDep) -> AssistTaskOut:
+        """人工发起社区协助申请。"""
+        task = await repo.request_assist(user, alert_id)
+        await broadcast_alert_and_task(task.alert_id, task.task_id)
+        return task
+
+    @app.post("/api/tasks/{task_id}/accept", response_model=AssistTaskOut, tags=["tasks"])
+    async def accept_task(task_id: int, user: CurrentUserDep, repo: RepoDep) -> AssistTaskOut:
+        """原子接单（仅受邀候选网格员，先到先得）。"""
+        task = await repo.accept_task(user, task_id)
+        await broadcast_alert_and_task(task.alert_id, task.task_id)
+        return task
+
+    @app.post(
+        "/api/tasks/{task_id}/concurrent-accept-demo",
+        response_model=ConcurrentAcceptDemoResponse,
+        tags=["tasks"],
+    )
+    async def concurrent_accept_demo(task_id: int, repo: RepoDep) -> ConcurrentAcceptDemoResponse:
+        """演示网格员 301 与 302 并发抢单（保证仅一人成功）。"""
+        result = await repo.concurrent_accept_demo(task_id)
+        await container.broadcaster.publish_per_user(
+            "task",
+            lambda uid: repo.build_sse_task_payload(uid, task_id),
+        )
+        return result
+
+    @app.post("/api/tasks/{task_id}/feedback", response_model=AssistTaskOut, tags=["tasks"])
+    async def submit_task_feedback(
+        task_id: int,
+        payload: TaskFeedbackRequest,
+        user: CurrentUserDep,
+        repo: RepoDep,
+    ) -> AssistTaskOut:
+        """接单网格员提交任务反馈。"""
+        task = await repo.submit_task_feedback(user, task_id, payload.result)
+        await broadcast_alert_and_task(task.alert_id, task.task_id)
+        return task
+
+    # ------------------------------------------------------------------
+    # 模拟回放控制与 SSE 流
+    # ------------------------------------------------------------------
+
+    @app.get("/api/simulation/state", response_model=SimulationStateOut, tags=["simulation"])
+    async def get_simulation_state() -> SimulationStateOut:
+        """获取当前模拟回放状态。"""
+        if container.simulator is None:
+            return SimulationStateOut(
+                status="idle",
+                speed=container.settings.simulation_default_speed,
+                current_index=0,
+                total_points=SIM_TOTAL_POINTS,
+                circular_fence_area_m2=1_188_228.88,
+                corridor_area_m2=0.0,
+            )
+        return container.simulator.get_state()
+
+    @app.post("/api/simulation/control", response_model=SimulationStateOut, tags=["simulation"])
+    async def control_simulation(payload: SimulationControlRequest) -> SimulationStateOut:
+        """控制模拟轨迹回放（start/pause/resume/reset/step/seek）。"""
+        if container.simulator is None:
+            raise HTTPException(status_code=501, detail="postgres 模式下请通过数据写入脚本推送轨迹")
+        return await container.simulator.control(payload)
+
+    @app.post("/api/simulation/inject", response_model=ActionMessageResponse, tags=["simulation"])
+    async def inject_simulation_event(payload: SimulationInjectRequest) -> ActionMessageResponse:
+        """注入演示事件（drift/disconnect/reconnect/sos/fall/return_corridor）。"""
+        if container.simulator is None:
+            raise HTTPException(status_code=501, detail="postgres 模式下请通过数据写入脚本注入事件")
+        message, state = await container.simulator.inject(payload)
+        return ActionMessageResponse(ok=True, message=message, data=state.model_dump(mode="json"))
+
+    @app.get("/api/stream", tags=["stream"])
+    async def stream_events(user: StreamUserDep) -> StreamingResponse:
+        """SSE 实时推送端点（按 user_id 实时过滤位置与告警权限）。"""
+        subscriber = await container.broadcaster.subscribe(user.user_id)
+
+        async def event_generator() -> AsyncIterator[str]:
+            try:
+                init_state: dict[str, Any]
+                if container.simulator is not None:
+                    init_state = container.simulator.get_state().model_dump(mode="json")
+                else:
+                    init_state = {"status": "idle", "total_points": SIM_TOTAL_POINTS, "elder_id": DEMO_ELDER_ID}
+                yield container.broadcaster.format_sse("status", {"user_id": user.user_id, "simulation": init_state})
+                while True:
+                    try:
+                        event_name, payload = await asyncio.wait_for(subscriber.queue.get(), timeout=15.0)
+                        yield container.broadcaster.format_sse(event_name, payload)
+                    except TimeoutError:
+                        yield ": keep-alive\n\n"
+            finally:
+                await container.broadcaster.unsubscribe(subscriber)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    return app
+
+
+app = create_app()

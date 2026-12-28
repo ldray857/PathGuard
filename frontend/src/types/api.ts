@@ -1,0 +1,305 @@
+export type DataMode = 'mock' | 'postgres'
+export type UserRole = 'elder' | 'family' | 'worker' | 'doctor' | 'admin'
+export type QualityFlag = 'valid' | 'pending' | 'drift'
+export type AlertLevel = 1 | 2 | 3
+export type AlertStatus = 'open' | 'active' | 'closed' | string
+export type SimulationStatus = 'idle' | 'running' | 'playing' | 'paused' | 'finished' | 'completed' | string
+export type InjectionType = 'drift' | 'disconnect' | 'reconnect' | 'sos' | 'fall' | 'return_corridor'
+export type AccessScope = 'location' | 'tracks' | 'health' | 'assist' | 'alert' | string
+
+export interface GeoPoint {
+  type: 'Point'
+  coordinates: [number, number]
+}
+
+export interface GeoLineString {
+  type: 'LineString'
+  coordinates: [number, number][]
+}
+
+export interface GeoPolygon {
+  type: 'Polygon'
+  coordinates: [number, number][][]
+}
+
+export interface GeoMultiPolygon {
+  type: 'MultiPolygon'
+  coordinates: [number, number][][][]
+}
+
+export type GeoGeometry = GeoPoint | GeoLineString | GeoPolygon | GeoMultiPolygon
+
+export interface GeoFeature<G extends GeoGeometry = GeoGeometry, P = Record<string, unknown>> {
+  type: 'Feature'
+  geometry: G
+  properties: P
+}
+
+export interface GeoFeatureCollection<G extends GeoGeometry = GeoGeometry, P = Record<string, unknown>> {
+  type: 'FeatureCollection'
+  features: GeoFeature<G, P>[]
+}
+
+export interface HealthResponse {
+  status: string
+  data_mode: DataMode
+}
+
+export interface AppUser {
+  user_id: number
+  name: string
+  role: UserRole
+  community?: string | null
+  elder_id?: number | null
+  description?: string
+}
+
+export interface UserPermissions {
+  can_view_location: boolean
+  can_view_tracks: boolean
+  can_view_health: boolean
+  can_confirm_safe: boolean
+  can_manage_access: boolean
+  can_request_assist: boolean
+  can_manage_map?: boolean
+  can_accept_task?: boolean
+}
+
+export interface MeResponse {
+  user: AppUser
+  permissions?: string[] | Partial<UserPermissions>
+  data_mode: DataMode
+}
+
+export interface ElderInfo {
+  elder_id: number
+  user_id?: number
+  name: string
+  community?: string | null
+  auto_assist_enabled: boolean
+  device_id?: number | null
+  device_status?: string | null
+}
+
+export interface LatestState {
+  elder_id?: number
+  last_reported_at: string | null
+  last_valid_at: string | null
+  geom: GeoPoint | null
+  battery: number | null
+  quality_flag: QualityFlag | null
+  offline: boolean
+}
+
+export interface HabitCorridorProps {
+  corridor_id: number
+  route_name: string
+  day_type: string
+  start_time: string
+  end_time: string
+  area_m2: number
+}
+
+export interface CircularFence {
+  center: GeoPoint | [number, number] | { lon: number; lat: number }
+  radius_m: number
+  area_m2: number
+}
+
+export interface FamiliarPlaceProps {
+  place_id: number
+  name: string
+  place_type: string
+  radius_m: number
+  created_by: number
+  created_by_name?: string
+}
+
+export interface AlertItem {
+  alert_id: number
+  elder_id: number
+  level: AlertLevel
+  reason: string[]
+  status: AlertStatus
+  geom?: GeoPoint | null
+  created_at: string
+  updated_at: string
+  active_task_id?: number | null
+}
+
+export interface AlertHistoryItem {
+  history_id: number
+  alert_id: number
+  changed_at: string
+  level: AlertLevel
+  reason: string[]
+  action: string
+  actor_id: number | null
+  actor_name?: string | null
+  note?: string | null
+}
+
+export interface TaskGuidance {
+  azimuth_deg: number
+  direction_zh: string
+  distance_m: number
+  nearest_walkway_name: string | null
+  nearest_walkway_point: GeoPoint | null
+  distance_to_walkway_m: number | null
+  summary_text: string
+}
+
+export interface AssistTask {
+  task_id: number
+  alert_id: number
+  elder_id?: number
+  community: string
+  level?: AlertLevel
+  event_type?: string
+  reasons?: string[]
+  requested_by: number | null
+  requested_by_name?: string | null
+  assignee_id: number | null
+  assignee_name?: string | null
+  candidate_ids?: number[]
+  is_candidate?: boolean
+  is_assignee?: boolean
+  accepted_at: string | null
+  end_time: string | null
+  result: string | null
+  status?: string
+  created_at?: string
+  elder_latest?: LatestState | null
+  guidance?: TaskGuidance | null
+}
+
+export interface ElderOverview {
+  elder: ElderInfo
+  latest_state: LatestState | null
+  habit_corridors: GeoFeatureCollection<GeoMultiPolygon | GeoPolygon, HabitCorridorProps>
+  circular_fence: CircularFence | null
+  familiar_places: GeoFeatureCollection<GeoPoint, FamiliarPlaceProps>
+  active_alert: AlertItem | null
+  active_task: AssistTask | null
+  permissions: UserPermissions
+}
+
+export interface TrackPointProps {
+  recorded_at: string
+  received_at?: string
+  quality_flag: QualityFlag
+  battery: number | null
+  distance_to_corridor_m: number | null
+  in_corridor: boolean | null
+  in_circular_fence: boolean | null
+  distance_to_danger_m: number | null
+  speed_mps: number | null
+  trip_id?: number | null
+}
+
+export interface TrackSummary {
+  total_points: number
+  valid_points?: number
+  pending_points?: number
+  drift_points?: number
+  max_distance_to_corridor_m?: number | null
+  min_distance_to_danger_m?: number | null
+  outside_corridor_count?: number
+  outside_circle_count?: number
+}
+
+export interface TracksResponse {
+  points: GeoFeatureCollection<GeoPoint, TrackPointProps>
+  line: GeoFeature<GeoLineString, Record<string, unknown>> | null
+  summary?: TrackSummary | null
+}
+
+export interface DangerZoneProps {
+  zone_id: number
+  name?: string
+  zone_type: string
+  is_forbidden: boolean
+  area_m2?: number
+}
+
+export interface WalkwayProps {
+  path_id: number
+  name: string
+  length_m?: number
+}
+
+export interface WorkerProps {
+  user_id: number
+  name: string
+  community?: string
+  on_duty: boolean
+  recorded_at?: string
+}
+
+export interface MapLayersResponse {
+  danger_zones: GeoFeatureCollection<GeoPolygon | GeoMultiPolygon, DangerZoneProps>
+  walkways: GeoFeatureCollection<GeoLineString, WalkwayProps>
+  workers: GeoFeatureCollection<GeoPoint, WorkerProps>
+}
+
+export interface CareAccessRecord {
+  elder_id: number
+  user_id: number
+  user_name?: string
+  user_role?: UserRole
+  scope: AccessScope
+  valid_from?: string | null
+  valid_until?: string | null
+}
+
+export interface HealthEvent {
+  event_id: number
+  elder_id?: number
+  binding_id?: number
+  recorded_at: string
+  event_type: 'heart_rate' | 'fall' | 'sos' | string
+  value?: number | string | null
+  note?: string | null
+  geom?: GeoPoint | null
+}
+
+export interface SimulationState {
+  status: SimulationStatus
+  speed: number
+  current_index: number
+  total_points: number
+  sim_time: string | null
+  offline: boolean
+  last_reported_at: string | null
+  in_corridor: boolean | null
+  in_circular_fence: boolean | null
+  distance_to_corridor_m: number | null
+  distance_to_danger_m: number | null
+  distance_to_home_m: number | null
+  circular_fence_area_m2: number | null
+  corridor_area_m2: number | null
+  active_alert_level: AlertLevel | null
+}
+
+export interface ConcurrentAcceptOutcome {
+  user_id: number
+  name?: string
+  status_code?: number
+  accepted?: boolean
+  success?: boolean
+  message?: string
+  detail?: string
+}
+
+export interface ConcurrentAcceptDemoResponse {
+  task_id: number
+  winner_id?: number | null
+  winner_name?: string | null
+  results: ConcurrentAcceptOutcome[]
+  summary?: string
+}
+
+export interface SseEventEnvelope {
+  type: 'tick' | 'alert' | 'task' | 'status' | string
+  data: unknown
+}
