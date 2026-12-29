@@ -1,0 +1,2 @@
+[out:json][timeout:150][bbox:30.07,119.985,30.41,120.30];
+way[highway][area!=yes];out geom;

@@ -156,8 +156,8 @@ function onBasemapChange(next: BasemapId) {
       <button
         type="button"
         class="apple-glass apple-press inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-pg-ink hover:border-zju-200 hover:text-zju-800"
-        title="缩放到小河直街守护核心区"
-        aria-label="缩放到小河直街守护核心区"
+        title="缩放到当前守护核心区"
+        aria-label="缩放到当前守护核心区"
         @click="store.requestFitCore()"
       >
         <Maximize2 class="h-4 w-4 text-zju-700" aria-hidden="true" />
@@ -168,7 +168,7 @@ function onBasemapChange(next: BasemapId) {
         v-if="store.canSeeElderLocation"
         type="button"
         class="apple-glass apple-press inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-zju-800 hover:bg-zju-50"
-        title="定位至王奶奶当前有效位置"
+        title="定位至老人当前有效位置"
         aria-label="定位至老人当前位置"
         @click="store.requestFocusElder()"
       >

@@ -2,7 +2,9 @@
 
 from typing import Annotated, Any, Literal
 
+import psycopg
 from fastapi import APIRouter, Depends, HTTPException
+from psycopg import sql
 from pydantic import BaseModel, Field
 
 from app.auth import resolve_current_user
@@ -35,7 +37,7 @@ class Device(BaseModel):
 
 
 def operations(
-    repo: PostgresPathGuardRepository, bus: SSEBroadcaster, simulator: TrajectorySimulator | None
+    repo: PostgresPathGuardRepository, bus: SSEBroadcaster, simulators: dict[int,TrajectorySimulator]
 ) -> APIRouter:
     router = APIRouter(prefix="/api/manage", tags=["management"])
 
@@ -44,10 +46,77 @@ def operations(
             raise HTTPException(403, "当前账号无此操作权限")
 
     async def changed(geometry: bool = False) -> dict[str, bool]:
-        if geometry and simulator:
-            await simulator.refresh_geometry()
+        if geometry:
+            for simulator in simulators.values():
+                await simulator.refresh_geometry()
         await bus.publish_per_user("status", lambda uid: {"user_id": uid, "reason": "data_changed"})
         return {"ok": True}
+
+    @router.get("/walkers")
+    async def walkers(actor: Actor) -> list[dict[str, Any]]:
+        """Only return current positions and alerts permitted by this family's RLS policies."""
+        require(actor, "family")
+        async with repo.scoped_cursor(actor) as cur:
+            await cur.execute("""
+                SELECT e.elder_id, ST_AsGeoJSON(ST_Transform(l.geom,4326))::json AS point,
+                       a.level, (sw.elder_time(e.elder_id)-l.last_reported_at)>interval '2 minutes' AS offline
+                FROM sw.elder e
+                LEFT JOIN sw.v_elder_latest_state l USING(elder_id)
+                LEFT JOIN sw.alert a ON a.elder_id=e.elder_id AND a.status='open'
+                WHERE sw.fn_has_care_scope(e.elder_id,'location')
+                ORDER BY e.elder_id
+            """)
+            return [{**row, **simulators[row["elder_id"]].public_progress()} for row in await cur.fetchall()
+                    if row["elder_id"] in simulators]
+
+    @router.get("/osm/{layer}")
+    async def osm(
+        layer: Literal["road", "water", "waterway", "poi", "boundary"],
+        actor: Actor,
+        west: float = 120.1188,
+        south: float = 30.2965,
+        east: float = 120.1468,
+        north: float = 30.3205,
+    ) -> dict[str, Any]:
+        """只读参考图层。区界返回全区概览，其余图层按地图视窗查询。"""
+        if not (-180 <= west < east <= 180 and -85 <= south < north <= 85):
+            raise HTTPException(422, "无效的经纬度范围")
+        if layer != "boundary" and (east - west > 0.25 or north - south > 0.25):
+            raise HTTPException(422, "请放大后查看详细图层")
+        viewport = sql.SQL("") if layer == "boundary" else sql.SQL("WHERE ST_Intersects(geom,win.geom_window)")
+        try:
+            async with await psycopg.AsyncConnection.connect(repo.database_url) as conn:
+                cur = await conn.execute(
+                    sql.SQL("""
+                    WITH win AS (
+                        SELECT ST_Transform(ST_MakeEnvelope(%s,%s,%s,%s,4326),4549) AS geom_window
+                    ), items AS (
+                        SELECT district,osm_type,osm_id,name,category,snapshot_at,geom
+                        FROM {} CROSS JOIN win {}
+                        ORDER BY district,osm_type,osm_id LIMIT 4001
+                    )
+                    SELECT jsonb_build_object(
+                        'type','FeatureCollection','truncated',(SELECT count(*)>4000 FROM items),
+                        'snapshot_at',max(snapshot_at),
+                        'features',coalesce(jsonb_agg(jsonb_build_object(
+                            'type','Feature','id',district||'/'||osm_type||'/'||osm_id,
+                            'properties',jsonb_build_object('name',name,'category',category,'district',district),
+                            'geometry',ST_AsGeoJSON(ST_Transform(geom,4326),7)::jsonb
+                        )), '[]'::jsonb)
+                    ) FROM (SELECT * FROM items LIMIT 4000) limited
+                """).format(sql.Identifier("hangzhou_osm", layer), viewport),
+                    (west, south, east, north),
+                )
+                row = await cur.fetchone()
+        except (
+            psycopg.errors.UndefinedTable,
+            psycopg.errors.InvalidSchemaName,
+            psycopg.errors.InsufficientPrivilege,
+        ) as exc:
+            raise HTTPException(503, "未安装杭州四区参考图层或无读取权限") from exc
+        if not row:
+            raise HTTPException(503, "参考图层不可用")
+        return dict(row[0])
 
     @router.get("/trips/{elder_id}")
     async def trips(elder_id: int, actor: Actor) -> list[dict[str, Any]]:
@@ -60,8 +129,8 @@ def operations(
                        count(*) AS points,round(ST_Length(ST_MakeLine(l.geom ORDER BY l.recorded_at))) AS meters
                 FROM sw.trip t JOIN sw.device_binding b USING(binding_id)
                 JOIN sw.location_log l USING(binding_id,trip_id)
-                WHERE b.elder_id=%s AND t.ended_at <= sw.business_time() AND l.quality_flag='valid'
-                  AND NOT (%s AND t.binding_id=1001 AND t.trip_id=6)
+                WHERE b.elder_id=%s AND t.ended_at <= sw.elder_time(b.elder_id) AND l.quality_flag='valid'
+                  AND NOT (%s AND t.trip_id=6)
                 GROUP BY t.binding_id,t.trip_id HAVING count(*)>=2 ORDER BY t.started_at DESC
             """,
                 (elder_id, repo.demo_replay),
@@ -71,14 +140,14 @@ def operations(
     @router.put("/trips/{binding}/{trip}")
     async def review(binding: int, trip: int, confirmed: bool, actor: Actor) -> dict[str, bool]:
         require(actor, "family")
-        if repo.demo_replay and (binding, trip) == (1001, 6):
+        if repo.demo_replay and trip == 6:
             raise HTTPException(409, "当前回放不能作为历史样本")
         async with repo.scoped_cursor(actor) as cur:
             await cur.execute(
                 """
                 UPDATE sw.trip t SET is_habit_sample=%s,confirmed_by=%s
                 FROM sw.device_binding b WHERE t.binding_id=b.binding_id AND t.binding_id=%s
-                AND t.trip_id=%s AND t.ended_at<=sw.business_time()
+                AND t.trip_id=%s AND t.ended_at<=sw.elder_time(b.elder_id)
                 RETURNING b.elder_id,t.route_name
             """,
                 (confirmed, actor.user_id if confirmed else None, binding, trip),

@@ -55,6 +55,9 @@ GRANT USAGE ON SCHEMA sw TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin,
 CREATE FUNCTION sw.business_time() RETURNS timestamptz
 LANGUAGE sql STABLE AS $$ SELECT transaction_timestamp() $$;
 ALTER FUNCTION sw.business_time() OWNER TO sw_owner;
+CREATE FUNCTION sw.elder_time(person bigint) RETURNS timestamptz
+LANGUAGE sql STABLE AS $$ SELECT sw.business_time() $$;
+ALTER FUNCTION sw.elder_time(bigint) OWNER TO sw_owner;
 
 -- 2.1 用户与授权组（3 表）
 CREATE TABLE IF NOT EXISTS sw.app_user (
@@ -395,7 +398,7 @@ BEGIN
         RETURN false;
     END IF;
 
-    v_ref_time := sw.business_time();
+    v_ref_time := sw.elder_time(p_elder_id);
 
     RETURN EXISTS (
         SELECT 1
@@ -922,7 +925,7 @@ BEGIN
         RAISE EXCEPTION '该告警已有进行中的协助任务' USING ERRCODE = '23505';
     END IF;
 
-    v_ts := sw.business_time();
+    v_ts := sw.elder_time(v_elder_id);
 
     RETURN sw.fn_create_assist_task_internal(p_alert_id, v_uid, v_ts, p_candidate_count);
 END;
@@ -949,7 +952,7 @@ BEGIN
 
     UPDATE sw.assist_task
     SET assignee_id = v_uid,
-        accepted_at = COALESCE(accepted_at, sw.business_time())
+        accepted_at = COALESCE(accepted_at, sw.elder_time((SELECT elder_id FROM sw.alert WHERE alert_id=sw.assist_task.alert_id)))
     WHERE task_id = p_task_id
       AND assignee_id IS NULL
       AND end_time IS NULL
@@ -995,7 +998,7 @@ BEGIN
     END IF;
 
     SELECT name INTO v_actor_name FROM sw.app_user WHERE user_id = v_uid;
-    v_now := sw.business_time();
+    v_now := sw.elder_time(v_alert.elder_id);
 
     UPDATE sw.alert
     SET status = 'closed',
@@ -1639,7 +1642,7 @@ BEGIN
         INSERT INTO sw.alert_history (alert_id, changed_at, level, reason, action, actor_id, note)
         VALUES (
             NEW.alert_id,
-            COALESCE(NEW.accepted_at, sw.business_time()),
+            COALESCE(NEW.accepted_at, sw.elder_time(v_alert.elder_id)),
             v_alert.level,
             v_alert.reason,
             'task_accepted',
@@ -1653,7 +1656,7 @@ BEGIN
         INSERT INTO sw.alert_history (alert_id, changed_at, level, reason, action, actor_id, note)
         VALUES (
             NEW.alert_id,
-            sw.business_time(),
+            sw.elder_time(v_alert.elder_id),
             v_alert.level,
             v_alert.reason,
             'feedback',
@@ -1761,7 +1764,7 @@ ALTER VIEW sw.v_health_events OWNER TO sw_owner;
 -- =============================================================================
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA sw FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION sw.business_time() TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT EXECUTE ON FUNCTION sw.business_time(), sw.elder_time(bigint) TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_current_user_id() TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_is_corridor_active_at(text, time, time, timestamptz, integer)
     TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;

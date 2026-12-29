@@ -106,7 +106,7 @@ onUnmounted(() => {
         </div>
 
         <ul class="mt-2 space-y-1">
-          <li v-for="u in store.users" :key="u.user_id">
+          <li v-for="u in store.users.filter(x => x.role === 'worker' ? x.community === store.users.find(e => e.role==='elder' && e.elder_id===store.selectedElderId)?.community : x.role !== 'elder' || x.elder_id === store.selectedElderId)" :key="u.user_id">
             <button
               type="button"
               role="option"
@@ -125,7 +125,7 @@ onUnmounted(() => {
                   <span class="tabular font-mono text-[10px] text-pg-ink-subtle">#{{ u.user_id }}</span>
                 </div>
                 <p class="mt-0.5 truncate text-[11px] text-pg-ink-muted">
-                  {{ u.community || '小河社区' }}
+                  {{ u.community }}
                   <span v-if="u.elder_id"> · 绑定老人 {{ u.elder_id }}</span>
                 </p>
               </div>

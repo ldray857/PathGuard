@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { districtViews, references } from './referenceLayers'
 import { Layers, X } from 'lucide-vue-next'
 import { type LayerVisibility, usePathGuardStore } from '@/stores/pathguard'
 import AppleSwitch from '@/components/ui/AppleSwitch.vue'
@@ -12,6 +13,11 @@ const LAYER_ITEMS: {
   subtitle: string
   swatchClass: string
 }[] = [
+  {key:'boundary',label:'行政区界',subtitle:'OSM · 杭州四区',swatchClass:'border-2 border-dashed border-violet-700'},
+  {key:'road',label:'道路与步道',subtitle:'OSM · 道路线',swatchClass:'bg-amber-700 h-1'},
+  {key:'water',label:'水域范围',subtitle:'OSM · 河流、湖泊与池塘',swatchClass:'bg-sky-500/35 border border-sky-600'},
+  {key:'waterway',label:'河道中心线',subtitle:'OSM · 线状水系',swatchClass:'border-b-2 border-dashed border-sky-700'},
+  {key:'poi',label:'兴趣点',subtitle:'OSM · 公共服务、交通与商业',swatchClass:'bg-emerald-700 rounded-full'},
   {
     key: 'corridor',
     label: '习惯走廊',
@@ -51,7 +57,7 @@ const LAYER_ITEMS: {
   {
     key: 'workers',
     label: '值班网格员',
-    subtitle: '小河社区甲 / 乙 / 丙',
+    subtitle: '当前社区甲 / 乙 / 丙',
     swatchClass: 'bg-slate-800 rounded-md'
   },
   {
@@ -64,11 +70,19 @@ const LAYER_ITEMS: {
 
 function setAll(val: boolean) {
   ;(Object.keys(store.layers) as (keyof LayerVisibility)[]).forEach((k) => {
-    store.layers[k] = val
+    store.layers[k] = val && (store.dataMode==='postgres' || !references.some(r=>r===k))
   })
 }
 
+function locate(point:[number,number]|null){
+  store.layers.boundary=true
+  if(point) store.layers.water=true
+  store.referenceView={point}
+  store.closeMapPopover()
+}
+
 function setCorePreset() {
+  for(const key of references) store.layers[key]=false
   store.layers.corridor = true
   store.layers.circularFence = false
   store.layers.familiarPlaces = true
@@ -118,9 +132,16 @@ function setCorePreset() {
       </AppleButton>
     </div>
 
-    <ul class="pg-scroll mt-3 max-h-[460px] space-y-1 overflow-y-auto pr-0.5">
+    <div v-if="store.dataMode==='postgres'" class="mt-3 rounded-xl bg-slate-50 p-2">
+      <div class="flex justify-between text-xs font-semibold">
+        <button class="text-zju-800" @click="locate(null)">四区总览</button>
+        <button v-for="(point,district) in districtViews" :key="district" @click="locate(point)">{{district}}</button>
+      </div>
+      <p class="mt-1 text-[11px] text-slate-600">放大到 15 级显示街区细节。真实地物仅供参考，告警沿用模拟风险区。</p>
+    </div>
+    <ul class="pg-scroll mt-3 max-h-[min(410px,44vh)] space-y-1 overflow-y-auto pr-0.5">
       <li
-        v-for="item in LAYER_ITEMS"
+        v-for="item in LAYER_ITEMS.filter(x=>store.dataMode==='postgres'||!references.some(k=>k===x.key))"
         :key="item.key"
         class="flex items-center justify-between gap-3 rounded-2xl px-2.5 py-1.5 transition-colors hover:bg-zju-50/50"
       >

@@ -1,0 +1,2 @@
+[out:json][timeout:150][bbox:30.07,119.985,30.41,120.30];
+(node[~"^(amenity|shop|tourism|leisure|healthcare|public_transport)$"~"."];node[highway=bus_stop];way[~"^(amenity|shop|tourism|leisure|healthcare|public_transport)$"~"."];rel[type=multipolygon][~"^(amenity|shop|tourism|leisure|healthcare|public_transport)$"~"."];);out geom;

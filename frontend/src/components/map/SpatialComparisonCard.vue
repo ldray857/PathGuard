@@ -143,7 +143,7 @@ const showComparisonValues = computed(() => {
         v-if="distanceToHome != null"
         class="flex items-center justify-between px-1 text-[11px] text-pg-ink-subtle"
       >
-        <span>距家庭住址直线距离</span>
+        <span>{{ store.selectedElderId===1?'距家庭住址直线距离':'距模拟起点直线距离' }}</span>
         <span class="tabular font-mono font-semibold text-pg-ink">{{ formatMeters(distanceToHome) }}</span>
       </div>
     </div>

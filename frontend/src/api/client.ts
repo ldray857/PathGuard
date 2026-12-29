@@ -13,6 +13,7 @@ import type {
   MapLayersResponse,
   MeResponse,
   SimulationState,
+  GeoPoint,
   TracksResponse
 } from '@/types/api'
 
@@ -86,14 +87,27 @@ export interface SampleTrip {
 }
 export interface DeviceRow { device_id: number; status: string }
 
+export interface WalkerState {
+  elder_id: number
+  scenario: number
+  status: string
+  offline: boolean
+  level: number | null
+  point: GeoPoint | null
+  current_index: number
+  total_points: number
+}
 export const api = {
+  walkers: () => request<WalkerState[]>('/api/manage/walkers'),
+  osm: (layer: string, bounds: string, signal: AbortSignal) =>
+    request<GeoJSON.FeatureCollection & {truncated:boolean}>('/api/manage/osm/' + layer + '?' + bounds, {signal}),
   samples: (elder: number) => request<SampleTrip[]>('/api/manage/trips/' + elder),
   devices: () => request<DeviceRow[]>('/api/manage/devices'),
   manage: (path: string, method: 'POST' | 'PUT' | 'DELETE', body?: object) =>
     request('/api/manage/' + path, {method, body: body ? JSON.stringify(body) : undefined}),
   health: () => request<HealthResponse>('/api/health'),
   users: () => request<AppUser[]>('/api/users'),
-  me: () => request<MeResponse>('/api/me'),
+  me: (person=1) => request<MeResponse>('/api/me?elder_id='+person),
   elders: () => request<ElderInfo[]>('/api/elders'),
   elderOverview: (elderId: number) => request<ElderOverview>(`/api/elders/${elderId}/overview`),
   tracks: (elderId: number, tripId?: number | null, limit = 500) => {
@@ -166,9 +180,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ result })
     }),
-  simulationState: () => request<SimulationState>('/api/simulation/state'),
+  simulationState: (person=1) => request<SimulationState>('/api/simulation/state?elder_id='+person),
   simulationControl: (payload: {
-    action: 'start' | 'pause' | 'resume' | 'reset' | 'step' | 'seek'
+    action: 'start' | 'pause' | 'resume' | 'reset' | 'step' | 'seek' | 'scene'
+    elder_id?: number
+    scenario?: number
     speed?: number
     index?: number
   }) =>
@@ -176,9 +192,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
-  simulationInject: (type: InjectionType) =>
+  simulationInject: (type: InjectionType, elder_id: number) =>
     request<{ message: string; data: SimulationState }>('/api/simulation/inject', {
       method: 'POST',
-      body: JSON.stringify({ type })
+      body: JSON.stringify({ type, elder_id })
     })
 }

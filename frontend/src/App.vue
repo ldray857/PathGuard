@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref, defineAsyncComponent } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
+import SceneBar from './components/SceneBar.vue'
 import TopBar from './components/TopBar.vue'
 import MapCanvas from './components/MapCanvas.vue'
 import OperationsPanel from './components/OperationsPanel.vue'
@@ -8,6 +9,8 @@ import ToastHost from './components/ToastHost.vue'
 import AppleButton from './components/ui/AppleButton.vue'
 import { usePathGuardStore } from './stores/pathguard'
 
+const RoadWalks = defineAsyncComponent(() => import('./components/RoadWalks.vue'))
+const walks = ref(false)
 const store = usePathGuardStore()
 
 onMounted(() => {
@@ -21,7 +24,10 @@ onUnmounted(() => {
 
 <template>
   <div class="flex h-screen w-screen flex-col overflow-hidden bg-pg-canvas text-pg-ink">
-    <TopBar />
+    <RoadWalks v-if="walks" @close="walks = false" />
+    <template v-else>
+    <TopBar @walks="walks = true" />
+    <SceneBar />
     <ToastHost />
 
     <!-- Backend Unreachable Banner (non-blocking) -->
@@ -56,7 +62,7 @@ onUnmounted(() => {
           v-if="store.inspectorOpen"
           class="hidden h-full shrink-0 bg-pg-canvas p-3 pl-0 lg:block"
         >
-          <OperationsPanel />
+          <OperationsPanel :key="store.selectedElderId" />
         </div>
       </Transition>
 
@@ -73,9 +79,10 @@ onUnmounted(() => {
           v-if="store.inspectorOpen"
           class="absolute inset-x-3 bottom-3 z-[450] h-[68%] lg:hidden"
         >
-          <OperationsPanel />
+          <OperationsPanel :key="store.selectedElderId" />
         </div>
       </Transition>
     </main>
+    </template>
   </div>
 </template>

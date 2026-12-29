@@ -27,7 +27,7 @@ interface Milestone {
   level: 'neutral' | 'l1' | 'l2' | 'l3'
 }
 
-const MILESTONES: Milestone[] = [
+const original: Milestone[] = [
   { label: '岔路', time: '08:07:40', index: 46, level: 'neutral' },
   { label: '一级', time: '08:08:20', index: 50, level: 'l1' },
   { label: '二级滞留', time: '08:15:10', index: 91, level: 'l2' },
@@ -36,6 +36,21 @@ const MILESTONES: Milestone[] = [
 
 const totalPoints = computed(() => Math.max(1, store.simState?.total_points ?? 181))
 const maxIndex = computed(() => Math.max(0, totalPoints.value - 1))
+const MILESTONES = computed<Milestone[]>(() => {
+  if (store.selectedElderId === 1) return original
+  const state = store.simState
+  const result: Milestone[] = []
+  const add = (index: number, label: string, level: Milestone['level']) => {
+    const time = new Date((8 * 3600 + index * 10) * 1000).toISOString().slice(11,19)
+    result.push({ index, label, level, time })
+  }
+  if (state?.first_deviation != null) add(state.first_deviation, '一级偏离', 'l1')
+  if (state?.scenario === 2) {
+    add(maxIndex.value - 36, '停留开始', 'neutral')
+    add(maxIndex.value - 5, '二级滞留', 'l2')
+  } else add(maxIndex.value, state?.scenario ? '偏离终点' : '到达', 'neutral')
+  return result
+})
 const currentIndex = computed(() => store.simState?.current_index ?? 0)
 const isPlaying = computed(
   () => store.simState?.status === 'running' || store.simState?.status === 'playing'

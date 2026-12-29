@@ -16,12 +16,19 @@ trap cleanup EXIT
 createdb PathGuard
 psql -Xq -v ON_ERROR_STOP=1 -f ../db/schema.sql -f ../db/seed_and_verify.sql >/dev/null
 psql -Xq -v ON_ERROR_STOP=1 -f ../db/demo_replay.sql
+python ../db/hangzhou.py --dsn "dbname=$PGDATABASE" --demo
 export DATABASE_URL="postgresql://sw_backend@/PathGuard?host=$root"
+install_walks() {
+  psql -Xq -v ON_ERROR_STOP=1 -f ../db/demo_walks.sql
+  python ../db/import_walks.py
+}
 if [[ ${1:-test} == demo ]]; then
+  install_walks
   psql -Xq -v ON_ERROR_STOP=1 -c 'SELECT sw.demo_replay(-1,true)' >/dev/null
   DEMO_REPLAY=true DATA_MODE=postgres python -m uvicorn app.main:app --host 127.0.0.1 --port "${PATHGUARD_PORT:-8000}"
 else
   PATHGUARD_TEST_DATABASE_URL="$DATABASE_URL" DATA_MODE=mock python -m pytest -q tests/test_postgres_integration.py
   psql -Xq -v ON_ERROR_STOP=1 -f ../db/seed_and_verify.sql >/dev/null
+  install_walks
   DEMO_REPLAY=true DATA_MODE=postgres python -m pytest -q tests/test_replay.py::test_demo_replay
 fi

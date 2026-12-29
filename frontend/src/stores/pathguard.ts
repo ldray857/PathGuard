@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { ApiError, api, setApiUserId } from '@/api/client'
+import { ApiError, api, setApiUserId, type WalkerState } from '@/api/client'
 import { PathGuardSseClient } from '@/api/sse'
 import type {
   AlertHistoryItem,
@@ -25,6 +25,11 @@ export type BasemapId = 'carto_light' | 'osm' | 'osm_hot' | 'esri_imagery'
 export type MapPopoverKey = 'layers' | 'compare' | 'simulate' | 'legend' | null
 
 export interface LayerVisibility {
+  road: boolean
+  poi: boolean
+  boundary: boolean
+  water: boolean
+  waterway: boolean
   corridor: boolean
   circularFence: boolean
   familiarPlaces: boolean
@@ -74,6 +79,19 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
   const elders = ref<ElderInfo[]>([])
   const selectedElderId = ref<number>(1)
+  const walkers = shallowRef<WalkerState[]>([])
+  const showAll = ref(false)
+  let fleetVersion = 0
+  async function refreshWalkers() {
+    const version = ++fleetVersion
+    if (currentRole.value !== 'family' || dataMode.value !== 'postgres') return
+    try {
+      const rows = await api.walkers()
+      if (version===fleetVersion) walkers.value = rows
+    } catch {
+      if (version===fleetVersion) walkers.value = []
+    }
+  }
 
   const overview = shallowRef<ElderOverview | null>(null)
   const sampleLine = shallowRef<GeoJSON.LineString | null>(null)
@@ -104,7 +122,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const focusElderSeq = ref(0)
   const fitCoreSeq = ref(0)
   const basemap = ref<BasemapId>('carto_light')
+  const referenceView = ref<{point:[number,number] | null} | null>(null)
   const layers = ref<LayerVisibility>({
+    road:true, poi:true, boundary:false, water:true, waterway:true,
     corridor: true,
     circularFence: true,
     familiarPlaces: true,
@@ -124,10 +144,12 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   }
 
   function requestFocusElder() {
+    showAll.value=false
     focusElderSeq.value += 1
   }
 
   function requestFitCore() {
+    showAll.value=false
     fitCoreSeq.value += 1
   }
 
@@ -147,6 +169,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
   function invalidatePrivateData() {
     session++
+    fleetVersion++
+    walkers.value = []
+    showAll.value = false
     refreshVersion++
     overview.value = null
     sampleLine.value = null
@@ -290,7 +315,81 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }, delayMs)
   }
 
+  const switchingScene = ref(false)
+  async function syncScene(state: SimulationState) {
+    if (!state.elder_id) return
+    invalidatePrivateData()
+    mapLayers.value = null
+    pickedCoord.value = null
+    pickPlaceMode.value = false
+    activeMapPopover.value = null
+    selectedElderId.value = state.elder_id
+    simState.value = state
+    await loadAllForCurrentUser()
+    await refreshWalkers()
+    fitCoreSeq.value++
+  }
+
+  async function focusPerson(person: number) {
+    if (switchingScene.value) return
+    switchingScene.value = true
+    const version = session
+    try {
+      const state = await api.simulationState(person)
+      if (version === session) await syncScene(state)
+    } catch {
+      notify('读取老人回放状态失败','error')
+    } finally {
+      switchingScene.value = false
+    }
+  }
+
+  async function controlGroup(action: 'start'|'pause') {
+    switchingScene.value = true
+    try {
+      await refreshWalkers()
+      const targets = walkers.value.filter(w => action==='start'
+        ? !w.offline && w.status!=='running' && w.status!=='finished'
+        : w.status==='running')
+      if (!targets.length) {
+        notify(action==='start'?'没有待播放的在线行程，已结束的行程可单独重播':'没有正在运行的行程','info')
+        return
+      }
+      const results = await Promise.allSettled(targets.map(w =>
+        api.simulationControl({action,elder_id:w.elder_id})))
+      await refreshWalkers()
+      if (results.some(r=>r.status==='rejected')) notify('部分行程控制失败，请检查授权和设备状态','error')
+      if (action==='start' && currentRole.value==='family') showAll.value = true
+      await refreshDynamicData(true)
+    } finally {
+      switchingScene.value = false
+    }
+  }
+
+  async function chooseScene(elder_id: number, scenario: number) {
+    if (switchingScene.value) return false
+    switchingScene.value = true
+    const actor = currentUserId.value
+    try {
+      const state = await api.simulationControl({action:'scene', elder_id, scenario})
+      if (actor !== currentUserId.value) return false
+      await syncScene(state)
+      return true
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '切换场景失败', 'error')
+      return false
+    } finally {
+      switchingScene.value = false
+    }
+  }
+
   function handleSseEvent(eventName: string, payload: unknown) {
+    const progress = (payload as {simulation?: SimulationState} | null)?.simulation
+    if (progress?.elder_id && progress.elder_id !== selectedElderId.value) return
+    if (progress?.elder_id && progress.scenario !== simState.value?.scenario && simState.value?.playback_enabled) {
+      if (!switchingScene.value) void syncScene(progress)
+      return
+    }
     if (eventName === 'tick' && payload && typeof payload === 'object') {
       const p = payload as Record<string, unknown>
       if (p.simulation && typeof p.simulation === 'object') {
@@ -399,13 +498,13 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     alertsDeniedReason.value = null
 
     const [meRes, eldersRes, layersRes, simRes] = await Promise.all([
-      api.me().catch((e) => {
+      api.me(selectedElderId.value).catch((e) => {
         if (e instanceof Error) backendError.value = e.message
         return null
       }),
       api.elders().catch(() => [] as ElderInfo[]),
       api.mapLayers().catch(() => null),
-      api.simulationState().catch(() => null)
+      api.simulationState(selectedElderId.value).catch(() => null)
     ])
 
     if (session !== loadingSession) return
@@ -428,6 +527,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }
     replayTrip = dataMode.value === 'postgres' && simRes?.playback_enabled ? 6 : undefined
     if (simRes) {
+      if (simRes.elder_id) selectedElderId.value = simRes.elder_id
       simState.value = simRes
     }
 
@@ -447,7 +547,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
     const requests: Promise<unknown>[] = [
       api
-        .simulationState()
+        .simulationState(elderId)
         .then((s) => {
           if (version !== refreshVersion) return
           simState.value = s
@@ -457,7 +557,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         .tasks()
         .then((t) => {
           if (version !== refreshVersion) return
-          tasks.value = Array.isArray(t) ? t : []
+          tasks.value = Array.isArray(t) ? t.filter(item=>!item.elder_id || item.elder_id===elderId) : []
         })
         .catch(() => {
           if (version !== refreshVersion) return
@@ -616,7 +716,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   ) {
     try {
       const requested = session
-      const next = await api.simulationControl({ action, ...extra })
+      const next = await api.simulationControl({ action, elder_id:selectedElderId.value, ...extra })
       if (requested !== session) return
       simState.value = next
       if (action === 'seek' || action === 'start') concurrentDemoResult.value = null
@@ -633,7 +733,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   async function injectEvent(type: InjectionType) {
     const requested = session
     try {
-      const result = await api.simulationInject(type)
+      const result = await api.simulationInject(type,selectedElderId.value)
       if (requested !== session) return
       simState.value = result.data
       notify(result.message, type === 'sos' || type === 'fall' ? 'warning' : 'info')
@@ -795,6 +895,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     permissions,
     elders,
     selectedElderId,
+    switchingScene,
+    walkers, refreshWalkers, controlGroup, focusPerson, showAll,
+    chooseScene,
     overview,
     sampleLine,
     tracks,
@@ -820,6 +923,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     focusElderSeq,
     fitCoreSeq,
     basemap,
+    referenceView,
     layers,
     toggleMapPopover,
     closeMapPopover,

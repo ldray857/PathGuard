@@ -11,7 +11,7 @@ AccessScope = Literal["location", "alert", "assist", "health"]
 QualityFlag = Literal["valid", "pending", "drift"]
 AlertStatus = Literal["open", "closed"]
 SimulationStatus = Literal["idle", "running", "paused", "finished"]
-SimulationAction = Literal["start", "pause", "resume", "reset", "step", "seek"]
+SimulationAction = Literal["start", "pause", "resume", "reset", "step", "seek", "scene"]
 InjectEventType = Literal["drift", "disconnect", "reconnect", "sos", "fall", "return_corridor"]
 
 
@@ -309,6 +309,9 @@ class ConcurrentAcceptDemoResponse(BaseModel):
 class SimulationStateOut(BaseModel):
     """仿真状态快照。"""
 
+    elder_id: int = 1
+    scenario: int = 0
+    first_deviation: int | None = None
     playback_enabled: bool = True
     status: SimulationStatus
     speed: float
@@ -331,13 +334,16 @@ class SimulationControlRequest(BaseModel):
     """仿真控制请求。"""
 
     action: SimulationAction
+    elder_id: int = Field(default=1, ge=1, le=5)
+    scenario: int = Field(default=0, ge=0, le=2)
     speed: float | None = Field(default=None, ge=0.5, le=120.0)
-    index: int | None = Field(default=None, ge=0, le=180)
+    index: int | None = Field(default=None, ge=0, le=500)
 
 
 class SimulationInjectRequest(BaseModel):
     """仿真异常事件注入请求。"""
 
+    elder_id: int = Field(default=1, ge=1, le=5)
     type: InjectEventType
 
 

@@ -16,6 +16,7 @@ import { ALERT_LEVEL_META, formatTimeShort } from '@/utils/format'
 import StatusPill from '@/components/ui/StatusPill.vue'
 import AccountSwitcher from '@/components/AccountSwitcher.vue'
 
+defineEmits<{walks: []}>()
 const store = usePathGuardStore()
 
 const simClock = computed(() => {
@@ -74,10 +75,14 @@ const alertTone = computed(() => {
           </StatusPill>
         </div>
         <p class="hidden truncate text-[11px] text-pg-ink-subtle sm:block">
-          杭州小河直街 · 模拟数据 · 北京时间
+          杭州 · {{ store.overview?.elder.name || "守护工作台" }} · 模拟数据 · 北京时间
         </p>
       </div>
     </div>
+
+    <button class="shrink-0 rounded-full bg-zju-800 px-3 py-2 text-xs font-semibold text-white hover:bg-zju-700" @click="$emit('walks')">
+      离线轨迹预览
+    </button>
 
     <!-- Center Telemetry Capsules -->
     <div class="hidden items-center gap-2 xl:flex">
@@ -116,7 +121,7 @@ const alertTone = computed(() => {
     <div class="flex shrink-0 items-center gap-2">
       <!-- Live SSE Status -->
       <div
-        class="hidden h-9 items-center gap-1.5 rounded-full border border-pg-border bg-pg-canvas/70 px-3 text-[11px] font-medium text-pg-ink-muted md:flex"
+        class="hidden h-9 items-center gap-1.5 rounded-full border border-pg-border bg-pg-canvas/70 px-3 text-[11px] font-medium text-pg-ink-muted 2xl:flex"
         :title="`实时推送状态：${store.sseState}`"
       >
         <span

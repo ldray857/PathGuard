@@ -1,0 +1,2 @@
+[out:json][timeout:150][bbox:30.07,119.985,30.41,120.30];
+(way[waterway~"^(river|riverbank|canal|stream|drain|ditch)$"];way[natural=water];rel[natural=water][type=multipolygon];rel[waterway=riverbank][type=multipolygon];);out geom;

@@ -84,6 +84,16 @@ class PostgresPathGuardRepository:
         self.demo_replay = demo_replay
         self._fallback_users = {u.user_id: u for u in get_demo_users()}
 
+    async def load_walk_accounts(self) -> dict[int, DemoUserOut]:
+        for user in await self.list_users():
+            if user.role in ("elder","worker"):
+                self._fallback_users[user.user_id] = user
+        return self._fallback_users
+
+    @property
+    def database_url(self) -> str:
+        return self._database_url
+
     @asynccontextmanager
     async def scoped_cursor(
         self,
@@ -138,15 +148,17 @@ class PostgresPathGuardRepository:
             for r in rows
         ]
 
-    async def get_user_effective_permissions(self, user: DemoUserOut) -> list[str]:
+    async def get_user_effective_permissions(self, user: DemoUserOut, elder_id: int = DEMO_ELDER_ID) -> list[str]:
         """在事务角色上下文内读取有效权限摘要。"""
         if user.role == "elder":
+            if user.elder_id != elder_id:
+                return []
             return ["location", "tracks", "alert", "assist", "health", "manage_access", "sos"]
         if user.role == "admin":
             return ["manage_users", "manage_devices", "manage_public_map"]
         async with self.scoped_cursor(user) as cur:
             if user.role == "worker":
-                await cur.execute("SELECT sw.fn_can_view_elder_latest(%s) AS can_loc", (DEMO_ELDER_ID,))
+                await cur.execute("SELECT sw.fn_can_view_elder_latest(%s) AS can_loc", (elder_id,))
                 row = await cur.fetchone()
                 perms = ["view_invited_tasks"]
                 if row and bool(row["can_loc"]):
@@ -158,10 +170,10 @@ class PostgresPathGuardRepository:
                 FROM sw.care_access
                 WHERE elder_id = %s
                   AND user_id = %s
-                  AND valid_from <= sw.business_time()
-                  AND (valid_until IS NULL OR valid_until > sw.business_time())
+                  AND valid_from <= sw.elder_time(elder_id)
+                  AND (valid_until IS NULL OR valid_until > sw.elder_time(elder_id))
                 """,
-                (DEMO_ELDER_ID, user.user_id),
+                (elder_id, user.user_id),
             )
             scopes = [str(r["scope"]) for r in await cur.fetchall()]
             if "location" in scopes:
@@ -291,7 +303,7 @@ class PostgresPathGuardRepository:
                         battery,
                         quality_flag,
                         ST_AsGeoJSON(ST_Transform(geom, %s)) AS geom_json,
-                        (sw.business_time() - last_reported_at) > interval '2 minutes' AS offline
+                        (sw.elder_time(elder_id) - last_reported_at) > interval '2 minutes' AS offline
                     FROM sw.v_elder_latest_state
                     WHERE elder_id = %s
                     """,
@@ -751,12 +763,12 @@ class PostgresPathGuardRepository:
             await cur.execute(
                 """
                 INSERT INTO sw.care_access (elder_id, user_id, scope, valid_from, valid_until)
-                VALUES (%s, %s, %s, COALESCE(%s, sw.business_time()), %s)
+                VALUES (%s, %s, %s, COALESCE(%s, sw.elder_time(%s)), %s)
                 ON CONFLICT (elder_id, user_id, scope)
                 DO UPDATE SET valid_from = EXCLUDED.valid_from, valid_until = EXCLUDED.valid_until
                 RETURNING elder_id, user_id, scope, valid_from, valid_until
                 """,
-                (elder_id, payload.user_id, payload.scope, payload.valid_from, payload.valid_until),
+                (elder_id, payload.user_id, payload.scope, payload.valid_from, elder_id, payload.valid_until),
             )
             row = await cur.fetchone()
             if row is None:
@@ -945,7 +957,7 @@ class PostgresPathGuardRepository:
             await cur.execute(
                 """
                 INSERT INTO sw.device_event (binding_id, recorded_at, event_type, value, note)
-                SELECT db.binding_id, COALESCE(%s, sw.business_time()), %s, 1, %s
+                SELECT db.binding_id, COALESCE(%s, sw.elder_time(db.elder_id)), %s, 1, %s
                 FROM sw.device_binding db
                 WHERE db.elder_id = %s AND db.unbind_time IS NULL
                 RETURNING event_id
@@ -980,7 +992,7 @@ class PostgresPathGuardRepository:
                     CASE WHEN (t.assignee_id = %s AND t.end_time IS NULL) OR %s IN ('elder', 'family')
                          THEN u_eld.name
                          ELSE NULL END AS elder_name,
-                    (sw.business_time() - els.last_reported_at) > interval '2 minutes' AS offline,
+                    (sw.elder_time(a.elder_id) - els.last_reported_at) > interval '2 minutes' AS offline,
                     els.last_reported_at,
                     els.last_valid_at,
                     els.battery,
@@ -1128,7 +1140,7 @@ class PostgresPathGuardRepository:
                 await cur.execute(
                     """
                     UPDATE sw.assist_task
-                    SET assignee_id = %s, accepted_at = sw.business_time()
+                    SET assignee_id = %s, accepted_at = sw.elder_time((SELECT elder_id FROM sw.alert WHERE alert_id=sw.assist_task.alert_id))
                     WHERE task_id = %s
                       AND assignee_id IS NULL
                       AND end_time IS NULL

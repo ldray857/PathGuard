@@ -30,6 +30,18 @@ async def test_demo_replay():
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
+        for layer in ("road", "water", "waterway", "poi", "boundary"):
+            response = await client.get(f"/api/manage/osm/{layer}")
+            response.raise_for_status()
+            features = response.json()["features"]
+            assert features and not response.json()["truncated"]
+            assert len({f["id"] for f in features}) == len(features)
+            if layer == "boundary":
+                assert {f["properties"]["district"] for f in features} == {"拱墅区", "上城区", "西湖区", "滨江区"}
+            if layer == "poi":
+                assert all(120.1188 <= f["geometry"]["coordinates"][0] <= 120.1468 for f in features)
+        assert (await client.get("/api/manage/osm/road?west=119")).status_code == 422
+        assert (await client.get("/api/manage/osm/location_log")).status_code == 422
 
         async def control(action, **params):
             result = await client.post("/api/simulation/control", json={"action": action, **params})
@@ -40,6 +52,60 @@ async def test_demo_replay():
             r = await client.get("/api/elders/1/tracks?trip_id=6")
             return r.json()["summary"]["total_points"]
 
+        await control("reset",elder_id=1)
+        people = range(2,6)
+        async def state_for(eid):
+            return (await client.get(f"/api/simulation/state?elder_id={eid}")).json()
+
+        await asyncio.gather(*(control("start",elder_id=eid,speed=60) for eid in people))
+        async with asyncio.timeout(10):
+            while min(s["current_index"] for s in await asyncio.gather(*(state_for(i) for i in people))) < 2:
+                await asyncio.sleep(0.1)
+        live = (await client.get("/api/manage/walkers")).json()
+        assert len([w for w in live if w["point"] and w["status"]=="running"]) == 4
+        assert (await client.get("/api/manage/walkers",headers={"X-User-Id":"301"})).status_code==403
+        frozen = await control("pause",elder_id=2)
+        await control("reset",elder_id=3)
+        denied = await client.post("/api/simulation/control", headers={"X-User-Id":"101"},
+                                   json={"action":"reset","elder_id":2})
+        assert denied.status_code == 403
+        await asyncio.sleep(0.5)
+        assert (await state_for(2))["current_index"] == frozen["current_index"]
+        assert (await state_for(3))["status"] == "idle"
+        for eid in (4,5):
+            assert (await control("pause",elder_id=eid))["current_index"]>2
+
+        for eid in people:
+            samples = (await client.get(f"/api/manage/trips/{eid}")).json()
+            assert len(samples)==15 and len({t["meters"] for t in samples})>=3
+            assert len({t["started_at"] for t in samples})==15
+            for mode in range(3):
+                state = await control("scene", elder_id=eid, scenario=mode)
+                assert state["elder_id"] == eid and state["in_corridor"]
+                assert state["corridor_area_m2"] > 0
+                if mode:
+                    assert (await control("seek", elder_id=eid, index=state["first_deviation"]))["active_alert_level"] == 1
+                end = await control("seek", elder_id=eid, index=state["total_points"] - 1)
+                assert end["active_alert_level"] == (mode or None), (eid, mode, end)
+                assert end["status"] == "finished"
+            other = {"X-User-Id": "101"}
+            assert (await client.get(f"/api/simulation/state?elder_id={eid}", headers=other)).json()["last_reported_at"] is None
+            assert (await client.post("/api/simulation/inject", headers=other, json={"type": "sos","elder_id":eid})).status_code == 403
+            owner = {"X-User-Id": str(100+eid)}
+            response = await client.post("/api/simulation/inject", headers=owner, json={"type": "sos","elder_id":eid})
+            assert response.json()["data"]["active_alert_level"] == 3
+            tasks = (await client.get("/api/tasks")).json()
+            assert {t["elder_id"] for t in tasks} == set(range(2,eid+1))
+            tasks = [t for t in tasks if t["elder_id"] == eid]
+            assert len(tasks[0]["candidate_ids"]) == 2
+            assert all((uid-300)//10 == eid-1 for uid in tasks[0]["candidate_ids"])
+            assert (await client.post(f"/api/tasks/{tasks[0]['task_id']}/concurrent-accept-demo")).status_code == 200
+        await control("reset",elder_id=2)
+        assert {t["elder_id"] for t in (await client.get("/api/tasks")).json()} == {3,4,5}
+        for eid in (3,4,5):
+            assert (await state_for(eid))["active_alert_level"] == 3
+            await control("reset",elder_id=eid)
+        await control("scene", elder_id=1)
         assert (await control("reset"))["status"] == "idle"
         assert await points() == 0
         assert (await control("step"))["current_index"] == 0

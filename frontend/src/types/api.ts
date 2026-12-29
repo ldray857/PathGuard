@@ -264,6 +264,9 @@ export interface HealthEvent {
 }
 
 export interface SimulationState {
+  elder_id?: number
+  scenario?: number
+  first_deviation?: number | null
   playback_enabled: boolean
   status: SimulationStatus
   speed: number

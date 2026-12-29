@@ -32,13 +32,14 @@ const scopeOptions = [
 ]
 
 const grantableUsers = computed(() =>
-  store.users.filter((u) => u.user_id !== 101 && u.role !== 'admin')
+  store.users.filter((u) => u.role !== 'elder' && u.role !== 'admin')
 )
 
 const placeName = ref('')
 const placeType = ref('shop')
-const placeLon = ref('120.1312')
-const placeLat = ref('30.3078')
+const start = store.overview?.familiar_places.features.find(f => f.properties.place_type === 'home')
+const placeLon = ref(String(start?.geometry.coordinates[0] ?? ''))
+const placeLat = ref(String(start?.geometry.coordinates[1] ?? ''))
 const placeRadius = ref('25')
 
 watch(
@@ -60,7 +61,7 @@ async function submitPlace() {
   const lon = Number(placeLon.value)
   const lat = Number(placeLat.value)
   const radius = Number(placeRadius.value)
-  if (!name || Number.isNaN(lon) || Number.isNaN(lat) || Number.isNaN(radius)) {
+  if (!name || !placeLon.value || !placeLat.value || Number.isNaN(lon) || Number.isNaN(lat) || Number.isNaN(radius)) {
     store.notify('请完整填写地点名称、有效经纬度与半径', 'warning')
     return
   }
@@ -87,7 +88,7 @@ function togglePickOnMap() {
             <span>三级告警自动申请协助</span>
           </h3>
           <p class="mt-1.5 leading-relaxed text-pg-ink-muted">
-            开启后，一旦触发临水禁入、SOS 或跌倒三级告警，系统自动向小河社区最近两名值班网格员派单。
+            开启后，一旦触发临水禁入、SOS 或跌倒三级告警，系统自动向所在社区最近两名值班网格员派单。
           </p>
         </div>
         <AppleSwitch
@@ -122,11 +123,11 @@ function togglePickOnMap() {
       >
         <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-zju-800" aria-hidden="true" />
         <div class="flex-1 leading-relaxed">
-          当前角色仅可查看授权；切换至「101 王奶奶」可增删授权并即时验证 RLS。
+          当前角色仅可查看授权；切换至「{{ store.overview?.elder.name }}」可增删授权并即时验证 RLS。
           <button
             type="button"
             class="ml-1 font-bold text-zju-800 underline underline-offset-2 hover:text-zju-950"
-            @click="store.switchUser(101)"
+            @click="store.switchUser(100 + store.selectedElderId)"
           >
             立即切换
           </button>

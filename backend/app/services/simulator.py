@@ -36,12 +36,18 @@ class TrajectorySimulator:
         self._task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
 
+    @property
+    def total(self) -> int:
+        if isinstance(self._repo, PostgresReplay):
+            return int(self._repo.snapshot["total_points"])
+        return SIM_TOTAL_POINTS
+
     async def initialize(self) -> None:
         if isinstance(self._repo, PostgresReplay):
             self._current_index = await self._repo.move(None)
             self._status = (
                 "finished"
-                if self._current_index == SIM_TOTAL_POINTS - 1
+                if self._current_index == self.total - 1
                 else "paused"
                 if self._current_index >= 0
                 else "idle"
@@ -65,7 +71,7 @@ class TrajectorySimulator:
             return SimulationStateOut.model_validate(
                 {
                     **self._repo.snapshot,
-                    "total_points": SIM_TOTAL_POINTS,
+                    "total_points": self.total,
                     "current_index": max(0, self._current_index),
                     "status": self._status,
                     "speed": self._speed,
@@ -96,7 +102,7 @@ class TrajectorySimulator:
 
     def public_progress(self) -> dict[str, object]:
         return self.get_state().model_dump(
-            mode="json", include={"speed", "current_index", "total_points", "status", "sim_time"}
+            mode="json", include={"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time"}
         )
 
     async def _ingest_index(self, idx: int) -> None:
@@ -121,7 +127,7 @@ class TrajectorySimulator:
                     await asyncio.sleep(0.25)
                     continue
                 next_idx = self._current_index + 1
-                if next_idx >= SIM_TOTAL_POINTS:
+                if next_idx >= self.total:
                     self._status = "finished"
                     await self._broadcast_status()
                     break
@@ -154,6 +160,15 @@ class TrajectorySimulator:
             if req.speed is not None:
                 self._speed = req.speed
 
+            if req.action == "scene":
+                if not isinstance(self._repo, PostgresReplay) or (req.elder_id == 1 and req.scenario):
+                    raise HTTPException(422, "此模式不支持所选场景")
+                await self._stop_task()
+                self._current_index = await self._repo.select_scene(req.elder_id, req.scenario)
+                self._status = "paused"
+                await self._broadcast_status()
+                return self.get_state()
+
             if req.action == "reset":
                 await self._stop_task()
                 await self._reset()
@@ -170,7 +185,7 @@ class TrajectorySimulator:
 
             if req.action == "start":
                 await self._stop_task()
-                if self._current_index >= SIM_TOTAL_POINTS - 1:
+                if self._current_index >= self.total - 1:
                     await self._reset()
                 self._status = "running"
                 if self._current_index < 0:
@@ -188,19 +203,19 @@ class TrajectorySimulator:
 
             if req.action == "step":
                 await self._stop_task()
-                next_idx = min(SIM_TOTAL_POINTS - 1, self._current_index + 1)
+                next_idx = min(self.total - 1, self._current_index + 1)
                 if next_idx > self._current_index:
                     await self._ingest_index(next_idx)
-                self._status = "finished" if next_idx >= SIM_TOTAL_POINTS - 1 else "paused"
+                self._status = "finished" if next_idx >= self.total - 1 else "paused"
                 await self._broadcast_status()
                 return self.get_state()
 
             if req.action == "seek":
-                target = 0 if req.index is None else max(0, min(SIM_TOTAL_POINTS - 1, req.index))
+                target = 0 if req.index is None else max(0, min(self.total - 1, req.index))
                 await self._stop_task()
                 if isinstance(self._repo, PostgresReplay):
                     self._current_index = await self._repo.move(target, rebuild=True)
-                    self._status = "finished" if target == SIM_TOTAL_POINTS - 1 else "paused"
+                    self._status = "finished" if target == self.total - 1 else "paused"
                     await self._broadcast_status()
                     return self.get_state()
                 await self._reset()
@@ -219,17 +234,19 @@ class TrajectorySimulator:
                         last_alert_id = outcome.alert_changed_id
                     if outcome.task_changed_id is not None:
                         last_task_id = outcome.task_changed_id
-                self._status = "finished" if target >= SIM_TOTAL_POINTS - 1 else "paused"
+                self._status = "finished" if target >= self.total - 1 else "paused"
                 await self._broadcast_tick(last_alert_id, last_task_id)
                 await self._broadcast_status()
                 return self.get_state()
 
         return self.get_state()
 
-    async def inject(self, req: SimulationInjectRequest) -> tuple[str, SimulationStateOut]:
+    async def inject(self, req: SimulationInjectRequest, expected_elder: int | None = None) -> tuple[str, SimulationStateOut]:
         """注入指定异常或演示事件。"""
         async with self._lock:
             if isinstance(self._repo, PostgresReplay):
+                if expected_elder is not None and expected_elder != self.get_state().elder_id:
+                    raise HTTPException(409, "回放对象已切换，请刷新")
                 if self._repo.disconnected != (req.type == "reconnect"):
                     raise HTTPException(
                         status_code=409, detail="请先恢复手表连接" if self._repo.disconnected else "手表已在线"

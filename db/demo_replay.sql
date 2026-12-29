@@ -2,10 +2,10 @@
 BEGIN;
 SET LOCAL ROLE sw_owner;
 CREATE TABLE sw.demo_points AS
-SELECT (row_number() OVER (ORDER BY recorded_at) - 1)::int AS idx,
+SELECT 1 AS eid, (row_number() OVER (ORDER BY recorded_at) - 1)::int AS idx,
        recorded_at, geom, battery
 FROM sw.location_log WHERE binding_id = 1001 AND trip_id = 6;
-ALTER TABLE sw.demo_points ADD PRIMARY KEY (idx);
+ALTER TABLE sw.demo_points ADD PRIMARY KEY (eid,idx);
 DO $$
 BEGIN
     IF (SELECT count(*) FROM sw.demo_points) <> 181 OR (SELECT count(*) FROM sw.elder) <> 1 THEN
@@ -15,20 +15,24 @@ END $$;
 
 -- 注入点独立于基础样本编号。断联时推进模拟时钟，不伪造定位记录。
 CREATE TABLE sw.demo_clock (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    active_eid int PRIMARY KEY DEFAULT 1, mode int NOT NULL DEFAULT 0, first_deviation int,
     idx int NOT NULL, sim_time timestamptz NOT NULL, offline boolean NOT NULL
 );
 INSERT INTO sw.demo_clock(idx,sim_time,offline)
 SELECT idx, recorded_at, false FROM sw.demo_points WHERE idx=180;
 CREATE OR REPLACE FUNCTION sw.business_time() RETURNS timestamptz
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, sw, pg_temp
-AS $$ SELECT sim_time FROM sw.demo_clock $$;
+AS $$ SELECT max(sim_time) FROM sw.demo_clock $$;
+CREATE OR REPLACE FUNCTION sw.elder_time(person bigint) RETURNS timestamptz
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, sw, pg_temp
+AS $$ SELECT sim_time FROM sw.demo_clock WHERE active_eid=person $$;
 
 -- NULL 读取当前进度，-1 清空当前演示，其他值为包含终点的样本下标。
-CREATE FUNCTION sw.demo_replay(target integer, rebuild boolean, event_kind text DEFAULT NULL)
+CREATE FUNCTION sw.demo_replay(target integer, rebuild boolean, event_kind text DEFAULT NULL, person integer DEFAULT 1)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, sw, pg_temp AS $$
 DECLARE
+    bid integer; last_idx integer;
     pos integer;
     sample sw.demo_points%ROWTYPE;
     result jsonb;
@@ -39,9 +43,12 @@ DECLARE
     charge smallint;
     gap interval;
 BEGIN
-    IF target NOT BETWEEN -1 AND 180 THEN RAISE EXCEPTION '无效回放下标'; END IF;
-    PERFORM 1 FROM sw.elder WHERE elder_id = 1 FOR UPDATE;
-    SELECT idx,sim_time,offline INTO STRICT pos,ts,offline_now FROM sw.demo_clock FOR UPDATE;
+    SELECT idx,sim_time,offline INTO STRICT pos,ts,offline_now FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
+    bid := 1000+person;
+    SELECT max(idx) INTO last_idx FROM sw.demo_points WHERE eid=person;
+    IF target NOT BETWEEN -1 AND last_idx THEN RAISE EXCEPTION '无效回放下标'; END IF;
+    PERFORM 1 FROM sw.elder WHERE elder_id = person FOR UPDATE;
+
     IF event_kind IS NOT NULL THEN
         IF target IS NOT NULL OR rebuild OR event_kind NOT IN ('drift','disconnect','reconnect','sos','fall','return_corridor')
            OR offline_now <> (event_kind='reconnect') THEN
@@ -52,50 +59,50 @@ BEGIN
     END IF;
     IF rebuild AND target IS NOT NULL THEN
         DELETE FROM sw.task_candidate c USING sw.assist_task t, sw.alert a
-          WHERE c.task_id=t.task_id AND t.alert_id=a.alert_id AND a.elder_id=1;
-        DELETE FROM sw.assist_task t USING sw.alert a WHERE t.alert_id=a.alert_id AND a.elder_id=1;
-        DELETE FROM sw.alert_history h USING sw.alert a WHERE h.alert_id=a.alert_id AND a.elder_id=1;
-        DELETE FROM sw.alert WHERE elder_id=1;
-        DELETE FROM sw.elder_latest_state WHERE elder_id=1;
-        DELETE FROM sw.location_log WHERE binding_id=1001 AND trip_id=6;
-        DELETE FROM sw.device_event WHERE binding_id=1001 AND event_type IN ('sos','fall');
+          WHERE c.task_id=t.task_id AND t.alert_id=a.alert_id AND a.elder_id=person;
+        DELETE FROM sw.assist_task t USING sw.alert a WHERE t.alert_id=a.alert_id AND a.elder_id=person;
+        DELETE FROM sw.alert_history h USING sw.alert a WHERE h.alert_id=a.alert_id AND a.elder_id=person;
+        DELETE FROM sw.alert WHERE elder_id=person;
+        DELETE FROM sw.elder_latest_state WHERE elder_id=person;
+        DELETE FROM sw.location_log WHERE binding_id=bid AND trip_id=6;
+        DELETE FROM sw.device_event WHERE binding_id=bid AND event_type IN ('sos','fall');
         pos := -1;
         offline_now := false;
-        SELECT recorded_at INTO ts FROM sw.demo_points WHERE idx=0;
+        SELECT recorded_at INTO ts FROM sw.demo_points WHERE eid=person AND idx=0;
     END IF;
     IF target IS NOT NULL THEN
         IF offline_now THEN RAISE EXCEPTION '请先恢复手表连接'; END IF;
         IF NOT rebuild AND target <> pos+1 THEN RAISE EXCEPTION '回放进度不一致，请重置'; END IF;
         -- 每次插入均执行正式触发器。跳转在单个事务中重建，读者看不到中间状态。
-        FOR sample IN SELECT * FROM sw.demo_points WHERE idx > pos AND idx <= target ORDER BY idx LOOP
+        FOR sample IN SELECT * FROM sw.demo_points WHERE eid=person AND idx > pos AND idx <= target ORDER BY idx LOOP
             IF sample.idx > 0 THEN
-                SELECT geom INTO base_geom FROM sw.elder_latest_state WHERE elder_id=1;
+                SELECT geom INTO base_geom FROM sw.elder_latest_state WHERE elder_id=person;
                 -- 回归走廊后恢复原路线时留足移动时间，避免被误判为漂移。
                 ts := ts + greatest(10,ceil(public.ST_Distance(base_geom,sample.geom)/8)) * interval '1 second';
             END IF;
             INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
-            VALUES (1001,6,ts,ts,sample.geom,sample.battery);
+            VALUES (bid,6,ts,ts,sample.geom,sample.battery);
         END LOOP;
         pos := target;
     END IF;
     IF event_kind IS NOT NULL THEN
-        SELECT geom,battery INTO STRICT base_geom,charge FROM sw.elder_latest_state WHERE elder_id=1;
+        SELECT geom,battery INTO STRICT base_geom,charge FROM sw.elder_latest_state WHERE elder_id=person;
         IF event_kind='disconnect' THEN
             ts := ts + interval '130 seconds';
             offline_now := true;
         ELSIF event_kind IN ('sos','fall') THEN
             INSERT INTO sw.device_event(binding_id,recorded_at,event_type,value,note)
-            VALUES(1001,ts,event_kind,1,CASE WHEN event_kind='sos' THEN '模拟 SOS 求助' ELSE '模拟跌倒' END);
+            VALUES(bid,ts,event_kind,1,CASE WHEN event_kind='sos' THEN '模拟 SOS 求助' ELSE '模拟跌倒' END);
         ELSE
             next_geom := base_geom;
             gap := interval '10 seconds';
             IF event_kind='drift' THEN
                 ts := ts + interval '10 seconds';
                 INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
-                VALUES(1001,6,ts,ts,public.ST_Translate(base_geom,200,0),charge);
+                VALUES(bid,6,ts,ts,public.ST_Translate(base_geom,200,0),charge);
             ELSIF event_kind='return_corridor' THEN
-                SELECT public.ST_ClosestPoint(public.ST_MakeLine(a.geom,b.geom),base_geom)
-                INTO next_geom FROM sw.demo_points a, sw.demo_points b WHERE a.idx=0 AND b.idx=46;
+                SELECT public.ST_ClosestPoint(public.ST_MakeLine(geom ORDER BY recorded_at),base_geom)
+                INTO next_geom FROM sw.location_log WHERE binding_id=bid AND trip_id=1;
                 gap := greatest(10,ceil(public.ST_Distance(base_geom,next_geom)/8)) * interval '1 second';
             ELSE
                 offline_now := false;
@@ -104,32 +111,34 @@ BEGIN
             FOR i IN 1..(CASE WHEN event_kind='return_corridor' THEN 3 ELSE 1 END) LOOP
                 ts := ts + gap;
                 INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
-                VALUES(1001,6,ts,ts,next_geom,charge);
+                VALUES(bid,6,ts,ts,next_geom,charge);
                 gap := interval '10 seconds';
             END LOOP;
         END IF;
     END IF;
     IF target IS NOT NULL OR event_kind IS NOT NULL THEN
-        UPDATE sw.demo_clock SET idx=pos,sim_time=ts,offline=offline_now;
-        UPDATE sw.trip SET ended_at=greatest((SELECT recorded_at FROM sw.demo_points WHERE idx=180),ts)
-          WHERE binding_id=1001 AND trip_id=6;
+        UPDATE sw.demo_clock SET idx=pos,sim_time=ts,offline=offline_now WHERE active_eid=person;
+        UPDATE sw.trip SET ended_at=greatest((SELECT recorded_at FROM sw.demo_points WHERE eid=person AND idx=last_idx),ts)
+          WHERE binding_id=bid AND trip_id=6;
     END IF;
     SELECT jsonb_build_object(
-        'current_index', pos, 'sim_time', ts, 'offline', offline_now, 'last_reported_at', l.received_at,
+        'elder_id', person, 'scenario', (SELECT mode FROM sw.demo_clock WHERE active_eid=person),
+        'first_deviation', (SELECT first_deviation FROM sw.demo_clock WHERE active_eid=person),
+        'total_points',last_idx+1,'current_index', pos, 'sim_time', ts, 'offline', offline_now, 'last_reported_at', l.received_at,
         'in_corridor', CASE WHEN l.distance_to_corridor_m IS NOT NULL THEN l.in_corridor END,
         'in_circular_fence', public.ST_DWithin(l.geom,h.geom,615),
         'distance_to_corridor_m', l.distance_to_corridor_m,
         'distance_to_home_m', public.ST_Distance(l.geom,h.geom),
         'distance_to_danger_m', (SELECT min(public.ST_Distance(l.geom,z.geom)) FROM sw.danger_zone z),
         'corridor_area_m2', COALESCE(public.ST_Area(c.geom),0), 'circular_fence_area_m2', pi()*615*615,
-        'active_alert_level', (SELECT level FROM sw.alert WHERE elder_id=1 AND status='open')
+        'active_alert_level', (SELECT level FROM sw.alert WHERE elder_id=person AND status='open')
     ) INTO STRICT result
-    FROM sw.habit_corridor c JOIN sw.familiar_place h ON h.place_id=1
-    LEFT JOIN sw.elder_latest_state p ON p.elder_id=1
-    LEFT JOIN sw.v_location_corridor_match l ON l.binding_id=1001 AND l.trip_id=6 AND l.recorded_at=p.last_valid_at
-    WHERE c.corridor_id=1;
+    FROM sw.habit_corridor c JOIN sw.familiar_place h ON h.elder_id=person AND h.place_type='home' AND h.place_id=(SELECT min(place_id) FROM sw.familiar_place WHERE elder_id=person AND place_type='home')
+    LEFT JOIN sw.elder_latest_state p ON p.elder_id=person
+    LEFT JOIN sw.v_location_corridor_match l ON l.binding_id=bid AND l.trip_id=6 AND l.recorded_at=p.last_valid_at
+    WHERE c.corridor_id=person;
     RETURN result;
 END $$;
-REVOKE ALL ON FUNCTION sw.demo_replay(integer,boolean,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION sw.demo_replay(integer,boolean,text) TO sw_backend;
+REVOKE ALL ON FUNCTION sw.demo_replay(integer,boolean,text,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sw.demo_replay(integer,boolean,text,integer) TO sw_backend;
 COMMIT;

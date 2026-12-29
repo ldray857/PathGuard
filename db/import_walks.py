@@ -1,0 +1,30 @@
+"""Load the generated walks into a newly seeded, disposable demo database."""
+import json
+from pathlib import Path
+
+import psycopg
+from psycopg.types.json import Jsonb
+from walk_history import histories
+
+source = Path(__file__).resolve().parents[1] / "frontend/public/walks/index.json"
+history = dict(histories())
+with psycopg.connect("") as conn:
+    conn.execute("SET LOCAL ROLE sw_owner")
+    for elder, walk in enumerate(json.loads(source.read_text(encoding="utf8")), 2):
+        walk["history"] = history[walk["district"]]
+        conn.execute("SELECT sw.install_walk(%s::int,%s)", (elder, Jsonb(walk)))
+        if elder in (3, 4):
+            conn.execute("SELECT sw.switch_walk(%s::int,%s::int)", (elder,elder-2))
+            conn.execute("SELECT sw.demo_replay(-1,true,NULL,%s::int)",(elder,))
+    conn.execute("RESET ROLE")
+    conn.execute("""
+        INSERT INTO sw.walkway(name,geom)
+        SELECT DISTINCT ON (road.osm_id) coalesce(nullif(road.name,''),'附近道路'), (public.ST_Dump(road.geom)).geom
+        FROM sw.demo_routes r CROSS JOIN LATERAL (
+            SELECT osm_id,name,geom FROM hangzhou_osm.road
+            WHERE category IN ('footway','pedestrian','residential','path','service')
+            ORDER BY geom <-> r.geom LIMIT 1
+        ) road WHERE r.eid>1 AND r.mode<2 AND r.idx%5=0
+    """)
+    conn.execute("SELECT setval('sw.device_binding_binding_id_seq',1005)")
+    conn.execute("SELECT setval('sw.habit_corridor_corridor_id_seq',5)")

@@ -67,7 +67,7 @@ async function save(path:string, method:'PUT'|'DELETE'|'POST'='PUT', data?:objec
   <div class="space-y-3 text-xs">
     <p v-if="error" role="alert" class="rounded-xl bg-red-50 p-3 text-red-800">{{ error }}</p>
     <section v-if="family" class="apple-card p-4">
-      <h3><Route :size="16"/>典型行程审核</h3>
+      <h3><Route :size="16"/>典型行程审核 · {{ trips.length }} 趟</h3>
       <p v-if="!canReview">需要老人授予定位权限才能查看历史行程。</p>
       <template v-else>
         <div class="my-3 rounded-xl bg-zju-50 px-3 py-3 text-zju-900">

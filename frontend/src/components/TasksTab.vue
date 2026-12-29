@@ -78,7 +78,7 @@ async function sendFeedback(taskId: number) {
         <div>
           <p class="text-sm font-bold text-zju-950">存在待派单告警 #{{ activeAlert.alert_id }}</p>
           <p class="mt-1 text-[11px] leading-relaxed text-pg-ink-muted">
-            按 GiST 空间索引筛选小河社区最近 2 名值班网格员并发送协助邀请。
+            按 GiST 空间索引筛选所在社区最近 2 名值班网格员并发送协助邀请。
           </p>
         </div>
         <AppleButton

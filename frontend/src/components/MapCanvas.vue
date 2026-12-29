@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import L from 'leaflet'
+import { attachReferences } from './map/referenceLayers'
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { Crosshair, X } from 'lucide-vue-next'
 import { type BasemapId, usePathGuardStore } from '@/stores/pathguard'
@@ -62,6 +63,7 @@ const BASEMAPS: Record<
 }
 
 let map: L.Map | null = null
+let disposeReferences: (()=>void) | undefined
 let baseTileLayer: L.TileLayer | null = null
 let resizeObserver: ResizeObserver | null = null
 
@@ -75,6 +77,7 @@ const groups = {
   workers: L.layerGroup(),
   guidance: L.layerGroup(),
   elder: L.layerGroup(),
+  others: L.layerGroup(),
   picked: L.layerGroup()
 }
 
@@ -193,10 +196,11 @@ function syncWalkways() {
   const fc = store.mapLayers?.walkways
   if (!fc?.features?.length) return
   L.geoJSON(fc as unknown as GeoJSON.GeoJsonObject, {
+    filter: f => store.selectedElderId !== 1 || f.properties?.path_id === 1,
     style: () => ({
       color: '#0284C7',
-      weight: 4,
-      opacity: 0.72,
+      weight: store.selectedElderId === 1 ? 4 : 2,
+      opacity: store.selectedElderId === 1 ? 0.72 : 0.4,
       lineCap: 'round'
     }),
     onEachFeature: (feature, layer) => {
@@ -412,6 +416,7 @@ function syncElderMarker() {
   const lvl = store.activeAlert?.level ?? null
   const color = lvl ? ALERT_LEVEL_META[lvl].accentHex : '#003F88'
   const timeText = formatTimeShort(latest?.last_valid_at ?? latest?.last_reported_at)
+  const name = escapeHtml(store.overview?.elder?.name ?? '受护老人')
   const offlineLabel = latest?.offline ? ' · 离线' : ''
 
   const icon = L.divIcon({
@@ -427,14 +432,14 @@ function syncElderMarker() {
   })
 
   L.marker(ll, { icon, zIndexOffset: 900 })
-    .bindTooltip(`王奶奶 · ${timeText}${offlineLabel}`, {
+    .bindTooltip(`${name} · ${timeText}${offlineLabel}`, {
       permanent: true,
       direction: 'right',
       offset: [15, 0],
       className: 'pg-map-label'
     })
     .bindPopup(`
-      <div class="font-bold text-[#003F88]">王奶奶（当前有效位置）</div>
+      <div class="font-bold text-[#003F88]">${name}（当前有效位置）</div>
       <div class="mt-1 text-[11px] text-slate-600">定位时间：${timeText}</div>
       <div class="text-[11px] text-slate-600">最后上报：${formatTimeShort(latest?.last_reported_at)}</div>
       <div class="text-[11px] text-slate-600">坐标：${ll[1].toFixed(6)}, ${ll[0].toFixed(6)}</div>
@@ -457,7 +462,64 @@ function syncPickedMarker() {
     .addTo(groups.picked)
 }
 
+const liveMarkers = new Map<number,L.CircleMarker>()
+function syncOthers() {
+  const rows = store.showAll && store.currentRole==='family' ? store.walkers : []
+  for (const [id,marker] of liveMarkers) {
+    if (!rows.some(w=>w.elder_id===id && w.point)) {
+      groups.others.removeLayer(marker)
+      liveMarkers.delete(id)
+    }
+  }
+  for (const w of rows) {
+    const ll = pointToLatLng(w.point)
+    if (!ll) continue
+    const id = w.elder_id
+    const name = store.users.find(u=>u.role==='elder' && u.elder_id===id)?.name ?? '老人'
+    const label = escapeHtml(name)+(w.level?' · L'+w.level:'')
+    const fillColor = w.offline?'#64748b':w.level?'#dc2626':'#0369a1'
+    const marker = liveMarkers.get(id)
+    if (marker) {
+      marker.setLatLng(ll).setStyle({fillColor}).setTooltipContent(label)
+      continue
+    }
+    liveMarkers.set(id,L.circleMarker(ll,{radius:8,weight:3,color:'#fff',fillOpacity:1,fillColor})
+      .bindTooltip(label,{permanent:true,direction:id===1?'bottom':'top',offset:[0,id===1?9:-9]})
+      .on('click',()=>void store.focusPerson(id)).addTo(groups.others))
+  }
+}
+
+function fitPeople() {
+  if (!map) return
+  const bounds = L.latLngBounds([])
+  for (const w of store.walkers) {
+    const ll = pointToLatLng(w.point)
+    if (ll) bounds.extend(ll)
+  }
+  if (bounds.isValid()) {
+    map.stop()
+    map.fitBounds(bounds,{paddingTopLeft:[65,80],paddingBottomRight:[95,125],maxZoom:16,animate:false})
+  } else map.setView([30.255,120.16],12)
+
+}
+
+watch(() => store.walkers, (rows,prev) => {
+  syncOthers()
+  if (store.showAll && rows.filter(w=>w.point).length !== prev.filter(w=>w.point).length) fitPeople()
+})
+watch(() => store.showAll, value => {
+  syncAllLayers()
+  if (value) fitPeople()
+  else fitCorridorView()
+})
+
 function syncAllLayers() {
+  if (store.showAll) {
+    for (const group of Object.values(groups)) if (group!==groups.others) group.clearLayers()
+    syncOthers()
+    return
+  }
+  syncOthers()
   syncCircularFence()
   syncCorridors()
   syncDangerZones()
@@ -471,7 +533,7 @@ function syncAllLayers() {
 }
 
 function fitCorridorView() {
-  if (!map) return
+  if (!map || store.showAll) return
   const bounds = L.latLngBounds([])
   const corridor = store.overview?.habit_corridors
   if (corridor?.features?.length) {
@@ -481,9 +543,23 @@ function fitCorridorView() {
   if (places?.features?.length) {
     bounds.extend(L.geoJSON(places as unknown as GeoJSON.GeoJsonObject).getBounds())
   }
+  const latest = pointToLatLng(store.effectiveLatestState?.geom)
+  if (latest) bounds.extend(latest)
+  if (store.selectedElderId !== 1) {
+    if (bounds.isValid()) map.fitBounds(bounds, {
+      paddingTopLeft:[48,Math.min(90,map.getSize().y * 0.15)],
+      paddingBottomRight:[Math.min(100,map.getSize().x * 0.2),Math.min(150,map.getSize().y * 0.24)],
+      maxZoom:17,animate:false
+    })
+    else {
+      const worker = pointToLatLng(store.mapLayers?.workers.features[0]?.geometry)
+      if (worker) map.setView(worker,16)
+    }
+    return
+  }
   const walkways = store.mapLayers?.walkways
   if (walkways?.features?.length) {
-    bounds.extend(L.geoJSON(walkways as unknown as GeoJSON.GeoJsonObject).getBounds())
+    bounds.extend(L.geoJSON(walkways.features[0] as unknown as GeoJSON.GeoJsonObject).getBounds())
   }
   const dangers = store.mapLayers?.danger_zones
   if (dangers?.features?.length) {
@@ -518,6 +594,7 @@ onMounted(() => {
   })
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   attachBasemap(store.basemap)
+  disposeReferences = attachReferences(map, store)
 
   Object.values(groups).forEach((g) => g.addTo(map!))
 
@@ -540,10 +617,13 @@ onMounted(() => {
   document.addEventListener('keydown', onKeydown)
 
   syncAllLayers()
+  if (store.showAll) { syncOthers(); fitPeople() }
+  else if (store.overview) fitCorridorView()
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
+  disposeReferences?.()
   resizeObserver?.disconnect()
   resizeObserver = null
   if (map) {
@@ -553,7 +633,17 @@ onUnmounted(() => {
   }
 })
 
+watch(()=>store.referenceView, view=>{
+  if(!view || !map) return
+  if(view.point) map.setView(view.point,16)
+  else map.fitBounds([[30.077,119.993],[30.403,120.292]],{padding:[15,15]})
+})
 watch(() => store.basemap, (id) => attachBasemap(id))
+watch(() => store.effectiveLatestState?.last_valid_at, () => {
+  if (!map || store.showAll || store.selectedElderId === 1) return
+  const ll = pointToLatLng(store.effectiveLatestState?.geom)
+  if (ll && !map.getBounds().pad(-0.18).contains(ll)) fitCorridorView()
+})
 watch(() => store.fitCoreSeq, () => fitCorridorView())
 watch(() => store.focusElderSeq, () => focusOnElder())
 
@@ -582,7 +672,7 @@ watch(
 watch(
   () => store.overview?.habit_corridors,
   (next, prev) => {
-    if (next?.features?.length && !prev?.features?.length) {
+    if (!store.showAll && next?.features?.length && !prev?.features?.length) {
       fitCorridorView()
     }
   }
@@ -618,7 +708,7 @@ watch(
       ref="mapEl"
       class="h-full w-full"
       :class="store.basemap === 'carto_light' ? 'pg-basemap-light' : ''"
-      aria-label="杭州小河直街空间守护地图"
+      aria-label="杭州空间守护地图"
     />
 
     <!-- Top Floating Modular Toolbar -->
@@ -681,7 +771,7 @@ watch(
     <!-- Bottom Floating Stack: RLS Card (when active) + Floating Playback Capsule -->
     <div class="pointer-events-none absolute inset-x-4 bottom-4 z-[420] flex flex-col items-center gap-3 pr-12 sm:pr-14">
       <RlsMaskCard />
-      <PlaybackDock v-if="store.simState?.playback_enabled" />
+      <PlaybackDock v-if="store.simState?.playback_enabled && (store.dataMode!=='postgres' || ['family','elder'].includes(store.currentRole))" />
     </div>
   </div>
 </template>

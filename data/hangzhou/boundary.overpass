@@ -1,0 +1,1 @@
+[out:json][timeout:90];rel[boundary=administrative][name~"^(拱墅区|上城区|西湖区|滨江区)$"](29.9,119.85,30.6,120.6);out geom;

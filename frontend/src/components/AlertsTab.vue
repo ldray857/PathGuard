@@ -149,7 +149,7 @@ const sortedHistory = computed(() => {
         <div class="text-xs leading-relaxed">
           <p class="text-sm font-bold text-zju-950">当前守护状态正常</p>
           <p class="mt-1 text-pg-ink-muted">
-            暂无未关闭告警。可使用底部悬浮时间轴播放回放，或点击节点按钮直接跳转体验一至三级告警联动。
+            暂无未关闭告警。可播放底部时间轴，或点击时间节点查看对应状态。
           </p>
         </div>
       </div>
