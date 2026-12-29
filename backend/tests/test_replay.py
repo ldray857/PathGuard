@@ -88,6 +88,26 @@ async def test_demo_replay():
                 end = await control("seek", elder_id=eid, index=state["total_points"] - 1)
                 assert end["active_alert_level"] == (mode or None), (eid, mode, end)
                 assert end["status"] == "finished"
+                tracks = (await client.get(f"/api/elders/{eid}/tracks?trip_id=6")).json()
+                fixes = [f["properties"] for f in tracks["points"]["features"]]
+                summary = tracks["summary"]
+                assert fixes[0]["speed_mps"] is None and fixes[1]["speed_mps"] > 0
+                assert fixes[-1]["in_circular_fence"] == end["in_circular_fence"]
+                assert summary["corridor_area_m2"] == pytest.approx(end["corridor_area_m2"], abs=0.01)
+                assert summary["outside_circle_count"] == sum(
+                    p["in_circular_fence"] is False and p["quality_flag"] == "valid" for p in fixes
+                )
+                fence = (await client.get(f"/api/elders/{eid}/overview")).json()["circular_fence"]
+                assert fence["radius_m"] > 615
+                assert fence["area_m2"] == pytest.approx(end["circular_fence_area_m2"], abs=0.01)
+                if not mode:
+                    assert summary["outside_circle_count"] == 0
+                elif eid == 3:
+                    assert summary["outside_circle_count"] > 0
+                if mode == 1:
+                    recovered = await client.post("/api/simulation/inject", json={"type": "return_corridor", "elder_id": eid})
+                    assert recovered.json()["data"]["in_corridor"] is True
+                    assert recovered.json()["data"]["active_alert_level"] is None
             other = {"X-User-Id": "101"}
             assert (await client.get(f"/api/simulation/state?elder_id={eid}", headers=other)).json()["last_reported_at"] is None
             assert (await client.post("/api/simulation/inject", headers=other, json={"type": "sos","elder_id":eid})).status_code == 403
@@ -99,7 +119,27 @@ async def test_demo_replay():
             tasks = [t for t in tasks if t["elder_id"] == eid]
             assert len(tasks[0]["candidate_ids"]) == 2
             assert all((uid-300)//10 == eid-1 for uid in tasks[0]["candidate_ids"])
+            events = (await client.get(f"/api/alerts/{tasks[0]['alert_id']}/history")).json()
+            note = next(ev["note"] for ev in events if ev["action"] == "assist_dispatched")
+            if os.getenv("PATHGUARD_ROUTING") == "1":
+                assert "路网估距" in note, (eid, note)
+            elif os.getenv("PATHGUARD_ROUTING") == "0":
+                assert "直线距离" in note
             assert (await client.post(f"/api/tasks/{tasks[0]['task_id']}/concurrent-accept-demo")).status_code == 200
+            assigned = next(t for t in (await client.get("/api/tasks")).json() if t["elder_id"] == eid)
+            for uid in assigned["candidate_ids"]:
+                result = await client.get("/api/tasks", headers={"X-User-Id": str(uid)})
+                item = next(t for t in result.json() if t["task_id"] == assigned["task_id"])
+                if uid != assigned["assignee_id"]:
+                    assert item["guidance"] is None
+                else:
+                    guide = item["guidance"]
+                    assert guide is not None
+                    if os.getenv("PATHGUARD_ROUTING") == "1":
+                        assert guide["walk_path"]["type"] == "LineString"
+                        assert guide["walk_path_m"] > 0
+                    elif os.getenv("PATHGUARD_ROUTING") == "0":
+                        assert guide["walk_path"] is None
         await control("reset",elder_id=2)
         assert {t["elder_id"] for t in (await client.get("/api/tasks")).json()} == {3,4,5}
         for eid in (3,4,5):
@@ -119,6 +159,12 @@ async def test_demo_replay():
         assert state["in_circular_fence"]
         overview = (await client.get("/api/elders/1/overview")).json()
         assert overview["latest_state"]["offline"] is False
+        light = (await client.get("/api/elders/1/overview?include_activity=false")).json()
+        assert light["active_alert"] is None and light["active_task"] is None
+        assert light["latest_state"] == overview["latest_state"]
+        recent = (await client.get("/api/elders/1/tracks?trip_id=6&limit=12")).json()["points"]["features"]
+        assert len(recent) == 12
+        assert recent[-1]["properties"]["recorded_at"] == overview["latest_state"]["last_valid_at"]
         alert = overview["active_alert"]
         history = (await client.get(f"/api/alerts/{alert['alert_id']}/history")).json()
         assert {h["level"] for h in history} == {1, 2, 3}
@@ -212,15 +258,33 @@ async def test_demo_replay():
         for i in range(1, 6):
             (await client.put(f"/api/manage/trips/1001/{i}?confirmed=false")).raise_for_status()
         assert await area() == 0
+        empty = await state_for(1)
+        assert empty["in_corridor"] is None and empty["in_circular_fence"] is None
+        assert (await client.get("/api/elders/1/overview")).json()["circular_fence"] is None
+        track = (await client.get("/api/elders/1/tracks?trip_id=6")).json()["points"]["features"][-1]["properties"]
+        assert track["in_corridor"] is None and track["in_circular_fence"] is None
+        assert (await client.post("/api/simulation/inject", json={"type": "return_corridor"})).status_code == 409
+        assert await points() == 109
         for i in range(1, 6):
             (await client.put(f"/api/manage/trips/1001/{i}?confirmed=true")).raise_for_status()
         assert await area() == pytest.approx(before)
         point = overview["circular_fence"]["center"]["coordinates"]
         coords = {"lon": point[0], "lat": point[1]}
         zone = dict(**coords, name="出入口", radius=9, forbidden=True)
+
+        async def corridor_versions():
+            repo = app.state.container.repo
+            async with repo.scoped_cursor(app.state.walk_accounts[201]) as cur:
+                await cur.execute("SELECT elder_id, xmin::text AS version FROM sw.habit_corridor ORDER BY elder_id")
+                return {r["elder_id"]: r["version"] for r in await cur.fetchall()}
+
+        versions = await corridor_versions()
+        assert len(versions) == 5
         assert (await client.post("/api/manage/zones", json=zone)).status_code == 403
         (await client.post("/api/manage/zones", headers=admin, json=zone)).raise_for_status()
         assert await area() < before
+        after = await corridor_versions()
+        assert [i for i in versions if after[i] != versions[i]] == [1]
         zones = (await client.get("/api/map/layers")).json()["danger_zones"]["features"]
         (await client.delete(f"/api/manage/zones/{zones[-1]['id']}", headers=admin)).raise_for_status()
         assert await area() == pytest.approx(before)

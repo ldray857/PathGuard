@@ -147,7 +147,7 @@ onUnmounted(() => {
         </ul>
 
         <div class="mt-2 rounded-2xl bg-pg-canvas px-3 py-2 text-[11px] leading-relaxed text-pg-ink-muted">
-          {{ roleMeta.summary }}
+          {{ roleMeta.label }}
         </div>
       </div>
     </Transition>

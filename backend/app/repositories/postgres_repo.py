@@ -18,9 +18,9 @@ import psycopg
 from fastapi import HTTPException
 from psycopg import sql
 from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from app.constants import (
-    CIRCULAR_FENCE_RADIUS_M,
     DEMO_ELDER_ID,
     ROLE_TO_PG_ROLE,
     SRID_METRIC,
@@ -80,7 +80,7 @@ class PostgresPathGuardRepository:
         Args:
             database_url: PostgreSQL 连接字符串。
         """
-        self._database_url = database_url
+        self.pool = AsyncConnectionPool(database_url, min_size=2, max_size=12, open=False)
         self.demo_replay = demo_replay
         self._fallback_users = {u.user_id: u for u in get_demo_users()}
 
@@ -89,10 +89,6 @@ class PostgresPathGuardRepository:
             if user.role in ("elder","worker"):
                 self._fallback_users[user.user_id] = user
         return self._fallback_users
-
-    @property
-    def database_url(self) -> str:
-        return self._database_url
 
     @asynccontextmanager
     async def scoped_cursor(
@@ -104,9 +100,9 @@ class PostgresPathGuardRepository:
         if pg_role is None:
             raise HTTPException(status_code=403, detail=f"未映射的数据库角色: {user.role}")
         async with (
-            await psycopg.AsyncConnection.connect(self._database_url, row_factory=dict_row) as conn,
+            self.pool.connection() as conn,
             conn.transaction(),
-            conn.cursor() as cur,
+            conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(pg_role)))
             await cur.execute("SELECT set_config('app.current_user_id', %s, true)", (str(int(user.user_id)),))
@@ -115,7 +111,7 @@ class PostgresPathGuardRepository:
     async def ping(self) -> bool:
         """探测数据库连通性。"""
         async with (
-            await psycopg.AsyncConnection.connect(self._database_url) as conn,
+            self.pool.connection() as conn,
             conn.cursor() as cur,
         ):
             await cur.execute("SELECT 1")
@@ -232,7 +228,9 @@ class PostgresPathGuardRepository:
             for r in rows
         ]
 
-    async def get_elder_overview(self, user: DemoUserOut, elder_id: int) -> ElderOverviewOut:
+    async def get_elder_overview(
+        self, user: DemoUserOut, elder_id: int, *, include_activity: bool = True
+    ) -> ElderOverviewOut:
         """通过 security_invoker = true 视图获取老人总览（严格按角色与授权裁剪）。"""
         async with self.scoped_cursor(user) as cur:
             if user.role == "worker":
@@ -322,9 +320,19 @@ class PostgresPathGuardRepository:
 
             corridor_features: list[GeoJSONFeature] = []
             familiar_features: list[GeoJSONFeature] = []
-            home_center: GeoJSONGeometry | None = None
+            fence = None
 
             if can_view_loc and user.role in ("elder", "family"):
+                await cur.execute(
+                    "SELECT ST_AsGeoJSON(ST_Transform(home,4326)) AS center, radius_m "
+                    "FROM sw.v_elder_fence WHERE elder_id=%s", (elder_id,)
+                )
+                metrics = await cur.fetchone()
+                if metrics and metrics["radius_m"] is not None:
+                    radius = float(metrics["radius_m"])
+                    center = _parse_geojson(metrics["center"])
+                    if center:
+                        fence = CircularFenceOut(center=center, radius_m=radius, area_m2=round(circle_area_m2(radius), 2))
                 await cur.execute(
                     """
                     SELECT
@@ -332,7 +340,7 @@ class PostgresPathGuardRepository:
                         ST_Area(geom) AS area_m2,
                         ST_AsGeoJSON(ST_Transform(geom, %s)) AS geom_json
                     FROM sw.habit_corridor
-                    WHERE elder_id = %s AND geom IS NOT NULL
+                    WHERE elder_id = %s AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)
                     ORDER BY corridor_id
                     """,
                     (SRID_WGS84, elder_id),
@@ -371,8 +379,6 @@ class PostgresPathGuardRepository:
                     geom = _parse_geojson(p["geom_json"])
                     if geom is None:
                         continue
-                    if p["place_type"] == "home":
-                        home_center = geom
                     familiar_features.append(
                         GeoJSONFeature(
                             id=int(p["place_id"]),
@@ -387,9 +393,6 @@ class PostgresPathGuardRepository:
                         )
                     )
 
-        if home_center is None:
-            home_center = GeoJSONGeometry(type="Point", coordinates=[120.130693, 30.305789])
-
         perms = ElderPermissionsOut(
             can_view_location=can_view_loc,
             can_view_tracks=can_view_loc and user.role in ("elder", "family"),
@@ -401,12 +404,12 @@ class PostgresPathGuardRepository:
 
         # 活动告警与活动任务（复用角色裁剪方法）
         active_alert: AlertOut | None = None
-        if user.role in ("elder", "family", "worker"):
+        if include_activity and user.role in ("elder", "family", "worker"):
             alerts = await self.list_alerts(user, elder_id=elder_id)
             active_alert = next((a for a in alerts if a.status != "closed"), None)
 
         active_task: AssistTaskOut | None = None
-        if user.role in ("elder", "family", "worker"):
+        if include_activity and user.role in ("elder", "family", "worker"):
             tasks = await self.list_tasks(user)
             active_task = next((t for t in tasks if t.elder_id == elder_id and t.end_time is None), None)
 
@@ -422,11 +425,7 @@ class PostgresPathGuardRepository:
             ),
             latest_state=latest_state,
             habit_corridors=GeoJSONFeatureCollection(features=corridor_features),
-            circular_fence=CircularFenceOut(
-                center=home_center,
-                radius_m=CIRCULAR_FENCE_RADIUS_M,
-                area_m2=round(circle_area_m2(CIRCULAR_FENCE_RADIUS_M), 2),
-            ),
+            circular_fence=fence,
             familiar_places=GeoJSONFeatureCollection(features=familiar_features),
             active_alert=active_alert,
             active_task=active_task,
@@ -451,30 +450,45 @@ class PostgresPathGuardRepository:
                 if not ok_row or not bool(ok_row["ok"]):
                     raise HTTPException(status_code=403, detail="家属无 location 授权，无法查看历史轨迹")
 
-            params: list[Any] = [SRID_WGS84, elder_id]
+            await cur.execute(
+                "SELECT ST_AsEWKB(home) AS home, radius_m, area_m2 FROM sw.v_elder_fence WHERE elder_id=%s",
+                (elder_id,),
+            )
+            metrics = await cur.fetchone() or {}
+            radius = metrics.get("radius_m")
+            params: list[Any] = [elder_id]
             trip_clause = ""
             if trip_id is not None:
                 trip_clause = "AND l.trip_id = %s"
                 params.append(trip_id)
-            params.append(max(1, min(limit, 5000)))
+            params.extend([max(1, min(limit, 5000)), metrics.get("home"), radius, SRID_WGS84])
 
             await cur.execute(
                 f"""
+                WITH points AS MATERIALIZED (
+                    SELECT l.* FROM sw.v_location_corridor_match l
+                    WHERE l.elder_id = %s {trip_clause}
+                    ORDER BY l.recorded_at DESC LIMIT %s
+                )
                 SELECT
                     l.recorded_at,
                     l.quality_flag,
                     l.battery,
-                    l.in_corridor,
+                    CASE WHEN l.distance_to_corridor_m IS NOT NULL THEN l.in_corridor END AS in_corridor,
+                    ST_DWithin(l.geom, ST_GeomFromEWKB(%s), %s::float8) AS in_circle,
+                    CASE WHEN l.recorded_at - lag(l.recorded_at) OVER w <= interval '2 minutes'
+                         THEN ST_Distance(l.geom, lag(l.geom) OVER w) /
+                              EXTRACT(epoch FROM l.recorded_at - lag(l.recorded_at) OVER w) END AS speed_mps,
                     l.distance_to_corridor_m,
                     (
-                        SELECT min(ST_Distance(l.geom, dz.geom))
+                        SELECT ST_Distance(l.geom, dz.geom)
                         FROM sw.danger_zone dz
+                        ORDER BY dz.geom <-> l.geom LIMIT 1
                     ) AS distance_to_danger_m,
                     ST_AsGeoJSON(ST_Transform(l.geom, %s)) AS geom_json
-                FROM sw.v_location_corridor_match l
-                WHERE l.elder_id = %s {trip_clause}
+                FROM points l
+                WINDOW w AS (PARTITION BY l.binding_id, l.trip_id ORDER BY l.recorded_at)
                 ORDER BY l.recorded_at
-                LIMIT %s
                 """,
                 params,
             )
@@ -485,6 +499,7 @@ class PostgresPathGuardRepository:
         pending_count = 0
         drift_count = 0
         outside_corridor = 0
+        outside_circle = 0
         line_coords: list[list[float]] = []
 
         for idx, r in enumerate(rows, start=1):
@@ -497,6 +512,8 @@ class PostgresPathGuardRepository:
                 line_coords.append(list(geom.coordinates))
                 if r["distance_to_corridor_m"] is not None and not bool(r["in_corridor"]):
                     outside_corridor += 1
+                if r["in_circle"] is False:
+                    outside_circle += 1
             elif qflag == "pending":
                 pending_count += 1
             elif qflag == "drift":
@@ -514,14 +531,14 @@ class PostgresPathGuardRepository:
                             if r["distance_to_corridor_m"] is not None
                             else None
                         ),
-                        "in_corridor": bool(r["in_corridor"]),
-                        "in_circular_fence": True,
+                        "in_corridor": r["in_corridor"],
+                        "in_circular_fence": r["in_circle"],
                         "distance_to_danger_m": (
                             round(float(r["distance_to_danger_m"]), 2)
                             if r["distance_to_danger_m"] is not None
                             else None
                         ),
-                        "speed_mps": 0.0,
+                        "speed_mps": round(float(r["speed_mps"]), 3) if r["speed_mps"] is not None else None,
                     },
                 )
             )
@@ -544,11 +561,11 @@ class PostgresPathGuardRepository:
                 pending_points=pending_count,
                 drift_points=drift_count,
                 outside_corridor_points=outside_corridor,
-                outside_circular_fence_points=0,
+                outside_circular_fence_points=outside_circle,
                 outside_corridor_count=outside_corridor,
-                outside_circle_count=0,
-                corridor_area_m2=0.0,
-                circular_fence_area_m2=round(circle_area_m2(CIRCULAR_FENCE_RADIUS_M), 2),
+                outside_circle_count=outside_circle,
+                corridor_area_m2=round(float(metrics.get("area_m2") or 0), 2),
+                circular_fence_area_m2=round(circle_area_m2(radius), 2) if radius else 0.0,
             ),
         )
 
@@ -1024,23 +1041,29 @@ class PostgresPathGuardRepository:
                 if active and user.role == "worker" and is_assignee and r["elder_geom_json"] is not None:
                     await cur.execute(
                         """
+                        WITH route AS MATERIALIZED (
+                            SELECT wl.geom AS origin, els.geom, sw.walk_path(%s,wl.geom,els.geom) AS path
+                            FROM sw.worker_location wl
+                            JOIN sw.elder_latest_state els ON els.elder_id = %s
+                            WHERE wl.user_id = %s
+                        )
                         SELECT
-                            degrees(ST_Azimuth(wl.geom, els.geom)) AS bearing_deg,
-                            ST_Distance(wl.geom, els.geom) AS distance_m,
+                            degrees(ST_Azimuth(els.origin, els.geom)) AS bearing_deg,
+                            ST_Distance(els.origin, els.geom) AS distance_m,
+                            ST_AsGeoJSON(ST_Transform(els.path,4326)) AS path_json,
+                            ST_Length(els.path) AS path_m,
                             ww.name AS walkway_name,
                             ST_Distance(ww.geom, els.geom) AS walkway_distance_m,
                             ST_AsGeoJSON(ST_Transform(ST_ClosestPoint(ww.geom, els.geom), %s)) AS closest_json
-                        FROM sw.worker_location wl
-                        JOIN sw.elder_latest_state els ON els.elder_id = %s
+                        FROM route els
                         CROSS JOIN LATERAL (
                             SELECT name, geom
                             FROM sw.walkway
                             ORDER BY geom <-> els.geom
                             LIMIT 1
                         ) ww
-                        WHERE wl.user_id = %s
                         """,
-                        (SRID_WGS84, int(r["elder_id"]), user.user_id),
+                        (r["community"], int(r["elder_id"]), user.user_id, SRID_WGS84),
                     )
                     g_row = await cur.fetchone()
                     if g_row is not None:
@@ -1058,6 +1081,8 @@ class PostgresPathGuardRepository:
                                 nearest_walkway_name=ww_name,
                                 distance_to_walkway_m=round(ww_dist, 2),
                                 nearest_walkway_point=closest_pt,
+                                walk_path=_parse_geojson(g_row["path_json"]),
+                                walk_path_m=round(g_row["path_m"], 1) if g_row["path_m"] is not None else None,
                                 summary_text=f"老人在{dir_txt}方向约 {round(dist_m)} 米，距{ww_name} {round(ww_dist)} 米",
                             )
 

@@ -1,13 +1,35 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Activity, AlertTriangle, HeartPulse, Lock, Siren } from 'lucide-vue-next'
+import { Activity, ChevronDown, Lock, Siren } from 'lucide-vue-next'
+import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
+import { use } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { LineChart } from 'echarts/charts'
+import {
+  GridComponent,
+  MarkAreaComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+  TooltipComponent
+} from 'echarts/components'
+import VChart from 'vue-echarts'
 import { usePathGuardStore } from '@/stores/pathguard'
 import { formatDateTimeCompact, formatTimeShort } from '@/utils/format'
 import AppleButton from '@/components/ui/AppleButton.vue'
 import StatusPill from '@/components/ui/StatusPill.vue'
 
+use([
+  CanvasRenderer,
+  LineChart,
+  GridComponent,
+  TooltipComponent,
+  MarkAreaComponent,
+  MarkPointComponent,
+  MarkLineComponent
+])
+
 const store = usePathGuardStore()
-const hoveredIndex = ref<number | null>(null)
+const eventsOpen = ref(true)
 
 const isDoctor = computed(() => store.currentRole === 'doctor')
 const isElder = computed(() => store.currentRole === 'elder')
@@ -36,283 +58,226 @@ const stats = computed(() => {
   }
 })
 
-// SVG chart geometry
-const SVG_W = 340
-const SVG_H = 156
-const PAD = { top: 16, right: 12, bottom: 26, left: 32 }
-
-const yMin = 50
-const yMax = 130
-
-const chartPoints = computed(() => {
+const chartOption = computed(() => {
   const list = heartRateEvents.value
-  if (list.length === 0) return []
-  const plotW = SVG_W - PAD.left - PAD.right
-  const plotH = SVG_H - PAD.top - PAD.bottom
-  return list.map((ev, i) => {
-    const x = PAD.left + (list.length === 1 ? plotW / 2 : (i / (list.length - 1)) * plotW)
-    const val = Number(ev.value)
-    const clamped = Math.max(yMin, Math.min(yMax, val))
-    const y = PAD.top + ((yMax - clamped) / (yMax - yMin)) * plotH
-    return { x, y, val, time: formatTimeShort(ev.recorded_at), raw: ev }
+  const labels = list.map((e) => formatTimeShort(e.recorded_at))
+  const seriesData = list.map((e) => {
+    const val = Number(e.value)
+    return {
+      value: val,
+      itemStyle: {
+        color: val > 100 ? '#DC2626' : '#003F88',
+        borderColor: '#FFFFFF',
+        borderWidth: 2
+      },
+      symbolSize: val > 100 ? 7 : 4.5
+    }
   })
-})
 
-const polylineStr = computed(() => chartPoints.value.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '))
+  const markLines = urgentEvents.value
+    .map((ev) => {
+      const targetMs = new Date(ev.recorded_at).getTime()
+      let bestIdx = 0
+      let bestDiff = Infinity
+      list.forEach((hr, idx) => {
+        const diff = Math.abs(new Date(hr.recorded_at).getTime() - targetMs)
+        if (diff < bestDiff) {
+          bestDiff = diff
+          bestIdx = idx
+        }
+      })
+      return {
+        xAxis: labels[bestIdx],
+        name: ev.event_type === 'sos' ? 'SOS' : '跌倒',
+        lineStyle: { color: ev.event_type === 'sos' ? '#DC2626' : '#EA580C', type: 'dashed' as const }
+      }
+    })
+    .filter((m) => Boolean(m.xAxis))
 
-const areaPath = computed(() => {
-  const pts = chartPoints.value
-  if (pts.length < 2) return ''
-  const baseY = SVG_H - PAD.bottom
-  const line = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' L ')
-  return `M ${pts[0].x.toFixed(1)},${baseY} L ${line} L ${pts[pts.length - 1].x.toFixed(1)},${baseY} Z`
-})
-
-const normalBand = computed(() => {
-  const plotH = SVG_H - PAD.top - PAD.bottom
-  const topY = PAD.top + ((yMax - 100) / (yMax - yMin)) * plotH
-  const botY = PAD.top + ((yMax - 60) / (yMax - yMin)) * plotH
-  return { y: topY, height: botY - topY }
-})
-
-const hoveredPoint = computed(() => {
-  if (hoveredIndex.value === null) return null
-  return chartPoints.value[hoveredIndex.value] ?? null
+  return {
+    animationDuration: 320,
+    grid: { top: 20, right: 12, bottom: 24, left: 32 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: 'rgba(255,255,255,0.98)',
+      borderColor: '#E2E8F0',
+      textStyle: { color: '#111827', fontSize: 11 },
+      formatter: (params: Array<{ name: string; value: number }>) => {
+        const p = params[0]
+        if (!p) return ''
+        const tag = p.value > 100 ? '（偏高）' : ''
+        return `<div style="font-family:monospace;font-weight:600">${p.name}</div><div>${p.value} bpm${tag}</div>`
+      }
+    },
+    xAxis: {
+      type: 'category',
+      boundaryGap: false,
+      data: labels,
+      axisLine: { lineStyle: { color: '#E2E8F0' } },
+      axisTick: { show: false },
+      axisLabel: { color: '#64748B', fontSize: 10, fontFamily: 'SF Mono, monospace' }
+    },
+    yAxis: {
+      type: 'value',
+      min: 50,
+      max: (val: { max: number }) => Math.max(130, Math.ceil(val.max / 10) * 10),
+      splitLine: { lineStyle: { color: '#F1F5F9', type: 'dashed' } },
+      axisLabel: { color: '#64748B', fontSize: 10, fontFamily: 'SF Mono, monospace' }
+    },
+    series: [
+      {
+        name: '心率',
+        type: 'line',
+        smooth: 0.2,
+        showSymbol: true,
+        lineStyle: { color: '#003F88', width: 2 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(0, 63, 136, 0.14)' },
+              { offset: 1, color: 'rgba(0, 63, 136, 0.01)' }
+            ]
+          }
+        },
+        markArea: {
+          silent: true,
+          itemStyle: { color: 'rgba(235, 243, 253, 0.65)' },
+          data: [[{ yAxis: 60 }, { yAxis: 100 }]]
+        },
+        markLine:
+          markLines.length > 0
+            ? {
+                symbol: ['none', 'none'],
+                label: { formatter: '{b}', fontSize: 10, fontWeight: 700 },
+                data: markLines
+              }
+            : undefined,
+        data: seriesData
+      }
+    ]
+  }
 })
 </script>
 
 <template>
   <div class="space-y-4">
-    <!-- Explicit RLS Notice for Doctor -->
-    <section
+    <div
       v-if="isDoctor"
-      class="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs text-emerald-950"
+      class="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-[11px] leading-relaxed text-emerald-950"
     >
-      <Lock class="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-      <p class="leading-relaxed">
-        列级与行级安全已生效：社区医生仅可读取获授权的心率、跌倒和 SOS 记录，所有地理坐标列均已剥离，无法反推老人行踪。
-      </p>
-    </section>
+      <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+      <span>隐私保护：医生端仅查阅健康体征与异常上报，不展示行程和具体位置。</span>
+    </div>
 
-    <!-- Elder Quick SOS / Fall Action Buttons -->
-    <section v-if="isElder" class="grid grid-cols-2 gap-2.5">
-      <AppleButton variant="danger" size="lg" block @click="store.triggerElderDeviceEvent('sos')">
+    <!-- Elder Watch SOS / Fall Controls -->
+    <section v-if="isElder" class="grid grid-cols-2 gap-2">
+      <AppleButton variant="danger" size="md" :pill="false" block @click="store.triggerElderDeviceEvent('sos')">
         <Siren class="h-4 w-4" aria-hidden="true" />
-        <span>发起 SOS 求救</span>
+        <span>SOS 紧急求助</span>
       </AppleButton>
-      <AppleButton variant="warning" size="lg" block @click="store.triggerElderDeviceEvent('fall')">
+      <AppleButton variant="warning" size="md" :pill="false" block @click="store.triggerElderDeviceEvent('fall')">
         <Activity class="h-4 w-4" aria-hidden="true" />
-        <span>模拟跌倒上报</span>
+        <span>上报疑似跌倒</span>
       </AppleButton>
     </section>
 
-    <!-- Heart Rate KPI Cards -->
-    <section v-if="stats" class="grid grid-cols-3 gap-2.5">
-      <div class="apple-card p-3">
-        <div class="text-[11px] font-medium text-pg-ink-subtle">最新心率</div>
-        <div class="tabular mt-1 font-mono text-xl font-bold text-zju-800">
-          {{ stats.latest }}
-          <span class="text-[10px] font-normal text-pg-ink-subtle">bpm</span>
+    <!-- Heart Rate Summary Strip -->
+    <section v-if="stats" class="grid grid-cols-3 divide-x divide-slate-200 rounded-xl border border-slate-200 bg-slate-50/60 py-2.5">
+      <div class="px-3">
+        <div class="text-[11px] text-slate-500">最近一次</div>
+        <div class="tabular mt-0.5 font-mono text-base font-bold text-zju-800">
+          {{ stats.latest }} <span class="text-[10px] font-normal text-slate-400">bpm</span>
         </div>
       </div>
-      <div class="apple-card p-3">
-        <div class="text-[11px] font-medium text-pg-ink-subtle">区间均值</div>
-        <div class="tabular mt-1 font-mono text-xl font-bold text-pg-ink">
-          {{ stats.avg }}
-          <span class="text-[10px] font-normal text-pg-ink-subtle">bpm</span>
+      <div class="px-3">
+        <div class="text-[11px] text-slate-500">平均心率</div>
+        <div class="tabular mt-0.5 font-mono text-base font-bold text-slate-900">
+          {{ stats.avg }} <span class="text-[10px] font-normal text-slate-400">bpm</span>
         </div>
       </div>
-      <div class="apple-card p-3">
-        <div class="text-[11px] font-medium text-pg-ink-subtle">最低 / 最高</div>
-        <div class="tabular mt-1.5 font-mono text-sm font-bold text-pg-ink">
-          {{ stats.min }} / {{ stats.max }}
+      <div class="px-3">
+        <div class="text-[11px] text-slate-500">波动范围</div>
+        <div class="tabular mt-1 font-mono text-xs font-bold text-slate-900">
+          {{ stats.min }}–{{ stats.max }} bpm
         </div>
       </div>
     </section>
 
-    <!-- Accessible SVG Heart Rate Chart -->
-    <section class="apple-card p-4">
-      <div class="mb-3 flex items-center justify-between gap-2">
-        <h3 class="flex items-center gap-2 text-sm font-bold text-pg-ink">
-          <HeartPulse class="h-4 w-4 text-zju-800" aria-hidden="true" />
-          <span>心率监测趋势</span>
-        </h3>
-        <span class="rounded-full bg-zju-50 px-2 py-0.5 text-[10px] font-semibold text-zju-800">
-          参考区 60–100 bpm
+    <!-- Heart Rate Chart -->
+    <section class="space-y-2">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold text-slate-900">心率变化</h3>
+        <span class="tabular text-[11px] text-slate-500">参考区间 60–100 bpm</span>
+      </div>
+
+      <div
+        v-if="heartRateEvents.length === 0"
+        class="rounded-xl border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400"
+      >
+        {{ store.healthDeniedReason || '暂无心率采集记录' }}
+      </div>
+
+      <div v-else class="h-44 w-full rounded-xl border border-slate-200/80 bg-white p-1.5">
+        <VChart :option="chartOption" autoresize class="h-full w-full" />
+      </div>
+    </section>
+
+    <!-- SOS / Fall Events Table -->
+    <CollapsibleRoot v-model:open="eventsOpen" class="border-t border-slate-200 pt-3">
+      <CollapsibleTrigger class="flex w-full items-center justify-between py-1 text-xs font-semibold text-slate-900">
+        <span>
+          跌倒与求助记录
+          <span class="ml-1 tabular font-normal text-slate-400">{{ urgentEvents.length }}</span>
         </span>
-      </div>
+        <ChevronDown
+          class="h-3.5 w-3.5 text-slate-400 transition-transform duration-150"
+          :class="eventsOpen ? 'rotate-180' : ''"
+          aria-hidden="true"
+        />
+      </CollapsibleTrigger>
 
-      <div
-        v-if="chartPoints.length === 0"
-        class="rounded-2xl border border-dashed border-pg-border-strong bg-pg-canvas/60 px-3 py-6 text-center text-xs text-pg-ink-subtle"
-      >
-        {{ store.healthDeniedReason || '暂无心率采样记录' }}
-      </div>
-
-      <div v-else>
-        <div class="relative">
-          <svg
-            :viewBox="`0 0 ${SVG_W} ${SVG_H}`"
-            class="h-44 w-full overflow-visible"
-            role="img"
-            aria-label="心率时间趋势折线图"
-          >
-            <defs>
-              <linearGradient id="zjuHrGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#003F88" stop-opacity="0.22" />
-                <stop offset="100%" stop-color="#1A73E8" stop-opacity="0.01" />
-              </linearGradient>
-            </defs>
-
-            <!-- Normal reference band (60-100 bpm) -->
-            <rect
-              :x="PAD.left"
-              :y="normalBand.y"
-              :width="SVG_W - PAD.left - PAD.right"
-              :height="normalBand.height"
-              rx="6"
-              fill="#F2F7FE"
-            />
-
-            <!-- Grid lines -->
-            <g v-for="tick in [60, 80, 100, 120]" :key="tick">
-              <line
-                :x1="PAD.left"
-                :x2="SVG_W - PAD.right"
-                :y1="PAD.top + ((yMax - tick) / (yMax - yMin)) * (SVG_H - PAD.top - PAD.bottom)"
-                :y2="PAD.top + ((yMax - tick) / (yMax - yMin)) * (SVG_H - PAD.top - PAD.bottom)"
-                stroke="#DCE5F1"
-                stroke-dasharray="3 3"
-              />
-              <text
-                :x="PAD.left - 7"
-                :y="PAD.top + ((yMax - tick) / (yMax - yMin)) * (SVG_H - PAD.top - PAD.bottom) + 3"
-                text-anchor="end"
-                fill="#72859E"
-                font-size="9"
-                class="tabular font-mono"
-              >
-                {{ tick }}
-              </text>
-            </g>
-
-            <!-- Area & Line -->
-            <path v-if="areaPath" :d="areaPath" fill="url(#zjuHrGradient)" />
-            <polyline
-              :points="polylineStr"
-              fill="none"
-              stroke="#003F88"
-              stroke-width="2.2"
-              stroke-linejoin="round"
-              stroke-linecap="round"
-            />
-
-            <!-- Interactive points (anomalies marked with distinct outer ring + red dot) -->
-            <g v-for="(pt, idx) in chartPoints" :key="idx">
-              <circle
-                v-if="pt.val > 100"
-                :cx="pt.x"
-                :cy="pt.y"
-                r="7"
-                fill="#DC2626"
-                fill-opacity="0.18"
-              />
-              <circle
-                :cx="pt.x"
-                :cy="pt.y"
-                :r="hoveredIndex === idx ? 5.5 : pt.val > 100 ? 4 : 3.2"
-                :fill="pt.val > 100 ? '#DC2626' : '#003F88'"
-                stroke="#FFFFFF"
-                stroke-width="2"
-                class="cursor-pointer transition-all"
-                tabindex="0"
-                :aria-label="`${pt.time} 心率 ${pt.val} bpm${pt.val > 100 ? ' 偏高' : ''}`"
-                @mouseenter="hoveredIndex = idx"
-                @mouseleave="hoveredIndex = null"
-                @focus="hoveredIndex = idx"
-                @blur="hoveredIndex = null"
-              />
-            </g>
-
-            <!-- X axis start / end -->
-            <text :x="PAD.left" :y="SVG_H - 6" fill="#72859E" font-size="9" class="tabular font-mono">
-              {{ chartPoints[0]?.time }}
-            </text>
-            <text
-              :x="SVG_W - PAD.right"
-              :y="SVG_H - 6"
-              text-anchor="end"
-              fill="#72859E"
-              font-size="9"
-              class="tabular font-mono"
-            >
-              {{ chartPoints[chartPoints.length - 1]?.time }}
-            </text>
-          </svg>
-
-          <div
-            v-if="hoveredPoint"
-            class="mt-2 flex items-center justify-between rounded-xl bg-zju-50 px-3 py-1.5 text-xs"
-          >
-            <span class="tabular font-mono text-pg-ink-muted">{{ hoveredPoint.time }}</span>
-            <span
-              class="tabular font-bold"
-              :class="hoveredPoint.val > 100 ? 'text-red-600' : 'text-zju-800'"
-            >
-              {{ hoveredPoint.val }} bpm {{ hoveredPoint.val > 100 ? '· 偏高' : '· 正常' }}
-            </span>
-          </div>
+      <CollapsibleContent class="mt-2">
+        <div
+          v-if="urgentEvents.length === 0"
+          class="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-[11px] text-slate-400"
+        >
+          暂无跌倒或 SOS 上报记录
         </div>
-      </div>
-    </section>
 
-    <!-- Fall / SOS Events Table -->
-    <section class="apple-card p-4">
-      <div class="mb-3 flex items-center justify-between">
-        <h3 class="flex items-center gap-2 text-sm font-bold text-pg-ink">
-          <AlertTriangle class="h-4 w-4 text-orange-500" aria-hidden="true" />
-          <span>跌倒与求救事件</span>
-        </h3>
-        <span class="tabular text-[11px] font-medium text-pg-ink-subtle">{{ urgentEvents.length }} 条</span>
-      </div>
-
-      <div
-        v-if="urgentEvents.length === 0"
-        class="rounded-2xl border border-dashed border-pg-border-strong bg-pg-canvas/60 px-3 py-5 text-center text-xs text-pg-ink-subtle"
-      >
-        暂无跌倒或 SOS 事件记录
-      </div>
-
-      <div v-else class="overflow-x-auto">
-        <table class="w-full border-collapse text-left text-xs">
+        <table v-else class="w-full border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-pg-border text-[11px] text-pg-ink-subtle">
-              <th class="py-2 font-semibold">时间</th>
-              <th class="py-2 font-semibold">类型</th>
-              <th class="py-2 font-semibold">坐标列</th>
+            <tr class="border-b border-slate-200 text-[11px] text-slate-500">
+              <th class="py-1.5 font-medium">时间</th>
+              <th class="py-1.5 font-medium">类型</th>
+              <th class="py-1.5 font-medium">位置说明</th>
             </tr>
           </thead>
           <tbody>
             <tr
               v-for="ev in urgentEvents"
               :key="ev.event_id"
-              class="border-b border-pg-border/60 last:border-b-0"
+              class="border-b border-slate-100 last:border-b-0"
             >
-              <td class="tabular py-2.5 font-mono text-[11px] text-pg-ink-muted">
+              <td class="tabular py-2 font-mono text-[11px] text-slate-600">
                 {{ formatDateTimeCompact(ev.recorded_at) }}
               </td>
-              <td class="py-2.5">
+              <td class="py-2">
                 <StatusPill :tone="ev.event_type === 'sos' ? 'danger' : 'orange'">
-                  {{ ev.event_type === 'sos' ? 'SOS 求救' : '疑似跌倒' }}
+                  {{ ev.event_type === 'sos' ? 'SOS 求助' : '疑似跌倒' }}
                 </StatusPill>
               </td>
-              <td class="py-2.5 text-[11px] text-pg-ink-subtle">
-                {{ isDoctor ? '已剥离 (RLS)' : '仅限告警视图' }}
+              <td class="py-2 text-[11px] text-slate-500">
+                {{ isDoctor ? '医生端隐藏' : '见告警地图' }}
               </td>
             </tr>
           </tbody>
         </table>
-      </div>
-    </section>
+      </CollapsibleContent>
+    </CollapsibleRoot>
   </div>
 </template>

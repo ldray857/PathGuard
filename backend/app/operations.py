@@ -45,10 +45,11 @@ def operations(
         if actor.role != role:
             raise HTTPException(403, "当前账号无此操作权限")
 
-    async def changed(geometry: bool = False) -> dict[str, bool]:
+    async def changed(geometry: bool = False, elder_id: int | None = None) -> dict[str, bool]:
         if geometry:
-            for simulator in simulators.values():
-                await simulator.refresh_geometry()
+            for person, simulator in simulators.items():
+                if elder_id is None or person == elder_id:
+                    await simulator.refresh_geometry()
         await bus.publish_per_user("status", lambda uid: {"user_id": uid, "reason": "data_changed"})
         return {"ok": True}
 
@@ -85,7 +86,7 @@ def operations(
             raise HTTPException(422, "请放大后查看详细图层")
         viewport = sql.SQL("") if layer == "boundary" else sql.SQL("WHERE ST_Intersects(geom,win.geom_window)")
         try:
-            async with await psycopg.AsyncConnection.connect(repo.database_url) as conn:
+            async with repo.pool.connection() as conn:
                 cur = await conn.execute(
                     sql.SQL("""
                     WITH win AS (
@@ -164,7 +165,7 @@ def operations(
             )
             if not await cur.fetchall():
                 raise HTTPException(409, "没有对应的走廊配置")
-        return await changed(True)
+        return await changed(True, row["elder_id"])
 
     @router.get("/devices")
     async def devices(actor: Actor) -> list[dict[str, Any]]:

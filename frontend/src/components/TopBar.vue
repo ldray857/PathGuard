@@ -3,20 +3,14 @@ import { computed } from 'vue'
 import {
   BatteryCharging,
   Clock,
-  Database,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
-  ShieldCheck,
-  Wifi,
   WifiOff
 } from 'lucide-vue-next'
 import { usePathGuardStore } from '@/stores/pathguard'
 import { ALERT_LEVEL_META, formatTimeShort } from '@/utils/format'
-import StatusPill from '@/components/ui/StatusPill.vue'
-import AccountSwitcher from '@/components/AccountSwitcher.vue'
 
-defineEmits<{walks: []}>()
 const store = usePathGuardStore()
 
 const simClock = computed(() => {
@@ -35,147 +29,145 @@ const batteryText = computed(() => {
 
 const activeLevel = computed(() => store.activeAlert?.level ?? null)
 const activeLevelMeta = computed(() => (activeLevel.value ? ALERT_LEVEL_META[activeLevel.value] : null))
-
-const alertTone = computed(() => {
-  if (activeLevel.value === 3) return 'danger'
-  if (activeLevel.value === 2) return 'orange'
-  if (activeLevel.value === 1) return 'warning'
-  return 'zju'
-})
 </script>
 
 <template>
   <header
-    class="relative z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-pg-border/80 bg-white/90 px-4 backdrop-blur-xl sm:px-5"
+    class="relative z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-200/90 bg-white px-4"
   >
-    <!-- Brand Crest -->
-    <div class="flex min-w-0 items-center gap-3">
+    <!-- Brand + Data Source + Active Subject -->
+    <div class="flex min-w-0 items-center gap-2.5">
       <div
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-zju-700 to-zju-900 text-white shadow-apple-pill"
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zju-800 text-white"
         aria-hidden="true"
       >
-        <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2">
+        <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.1">
           <path d="M5 18c2-6 5-9 7-9s3 2 7-4" stroke-linecap="round" stroke-linejoin="round" />
           <circle cx="5" cy="18" r="2" fill="currentColor" stroke="none" />
           <path d="M16 5h3v3" stroke-linecap="round" stroke-linejoin="round" />
-          <path d="M4 13c3-4 6-6 9-6 2 0 4 1 7-2" stroke-opacity="0.35" stroke-width="5" stroke-linecap="round" />
         </svg>
       </div>
-      <div class="min-w-0">
-        <div class="flex items-center gap-2">
-          <h1 class="truncate text-base font-bold tracking-tight text-pg-ink">
-            知归 <span class="font-semibold text-zju-800">PathGuard</span>
-          </h1>
-          <StatusPill
-            :tone="store.dataMode === 'postgres' ? 'zju' : 'warning'"
-            :title="store.dataMode === 'postgres' ? '已连接 PostgreSQL + PostGIS' : '当前运行于内置模拟模式'"
-          >
-            <Database class="h-3 w-3" aria-hidden="true" />
-            <span class="font-mono text-[10px]">{{ store.dataMode === 'postgres' ? 'PostGIS' : 'MOCK' }}</span>
-          </StatusPill>
-        </div>
-        <p class="hidden truncate text-[11px] text-pg-ink-subtle sm:block">
-          杭州 · {{ store.overview?.elder.name || "守护工作台" }} · 模拟数据 · 北京时间
-        </p>
-      </div>
+
+      <h1 class="truncate text-sm font-bold tracking-tight text-slate-900">
+        知归
+        <span class="ml-1 text-xs font-medium text-slate-400">PathGuard</span>
+      </h1>
+
+      <span
+        class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium"
+        :class="
+          store.dataMode === 'postgres'
+            ? 'border-zju-200 bg-zju-50 text-zju-800'
+            : 'border-amber-200 bg-amber-50 text-amber-800'
+        "
+      >
+        {{ store.dataMode === 'postgres' ? 'PostGIS' : 'MOCK' }}
+      </span>
+
+      <template v-if="store.overview?.elder.name">
+        <span class="hidden h-3.5 w-px bg-slate-200 sm:inline-block" aria-hidden="true" />
+        <span class="hidden truncate text-xs font-medium text-slate-600 sm:inline-block">
+          {{ store.overview.elder.name }}
+        </span>
+      </template>
     </div>
 
-    <button class="shrink-0 rounded-full bg-zju-800 px-3 py-2 text-xs font-semibold text-white hover:bg-zju-700" @click="$emit('walks')">
-      离线轨迹预览
-    </button>
-
-    <!-- Center Telemetry Capsules -->
-    <div class="hidden items-center gap-2 xl:flex">
-      <div
-        class="flex h-9 items-center gap-2 rounded-full border border-pg-border bg-pg-canvas/85 px-3.5 text-xs"
-        title="模拟时钟（所有时空判定均按模拟时间推进）"
-      >
-        <Clock class="h-3.5 w-3.5 text-zju-800" aria-hidden="true" />
-        <span class="tabular font-mono font-bold text-pg-ink">{{ simClock }}</span>
-        <span class="tabular text-[11px] text-pg-ink-subtle">
-          #{{ (store.simState?.current_index ?? 0) + 1 }}/{{ store.simState?.total_points ?? 181 }}
-        </span>
+    <!-- Center Live Telemetry -->
+    <div class="hidden items-center gap-4 text-xs md:flex">
+      <div class="flex items-center gap-1.5 text-slate-700">
+        <Clock class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+        <span class="tabular font-mono font-semibold text-slate-900">{{ simClock }}</span>
       </div>
 
-      <StatusPill :tone="isOffline ? 'danger' : 'safe'" dot :dot-pulse="!isOffline">
-        <WifiOff v-if="isOffline" class="h-3.5 w-3.5" aria-hidden="true" />
-        <Wifi v-else class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{{ isOffline ? '手表离线' : '手表在线' }}</span>
+      <span class="h-3.5 w-px bg-slate-200" aria-hidden="true" />
+
+      <div class="flex items-center gap-2">
         <span
-          v-if="store.canSeeElderLocation"
-          class="ml-0.5 inline-flex items-center gap-0.5 opacity-85"
+          v-if="isOffline"
+          class="inline-flex items-center gap-1 font-medium text-red-700"
         >
-          <BatteryCharging class="h-3 w-3" aria-hidden="true" />
-          <span class="tabular">{{ batteryText }}</span>
+          <WifiOff class="h-3.5 w-3.5" aria-hidden="true" />
+          <span>手表离线</span>
         </span>
-      </StatusPill>
+        <span v-else class="inline-flex items-center gap-1.5 text-slate-700">
+          <span class="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+          <span>在线</span>
+        </span>
 
-      <StatusPill :tone="alertTone" :dot="Boolean(activeLevelMeta)" :dot-pulse="activeLevel === 3">
-        <ShieldCheck v-if="!activeLevelMeta" class="h-3.5 w-3.5" aria-hidden="true" />
-        <span v-if="activeLevelMeta" class="font-mono">{{ activeLevelMeta.code }}</span>
-        <span>{{ activeLevelMeta ? activeLevelMeta.shortLabel : '状态正常' }}</span>
-      </StatusPill>
-    </div>
-
-    <!-- Right Action Buttons + Account Switcher -->
-    <div class="flex shrink-0 items-center gap-2">
-      <!-- Live SSE Status -->
-      <div
-        class="hidden h-9 items-center gap-1.5 rounded-full border border-pg-border bg-pg-canvas/70 px-3 text-[11px] font-medium text-pg-ink-muted 2xl:flex"
-        :title="`实时推送状态：${store.sseState}`"
-      >
         <span
-          class="h-2 w-2 rounded-full"
-          :class="
-            store.sseState === 'open'
-              ? 'bg-emerald-500'
-              : store.sseState === 'reconnecting' || store.sseState === 'connecting'
-                ? 'bg-amber-500 animate-pulse'
-                : 'bg-slate-400'
-          "
-        />
-        <span>{{
-          store.sseState === 'open'
-            ? '实时连接'
-            : store.sseState === 'reconnecting'
-              ? '重连中'
-              : store.sseState === 'connecting'
-                ? '连接中'
-                : '未连接'
-        }}</span>
+          v-if="store.canSeeElderLocation && !isOffline"
+          class="inline-flex items-center gap-0.5 tabular text-slate-500"
+        >
+          <BatteryCharging class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          <span>{{ batteryText }}</span>
+        </span>
       </div>
 
-      <!-- Refresh Button -->
+      <span class="h-3.5 w-px bg-slate-200" aria-hidden="true" />
+
+      <span
+        v-if="activeLevelMeta"
+        class="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold"
+        :class="activeLevelMeta.chipClass"
+      >
+        <span
+          class="h-1.5 w-1.5 rounded-full"
+          :class="
+            activeLevel === 3
+              ? 'bg-red-600 animate-pulse'
+              : activeLevel === 2
+                ? 'bg-orange-500'
+                : 'bg-amber-500'
+          "
+          aria-hidden="true"
+        />
+        <span>{{ activeLevelMeta.shortLabel }}</span>
+      </span>
+      <span v-else class="text-xs font-medium text-emerald-700">
+        状态平稳
+      </span>
+    </div>
+
+    <!-- Right Actions -->
+    <div class="flex shrink-0 items-center gap-1.5">
+      <span
+        class="mr-1 hidden h-2 w-2 rounded-full sm:inline-block"
+        :class="
+          store.sseState === 'open'
+            ? 'bg-emerald-500'
+            : store.sseState === 'reconnecting' || store.sseState === 'connecting'
+              ? 'bg-amber-500 animate-pulse'
+              : 'bg-slate-300'
+        "
+        :title="`实时推送：${store.sseState}`"
+      />
+
       <button
         type="button"
-        class="apple-press flex h-10 w-10 items-center justify-center rounded-full border border-pg-border bg-white text-pg-ink-muted shadow-apple-sm hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
-        title="立即刷新空间与告警数据"
+        class="apple-press flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+        title="刷新数据"
         aria-label="刷新数据"
         @click="store.refreshDynamicData(true)"
       >
-        <RefreshCw class="h-4 w-4" :class="store.loading ? 'animate-spin text-zju-800' : ''" aria-hidden="true" />
+        <RefreshCw class="h-3.5 w-3.5" :class="store.loading ? 'animate-spin text-zju-800' : ''" aria-hidden="true" />
       </button>
 
-      <!-- Inspector Panel Toggle Button -->
       <button
         type="button"
-        class="apple-press inline-flex h-10 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold shadow-apple-sm transition-all"
+        class="apple-press inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors"
         :class="
           store.inspectorOpen
-            ? 'border-zju-200 bg-zju-50 text-zju-800 hover:bg-zju-100'
-            : 'border-pg-border bg-white text-pg-ink hover:border-zju-200 hover:text-zju-800'
+            ? 'border-zju-200 bg-zju-50 text-zju-800 hover:bg-zju-100/80'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
         "
         :aria-expanded="store.inspectorOpen"
         aria-label="展开或收起右侧守护面板"
         @click="store.inspectorOpen = !store.inspectorOpen"
       >
-        <PanelRightClose v-if="store.inspectorOpen" class="h-4 w-4" aria-hidden="true" />
-        <PanelRightOpen v-else class="h-4 w-4" aria-hidden="true" />
-        <span class="hidden sm:inline">{{ store.inspectorOpen ? '收起面板' : '工作台' }}</span>
+        <PanelRightClose v-if="store.inspectorOpen" class="h-3.5 w-3.5" aria-hidden="true" />
+        <PanelRightOpen v-else class="h-3.5 w-3.5" aria-hidden="true" />
+        <span class="hidden sm:inline">{{ store.inspectorOpen ? '收起侧栏' : '展开侧栏' }}</span>
       </button>
-
-      <!-- 7-User Demo Account Switcher -->
-      <AccountSwitcher />
     </div>
   </header>
 </template>

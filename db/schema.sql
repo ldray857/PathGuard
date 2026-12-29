@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS sw.habit_corridor (
     day_type text NOT NULL CHECK (day_type IN ('daily', 'weekday', 'weekend')),
     start_time time NOT NULL,
     end_time time NOT NULL,
+    base_geom public.geometry(MultiPolygon, 4549),
     geom public.geometry(MultiPolygon, 4549)
 );
 
@@ -252,6 +253,7 @@ CREATE INDEX IF NOT EXISTS idx_task_candidate_user ON sw.task_candidate (user_id
 
 CREATE INDEX IF NOT EXISTS idx_familiar_place_geom ON sw.familiar_place USING gist (geom);
 CREATE INDEX IF NOT EXISTS idx_habit_corridor_geom ON sw.habit_corridor USING gist (geom);
+CREATE INDEX IF NOT EXISTS idx_habit_corridor_base ON sw.habit_corridor USING gist (base_geom);
 CREATE INDEX IF NOT EXISTS idx_danger_zone_geom ON sw.danger_zone USING gist (geom);
 CREATE INDEX IF NOT EXISTS idx_walkway_geom ON sw.walkway USING gist (geom);
 CREATE INDEX IF NOT EXISTS idx_worker_location_geom ON sw.worker_location USING gist (geom);
@@ -597,6 +599,18 @@ AS $$
     ) dedup;
 $$;
 
+-- 保留未经裁剪的缓冲面，删除禁入区时也能命中并还原被完全遮盖的走廊。
+CREATE FUNCTION sw.clip_corridor(base public.geometry) RETURNS public.geometry
+LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, sw, pg_temp AS $$
+    WITH mask AS (
+        SELECT public.ST_Union(geom) AS geom FROM sw.danger_zone
+        WHERE is_forbidden AND public.ST_Intersects(geom, base)
+    )
+    SELECT CASE WHEN geom IS NULL THEN base
+                ELSE public.ST_Multi(public.ST_Difference(base, geom)) END FROM mask
+$$;
+ALTER FUNCTION sw.clip_corridor(public.geometry) OWNER TO sw_owner;
+
 CREATE OR REPLACE FUNCTION sw.fn_rebuild_habit_corridor(p_corridor_id bigint)
 RETURNS public.geometry(MultiPolygon, 4549)
 LANGUAGE plpgsql
@@ -606,7 +620,6 @@ AS $$
 DECLARE
     v_corridor sw.habit_corridor%ROWTYPE;
     v_union public.geometry;
-    v_forbidden public.geometry;
     v_result public.geometry(MultiPolygon, 4549);
 BEGIN
     SELECT * INTO v_corridor
@@ -641,8 +654,8 @@ BEGIN
               t.started_at,
               0
           )
-          AND NOT EXISTS (
-              SELECT 1
+          AND (
+              SELECT count(*) >= 2 AND coalesce(max(gaps.recorded_at - gaps.prev_at),interval '0') <= interval '2 minutes'
               FROM (
                   SELECT
                       ll.recorded_at,
@@ -652,10 +665,8 @@ BEGIN
                     AND ll.trip_id = t.trip_id
                     AND ll.quality_flag = 'valid'
               ) gaps
-              WHERE gaps.prev_at IS NOT NULL
-                AND (gaps.recorded_at - gaps.prev_at) > interval '2 minutes'
           )
-        ORDER BY t.started_at DESC
+        ORDER BY t.started_at DESC, t.binding_id DESC, t.trip_id DESC
         LIMIT 5
     ),
     trip_lines AS (
@@ -669,29 +680,13 @@ BEGIN
         GROUP BY ct.binding_id, ct.trip_id
         HAVING count(*) >= 2
     )
-    SELECT public.ST_Union(public.ST_Buffer(line_geom, 15.0))
+    SELECT public.ST_Multi(public.ST_Union(public.ST_Buffer(line_geom, 15.0)))
     INTO v_union
     FROM trip_lines;
 
-    IF v_union IS NULL OR public.ST_IsEmpty(v_union) THEN
-        UPDATE sw.habit_corridor SET geom = NULL WHERE corridor_id = p_corridor_id;
-        RETURN NULL;
-    END IF;
-
-    SELECT public.ST_Union(geom)
-    INTO v_forbidden
-    FROM sw.danger_zone
-    WHERE is_forbidden = true
-      AND public.ST_Intersects(geom, v_union);
-
-    IF v_forbidden IS NOT NULL AND NOT public.ST_IsEmpty(v_forbidden) THEN
-        v_result := public.ST_Multi(public.ST_Difference(v_union, v_forbidden))::public.geometry(MultiPolygon, 4549);
-    ELSE
-        v_result := public.ST_Multi(v_union)::public.geometry(MultiPolygon, 4549);
-    END IF;
-
+    v_result := sw.clip_corridor(v_union);
     UPDATE sw.habit_corridor
-    SET geom = v_result
+    SET base_geom = v_union, geom = v_result
     WHERE corridor_id = p_corridor_id;
 
     RETURN v_result;
@@ -701,15 +696,25 @@ $$;
 -- 风险区变更后，管理员只能触发重算，不能读取走廊或样本。
 CREATE FUNCTION sw.refresh_forbidden_zones() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, sw, pg_temp AS $$
+DECLARE
+    previous_zone public.geometry;
+    current_zone public.geometry;
 BEGIN
-    IF (TG_OP <> 'DELETE' AND NEW.is_forbidden) OR (TG_OP <> 'INSERT' AND OLD.is_forbidden) THEN
-        PERFORM sw.fn_rebuild_habit_corridor(corridor_id) FROM sw.habit_corridor ORDER BY corridor_id;
-    END IF;
+    IF TG_OP <> 'INSERT' AND OLD.is_forbidden THEN previous_zone := OLD.geom; END IF;
+    IF TG_OP <> 'DELETE' AND NEW.is_forbidden THEN current_zone := NEW.geom; END IF;
+    IF previous_zone IS NULL AND current_zone IS NULL THEN RETURN NULL; END IF;
+    UPDATE sw.habit_corridor SET geom = sw.clip_corridor(base_geom)
+    WHERE public.ST_Intersects(base_geom, previous_zone) OR public.ST_Intersects(base_geom, current_zone);
     RETURN NULL;
 END $$;
 ALTER FUNCTION sw.refresh_forbidden_zones() OWNER TO sw_owner;
 CREATE TRIGGER refresh_zones AFTER INSERT OR UPDATE OR DELETE ON sw.danger_zone
 FOR EACH ROW EXECUTE FUNCTION sw.refresh_forbidden_zones();
+
+-- 普通库没有演示路网时仍按直线距离派单。四区演示库可安装 pgRouting 实现。
+CREATE FUNCTION sw.walk_path(district text, origin public.geometry, destination public.geometry)
+RETURNS public.geometry LANGUAGE sql STABLE STRICT AS $$ SELECT NULL::public.geometry $$;
+ALTER FUNCTION sw.walk_path(text,public.geometry,public.geometry) OWNER TO sw_owner;
 
 CREATE OR REPLACE FUNCTION sw.fn_create_assist_task_internal(
     p_alert_id bigint,
@@ -730,6 +735,7 @@ DECLARE
     v_task_id bigint;
     v_cand_ids bigint[];
     v_cand_names text;
+    v_method text;
 BEGIN
     SELECT * INTO v_alert FROM sw.alert WHERE alert_id = p_alert_id FOR UPDATE;
     IF NOT FOUND OR v_alert.status = 'closed' THEN
@@ -761,21 +767,31 @@ BEGIN
         RETURN NULL;
     END IF;
 
-    SELECT array_agg(uid ORDER BY dist_m, uid), string_agg(uname, '、' ORDER BY dist_m, uid)
-    INTO v_cand_ids, v_cand_names
-    FROM (
-        SELECT
-            wl.user_id AS uid,
-            u.name AS uname,
-            public.ST_Distance(wl.geom, v_ref_geom) AS dist_m
+    WITH nearby AS MATERIALIZED (
+        SELECT wl.user_id AS uid, u.name AS uname, wl.geom
         FROM sw.worker_location wl
         JOIN sw.app_user u ON u.user_id = wl.user_id
         WHERE u.role = 'worker'
           AND u.community = v_community
           AND wl.on_duty = true
         ORDER BY wl.geom OPERATOR(public.<->) v_ref_geom, wl.user_id
-        LIMIT GREATEST(1, p_candidate_count)
-    ) picked;
+        LIMIT GREATEST(8, p_candidate_count)
+    ), paths AS MATERIALIZED (
+        SELECT *, sw.walk_path(v_community, geom, v_ref_geom) AS path FROM nearby
+    ), ranked AS (
+        -- 只在所有候选人都能匹配到道路时比较路网长度，避免两种距离混排。
+        SELECT *, bool_and(path IS NOT NULL) OVER () AS routed FROM paths
+    ), picked AS (
+        SELECT uid, uname, routed,
+               CASE WHEN routed THEN public.ST_Length(path)
+                   + public.ST_Distance(geom,public.ST_StartPoint(path))
+                   + public.ST_Distance(v_ref_geom,public.ST_EndPoint(path))
+                   ELSE public.ST_Distance(geom,v_ref_geom) END AS dist_m
+        FROM ranked ORDER BY dist_m,uid LIMIT GREATEST(1,p_candidate_count)
+    )
+    SELECT array_agg(uid ORDER BY dist_m, uid), string_agg(uname, '、' ORDER BY dist_m, uid),
+           CASE WHEN bool_and(routed) THEN '路网估距' ELSE '直线距离' END
+    INTO v_cand_ids, v_cand_names, v_method FROM picked;
 
     IF v_cand_ids IS NULL OR array_length(v_cand_ids, 1) IS NULL THEN
         INSERT INTO sw.alert_history (alert_id, changed_at, level, reason, action, actor_id, note)
@@ -800,7 +816,7 @@ BEGIN
         v_alert.reason,
         'assist_dispatched',
         p_requested_by,
-        '已向最近 ' || array_length(v_cand_ids, 1) || ' 名值班网格员派单：' || v_cand_names
+        '按' || v_method || '向最近 ' || array_length(v_cand_ids, 1) || ' 名值班网格员派单：' || v_cand_names
     );
 
     RETURN v_task_id;
@@ -1139,6 +1155,7 @@ DECLARE
     v_straight double precision;
     v_window_geoms public.geometry(Point, 4549)[];
     v_outside_all boolean;
+    v_window_blocked boolean := false;
 BEGIN
     -- 1. 禁入区优先判断（含边界）
     SELECT EXISTS (
@@ -1157,7 +1174,7 @@ BEGIN
         SELECT 1
         FROM sw.habit_corridor hc
         WHERE hc.elder_id = p_elder_id
-          AND hc.geom IS NOT NULL
+          AND hc.geom IS NOT NULL AND NOT public.ST_IsEmpty(hc.geom)
           AND sw.fn_is_corridor_active_at(hc.day_type, hc.start_time, hc.end_time, p_recorded_at, 15)
     ) INTO v_has_corridor;
 
@@ -1206,6 +1223,7 @@ BEGIN
               AND ll.recorded_at <= p_recorded_at
               AND ll.recorded_at >= p_recorded_at - interval '20 minutes'
             ORDER BY ll.recorded_at DESC
+            LIMIT CASE WHEN v_in_corridor THEN 3 END
         LOOP
             IF v_prev_ts IS NOT NULL AND (v_prev_ts - v_rec.recorded_at) > interval '2 minutes' THEN
                 EXIT;
@@ -1215,6 +1233,10 @@ BEGIN
             v_seg_ts := array_prepend(v_rec.recorded_at, v_seg_ts);
             v_seg_in_corr := array_prepend(v_rec.in_corr, v_seg_in_corr);
             v_seg_in_fam := array_prepend(v_rec.in_fam, v_seg_in_fam);
+            -- 保留最近三点。更早的点不会改变已被熟悉位置截断或已覆盖 600 秒的最短窗口。
+            v_window_blocked := v_window_blocked OR v_rec.in_corr OR v_rec.in_fam;
+            EXIT WHEN cardinality(v_seg_pts) >= 3 AND
+                (v_window_blocked OR p_recorded_at - v_rec.recorded_at >= interval '10 minutes');
         END LOOP;
 
         v_n := COALESCE(array_length(v_seg_pts, 1), 0);
@@ -1713,6 +1735,21 @@ SELECT
     els.quality_flag
 FROM sw.elder_latest_state els;
 
+-- 一个家庭中心对应一个对照圆。各时段走廊取并集，避免重叠面积重复统计。
+CREATE VIEW sw.v_elder_fence WITH (security_invoker = true) AS
+SELECT c.elder_id, h.geom AS home, public.ST_Area(c.geom) AS area_m2,
+       public.ST_MaxDistance(h.geom, c.geom) AS radius_m
+FROM (
+    SELECT elder_id, public.ST_Union(geom) AS geom
+    FROM sw.habit_corridor WHERE geom IS NOT NULL AND NOT public.ST_IsEmpty(geom)
+    GROUP BY elder_id
+) c LEFT JOIN LATERAL (
+    SELECT geom FROM sw.familiar_place WHERE elder_id=c.elder_id AND place_type='home'
+    ORDER BY place_id LIMIT 1
+) h ON true;
+ALTER VIEW sw.v_elder_fence OWNER TO sw_owner;
+GRANT SELECT ON sw.v_elder_fence TO sw_elder, sw_family;
+
 CREATE OR REPLACE VIEW sw.v_location_corridor_match
 WITH (security_invoker = true) AS
 SELECT
@@ -1764,6 +1801,7 @@ ALTER VIEW sw.v_health_events OWNER TO sw_owner;
 -- =============================================================================
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA sw FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sw.walk_path(text,public.geometry,public.geometry) TO sw_worker;
 GRANT EXECUTE ON FUNCTION sw.business_time(), sw.elder_time(bigint) TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_current_user_id() TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_is_corridor_active_at(text, time, time, timestamptz, integer)

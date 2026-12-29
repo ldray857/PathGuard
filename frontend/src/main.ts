@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import 'leaflet/dist/leaflet.css'
+import 'vue-sonner/style.css'
 import '@/styles/main.css'
 import App from './App.vue'
 

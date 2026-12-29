@@ -109,7 +109,8 @@ export const api = {
   users: () => request<AppUser[]>('/api/users'),
   me: (person=1) => request<MeResponse>('/api/me?elder_id='+person),
   elders: () => request<ElderInfo[]>('/api/elders'),
-  elderOverview: (elderId: number) => request<ElderOverview>(`/api/elders/${elderId}/overview`),
+  // The dashboard already requests alerts and tasks separately.
+  elderOverview: (elderId: number) => request<ElderOverview>(`/api/elders/${elderId}/overview?include_activity=false`),
   tracks: (elderId: number, tripId?: number | null, limit = 500) => {
     const qs = new URLSearchParams()
     if (tripId !== undefined && tripId !== null) qs.set('trip_id', String(tripId))

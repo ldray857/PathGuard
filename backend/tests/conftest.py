@@ -1,5 +1,8 @@
 """测试公共夹具。"""
 
+import asyncio
+import sys
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -8,8 +11,10 @@ from app.repositories.mock_repo import MockPathGuardRepository
 
 
 @pytest.fixture
-def anyio_backend() -> str:
+def anyio_backend() -> str | tuple[str, dict[str, object]]:
     """将 anyio 异步后端固定为 asyncio。"""
+    if sys.platform == "win32":
+        return "asyncio", {"loop_factory": asyncio.SelectorEventLoop}
     return "asyncio"
 
 

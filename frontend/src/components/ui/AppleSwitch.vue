@@ -1,5 +1,7 @@
 <script setup lang="ts">
-const props = withDefaults(
+import { SwitchRoot, SwitchThumb } from 'reka-ui'
+
+withDefaults(
   defineProps<{
     modelValue: boolean
     label?: string
@@ -7,7 +9,7 @@ const props = withDefaults(
     size?: 'sm' | 'md'
   }>(),
   {
-    label: '切换开关',
+    label: '切换',
     disabled: false,
     size: 'md'
   }
@@ -16,29 +18,22 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
 }>()
-
-function toggle() {
-  if (props.disabled) return
-  emit('update:modelValue', !props.modelValue)
-}
 </script>
 
 <template>
-  <button
-    type="button"
-    role="switch"
-    :aria-checked="modelValue"
-    :aria-label="label"
+  <SwitchRoot
+    :model-value="modelValue"
     :disabled="disabled"
-    class="relative inline-flex shrink-0 items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-apple disabled:opacity-50"
+    :aria-label="label"
+    class="relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-apple disabled:cursor-not-allowed disabled:opacity-50"
     :class="[
       size === 'sm' ? 'h-5 w-9' : 'h-6 w-11',
       modelValue ? 'bg-zju-800' : 'bg-slate-300/90 hover:bg-slate-400/80'
     ]"
-    @click="toggle"
+    @update:model-value="(v) => emit('update:modelValue', Boolean(v))"
   >
-    <span
-      class="pointer-events-none inline-block rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-apple"
+    <SwitchThumb
+      class="pointer-events-none block rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-apple"
       :class="[
         size === 'sm' ? 'h-4 w-4' : 'h-5 w-5',
         modelValue
@@ -48,5 +43,5 @@ function toggle() {
           : 'translate-x-0'
       ]"
     />
-  </button>
+  </SwitchRoot>
 </template>

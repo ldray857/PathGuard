@@ -56,11 +56,12 @@ class AppContainer:
         self.mock_repo: MockPathGuardRepository | None = None
         self.simulators: dict[int,TrajectorySimulator] = {}
         if self.settings.data_mode == "postgres":
-            self.repo: PathGuardRepository = PostgresPathGuardRepository(self.settings.database_url, demo_replay=self.settings.demo_replay)
+            postgres = PostgresPathGuardRepository(self.settings.database_url, demo_replay=self.settings.demo_replay)
+            self.repo: PathGuardRepository = postgres
             if self.settings.demo_replay:
                 for person in range(1,6):
                     self.simulators[person] = TrajectorySimulator(
-                        PostgresReplay(self.settings.database_url, person), self.broadcaster, self.settings.simulation_default_speed
+                        PostgresReplay(postgres.pool, person), self.broadcaster, self.settings.simulation_default_speed
                     )
         else:
             mock_repo = MockPathGuardRepository()
@@ -90,6 +91,8 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
+            if isinstance(container.repo, PostgresPathGuardRepository):
+                await container.repo.pool.open(wait=True)
             for simulator in container.simulators.values():
                 await simulator.initialize()
             if container.settings.demo_replay and isinstance(container.repo, PostgresPathGuardRepository):
@@ -98,6 +101,8 @@ def create_app() -> FastAPI:
         finally:
             for simulator in container.simulators.values():
                 await simulator.shutdown()
+            if isinstance(container.repo, PostgresPathGuardRepository):
+                await container.repo.pool.close()
 
     app = FastAPI(
         title="知归 PathGuard API",
@@ -171,8 +176,12 @@ def create_app() -> FastAPI:
         return await repo.list_elders(user)
 
     @app.get("/api/elders/{elder_id}/overview", response_model=ElderOverviewOut, tags=["elders"])
-    async def get_elder_overview(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> ElderOverviewOut:
+    async def get_elder_overview(
+        elder_id: int, user: CurrentUserDep, repo: RepoDep, include_activity: bool = True
+    ) -> ElderOverviewOut:
         """获取老人总览信息（严格按角色与实时授权裁剪）。"""
+        if isinstance(repo, PostgresPathGuardRepository):
+            return await repo.get_elder_overview(user, elder_id, include_activity=include_activity)
         return await repo.get_elder_overview(user, elder_id)
 
     @app.get("/api/elders/{elder_id}/tracks", response_model=TracksResponse, tags=["elders"])
@@ -384,7 +393,7 @@ def create_app() -> FastAPI:
         return state.model_copy(update={
             "in_corridor": None, "in_circular_fence": None, "distance_to_home_m": None,
             "distance_to_corridor_m": None, "distance_to_danger_m": None, "active_alert_level": None,
-            "last_reported_at": None, "offline": False, "corridor_area_m2": 0.0,
+            "last_reported_at": None, "offline": False, "corridor_area_m2": 0.0, "circular_fence_area_m2": 0.0,
         })
 
     @app.get("/api/simulation/state", response_model=SimulationStateOut, tags=["simulation"])
@@ -396,7 +405,7 @@ def create_app() -> FastAPI:
                 speed=container.settings.simulation_default_speed,
                 current_index=0,
                 total_points=SIM_TOTAL_POINTS,
-                circular_fence_area_m2=1_188_228.88,
+                circular_fence_area_m2=0.0,
                 corridor_area_m2=0.0,
             )
         return await visible_state(user, container.for_elder(elder_id).get_state())

@@ -38,7 +38,7 @@ DECLARE
     result jsonb;
     ts timestamptz;
     offline_now boolean;
-    base_geom public.geometry;
+    v_current_geom public.geometry;
     next_geom public.geometry;
     charge smallint;
     gap interval;
@@ -76,9 +76,9 @@ BEGIN
         -- 每次插入均执行正式触发器。跳转在单个事务中重建，读者看不到中间状态。
         FOR sample IN SELECT * FROM sw.demo_points WHERE eid=person AND idx > pos AND idx <= target ORDER BY idx LOOP
             IF sample.idx > 0 THEN
-                SELECT geom INTO base_geom FROM sw.elder_latest_state WHERE elder_id=person;
+                SELECT geom INTO v_current_geom FROM sw.elder_latest_state WHERE elder_id=person;
                 -- 回归走廊后恢复原路线时留足移动时间，避免被误判为漂移。
-                ts := ts + greatest(10,ceil(public.ST_Distance(base_geom,sample.geom)/8)) * interval '1 second';
+                ts := ts + greatest(10,ceil(public.ST_Distance(v_current_geom,sample.geom)/8)) * interval '1 second';
             END IF;
             INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
             VALUES (bid,6,ts,ts,sample.geom,sample.battery);
@@ -86,7 +86,7 @@ BEGIN
         pos := target;
     END IF;
     IF event_kind IS NOT NULL THEN
-        SELECT geom,battery INTO STRICT base_geom,charge FROM sw.elder_latest_state WHERE elder_id=person;
+        SELECT geom,battery INTO STRICT v_current_geom,charge FROM sw.elder_latest_state WHERE elder_id=person;
         IF event_kind='disconnect' THEN
             ts := ts + interval '130 seconds';
             offline_now := true;
@@ -94,22 +94,32 @@ BEGIN
             INSERT INTO sw.device_event(binding_id,recorded_at,event_type,value,note)
             VALUES(bid,ts,event_kind,1,CASE WHEN event_kind='sos' THEN '模拟 SOS 求助' ELSE '模拟跌倒' END);
         ELSE
-            next_geom := base_geom;
+            next_geom := v_current_geom;
             gap := interval '10 seconds';
             IF event_kind='drift' THEN
                 ts := ts + interval '10 seconds';
                 INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
-                VALUES(bid,6,ts,ts,public.ST_Translate(base_geom,200,0),charge);
+                VALUES(bid,6,ts,ts,public.ST_Translate(v_current_geom,200,0),charge);
             ELSIF event_kind='return_corridor' THEN
-                SELECT public.ST_ClosestPoint(public.ST_MakeLine(geom ORDER BY recorded_at),base_geom)
-                INTO next_geom FROM sw.location_log WHERE binding_id=bid AND trip_id=1;
-                gap := greatest(10,ceil(public.ST_Distance(base_geom,next_geom)/8)) * interval '1 second';
+                -- 向内留半米，避免返回点落在禁入区的公共边界。
+                SELECT public.ST_ClosestPoint(public.ST_Buffer(c.geom,-0.5),v_current_geom)
+                INTO STRICT next_geom FROM sw.habit_corridor c
+                WHERE c.elder_id=person AND c.geom IS NOT NULL
+                  AND NOT public.ST_IsEmpty(public.ST_Buffer(c.geom,-0.5))
+                  AND sw.fn_is_corridor_active_at(c.day_type,c.start_time,c.end_time,ts,15)
+                ORDER BY c.geom OPERATOR(public.<->) v_current_geom LIMIT 1;
+                gap := greatest(10,ceil(public.ST_Distance(v_current_geom,next_geom)/8)) * interval '1 second';
             ELSE
                 offline_now := false;
                 gap := interval '0 seconds';
             END IF;
             FOR i IN 1..(CASE WHEN event_kind='return_corridor' THEN 3 ELSE 1 END) LOOP
                 ts := ts + gap;
+                IF event_kind='return_corridor' AND NOT EXISTS (
+                    SELECT 1 FROM sw.habit_corridor c WHERE c.elder_id=person
+                    AND sw.fn_is_corridor_active_at(c.day_type,c.start_time,c.end_time,ts,15)
+                    AND public.ST_Covers(c.geom,next_geom)
+                ) THEN RAISE NO_DATA_FOUND; END IF;
                 INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
                 VALUES(bid,6,ts,ts,next_geom,charge);
                 gap := interval '10 seconds';
@@ -126,17 +136,18 @@ BEGIN
         'first_deviation', (SELECT first_deviation FROM sw.demo_clock WHERE active_eid=person),
         'total_points',last_idx+1,'current_index', pos, 'sim_time', ts, 'offline', offline_now, 'last_reported_at', l.received_at,
         'in_corridor', CASE WHEN l.distance_to_corridor_m IS NOT NULL THEN l.in_corridor END,
-        'in_circular_fence', public.ST_DWithin(l.geom,h.geom,615),
+        'in_circular_fence', public.ST_DWithin(l.geom,f.home,f.radius_m),
         'distance_to_corridor_m', l.distance_to_corridor_m,
-        'distance_to_home_m', public.ST_Distance(l.geom,h.geom),
-        'distance_to_danger_m', (SELECT min(public.ST_Distance(l.geom,z.geom)) FROM sw.danger_zone z),
-        'corridor_area_m2', COALESCE(public.ST_Area(c.geom),0), 'circular_fence_area_m2', pi()*615*615,
+        'distance_to_home_m', public.ST_Distance(l.geom,f.home),
+        'distance_to_danger_m', (SELECT public.ST_Distance(l.geom,z.geom) FROM sw.danger_zone z
+                                 ORDER BY z.geom OPERATOR(public.<->) l.geom LIMIT 1),
+        'corridor_area_m2', COALESCE(f.area_m2,0), 'circular_fence_area_m2', COALESCE(pi()*f.radius_m*f.radius_m,0),
         'active_alert_level', (SELECT level FROM sw.alert WHERE elder_id=person AND status='open')
     ) INTO STRICT result
-    FROM sw.habit_corridor c JOIN sw.familiar_place h ON h.elder_id=person AND h.place_type='home' AND h.place_id=(SELECT min(place_id) FROM sw.familiar_place WHERE elder_id=person AND place_type='home')
+    FROM sw.elder e LEFT JOIN sw.v_elder_fence f ON f.elder_id=e.elder_id
     LEFT JOIN sw.elder_latest_state p ON p.elder_id=person
     LEFT JOIN sw.v_location_corridor_match l ON l.binding_id=bid AND l.trip_id=6 AND l.recorded_at=p.last_valid_at
-    WHERE c.corridor_id=person;
+    WHERE e.elder_id=person;
     RETURN result;
 END $$;
 REVOKE ALL ON FUNCTION sw.demo_replay(integer,boolean,text,integer) FROM PUBLIC;

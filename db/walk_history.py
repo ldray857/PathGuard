@@ -36,8 +36,8 @@ def alternatives(graph, usual):
     return paths
 
 
-def histories():
-    for i, (district, rows) in enumerate(load().items(), 2):
+def histories(districts=None):
+    for i, (district, rows) in enumerate((districts or load()).items(), 2):
         _, _, pace, *places = WALKS[district]
         usual, _ = route(rows, places)
         paths = alternatives(network(rows), usual)

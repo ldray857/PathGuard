@@ -30,6 +30,11 @@ def test_postgres_repo_full_rls_and_concurrent_accept():
 
 async def _run_postgres_repo_verification() -> None:
     repo = PostgresPathGuardRepository(TEST_DB_URL)
+    async with repo.pool:
+        await _verify_repository(repo)
+
+
+async def _verify_repository(repo: PostgresPathGuardRepository) -> None:
     assert await repo.ping() is True
 
     users = {u.user_id: u for u in await repo.list_users()}
@@ -56,6 +61,8 @@ async def _run_postgres_repo_verification() -> None:
     assert len(ov_family.habit_corridors.features) == 1
     corr_area = float(ov_family.habit_corridors.features[0].properties["area_m2"])
     assert math.isclose(corr_area, 18702.33, abs_tol=30.0)
+    assert ov_family.circular_fence is not None
+    assert ov_family.circular_fence.radius_m == pytest.approx(615)
     assert math.isclose(ov_family.circular_fence.area_m2, 1_188_228.88, abs_tol=10.0)
     assert ov_family.active_alert is not None and ov_family.active_alert.level == 3
     assert ov_family.active_task is not None
@@ -72,6 +79,12 @@ async def _run_postgres_repo_verification() -> None:
         assert "geom" not in dumped and "lon" not in dumped and "lat" not in dumped
     ov_doc = await repo.get_elder_overview(users[401], DEMO_ELDER_ID)
     assert ov_doc.latest_state is None
+    assert ov_doc.circular_fence is None
+    async with repo.pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT current_user, NULLIF(current_setting('app.current_user_id',true),'')"
+        )).fetchone()
+        assert row == ("sw_backend", None)
     with pytest.raises(HTTPException) as exc_doc_trk:
         await repo.get_elder_tracks(users[401], DEMO_ELDER_ID)
     assert exc_doc_trk.value.status_code == 403

@@ -22,7 +22,10 @@ install_walks() {
   psql -Xq -v ON_ERROR_STOP=1 -f ../db/demo_walks.sql
   python ../db/import_walks.py
 }
-if [[ ${1:-test} == demo ]]; then
+if [[ ${1:-test} == bench ]]; then
+  install_walks
+  python ../db/benchmark.py
+elif [[ ${1:-test} == demo ]]; then
   install_walks
   psql -Xq -v ON_ERROR_STOP=1 -c 'SELECT sw.demo_replay(-1,true)' >/dev/null
   DEMO_REPLAY=true DATA_MODE=postgres python -m uvicorn app.main:app --host 127.0.0.1 --port "${PATHGUARD_PORT:-8000}"

@@ -2,6 +2,41 @@
 
 按日期倒序记录，同一天的多轮改动按主题区分。后续每轮修改在交付前同步更新，保留旧记录。选题与技术目标以 [项目方案](项目方案.md) 和 [版本与技术栈](版本与技术栈.md) 为准。
 
+## 2026-12-29 · 前端去 AI 化视觉重构、右侧抽屉重塑与地图零抖动修复
+
+- **已完成**　将[主画布布局](frontend/src/App.vue)改为全幅铺底地图加右侧覆盖式抽屉，[地图画布](frontend/src/components/MapCanvas.vue)尺寸不再随右侧面板展开或收起变化，并用 `requestAnimationFrame` 节流 `invalidateSize({ animate: false, pan: false })`，消除侧栏收放时的地图中心跳动与重绘抖动；通过 CSS 变量 `--pg-drawer-inset`（[样式表](frontend/src/styles/main.css)）平滑避让地图右上角按钮、底部回放栏与 Leaflet 缩放控件，同时在地图自动对焦时计入右侧抽屉留白。
+- **已完成**　重塑[右侧面板](frontend/src/components/OperationsPanel.vue)及六个业务标签页（[告警](frontend/src/components/AlertsTab.vue)、[协助](frontend/src/components/TasksTab.vue)、[授权与常去地点](frontend/src/components/AccessTab.vue)、[健康](frontend/src/components/HealthTab.vue)、[行程与运维管理](frontend/src/components/ManagementTab.vue)、[社区设施总览](frontend/src/components/AdminTab.vue)）：新增按当前对象与身份呈现的真实档案信息头（老人姓名、社区、在线与电量状态，或网格值班/健康档案/设施概览），将套娃圆角卡片改为清晰的下划线标签栏与平面分割线排版；无告警时展示实时路线偏离、距风险区与离家距离摘要，替代生硬的模板占位卡片。
+- **已完成**　清理全站界面与提示文案（[格式工具](frontend/src/utils/format.ts)、[状态管理](frontend/src/stores/pathguard.ts)、[顶栏](frontend/src/components/TopBar.vue)、[账号坞](frontend/src/components/AccountDock.vue)、[设置弹窗](frontend/src/components/SettingsDialog.vue)、[场景条](frontend/src/components/SceneBar.vue)、[地图弹层](frontend/src/components/map/SpatialComparisonCard.vue)等）中的生硬缩写与数据库技术腔（如“RLS 0 行”“已闭”“坐标已剥离”“基准 · 临水”等），替换为贴合社区照护与值班场景的自然表达；默认关闭折射滤镜以保持清晰克制的现代界面观感（仍可在设置中手动开启）。
+- **已完成**　优化交互细节：将[通知弹层](frontend/src/components/ToastHost.vue)调整至顶部居中，避免遮挡底部回放栏；为[地图工具栏](frontend/src/components/map/MapToolbar.vue)弹层增加多老人场景条高度避让，方便开着对比卡片直接切换老人；在[账号菜单](frontend/src/components/AccountDock.vue)主列表中自动置出当前关注老人及同社区网格员，减少翻找。
+- **启动与影响**　纯前端改动，无后端接口、依赖或数据库结构变化，沿用 `.\demo.ps1 demo` 或 `npm run dev` 启动即可。
+- **已验证**　`npm run build`（`vue-tsc --noEmit && vite build`）通过；在本地 Mock 后端下通过 Playwright 定量断言右侧抽屉收起与展开前后 `.leaflet-container` 尺寸与 `.leaflet-map-pane` 变换矩阵完全一致（零抖动）并完成多视角截图复核；通过 `.\demo.ps1 e2e` 在一次性 PostGIS 实库完整通过 [Chrome 验收](db/check_browser.py)（五人并行、个人重置、出圆对比、王奶奶 615 米与临水告警、四区网格员接单显示路网与结单收回）。
+- **未验证与待办**　未在移动端真机触屏上复测手势拖拽；`vite build` 主包体积因包含 ECharts 仍有分包提示，后续可按需配置 `manualChunks`。
+
+## 2026-12-29 · 前端组件化美化、悬浮可拖拽布局与左下角账号设置坞
+
+- **已完成**　引入 `reka-ui`、`@vueuse/core`、`echarts` + `vue-echarts`、`vue-sonner`、`motion-v`、`@yisrime/liquid-glass-vue` 和 `leaflet-polylinedecorator`，保持纯前端渲染与后端 PostGIS 空间计算边界不变。
+- **已完成**　新增左下角 Codex 风格[账号与功能坞](frontend/src/components/AccountDock.vue)及[设置弹窗](frontend/src/components/SettingsDialog.vue)（支持 `Ctrl+,` 打开）。默认保留 5 个核心账号登录态（监护人、用户·手表、帮助人·网格、帮助人·医生、APP管理员），并支持小字角色标注、快速切换、增减保留登录账号及退出当前登录。
+- **已完成**　精简顶栏与各业务页冗余中文文案；将[多老人场景条](frontend/src/components/SceneBar.vue)、[回放悬浮坞](frontend/src/components/PlaybackDock.vue)和[右侧工作台](frontend/src/components/OperationsPanel.vue)升级为支持折叠、隐藏（含一键隐去地图浮窗）、悬浮与自由拖动（`useDraggable`），并在设置中支持一键重置布局。地图工具条与回放坞小范围应用液态玻璃胶囊（[LiquidCapsule](frontend/src/components/ui/LiquidCapsule.vue)），可在设置中开关。
+- **已完成**　使用 `reka-ui` 替换手写 Popover、Tabs、Switch、Slider，并为“确认平安 / 撤销授权 / 删除常去地点 / 移除风险区”补齐[二次确认弹窗](frontend/src/components/ui/ConfirmDialog.vue)；使用 `vue-echarts` 重写[健康趋势图](frontend/src/components/HealthTab.vue)（含 60–100 bpm 正常带、异常高亮与 SOS/跌倒标线）与[走廊面积对比图](frontend/src/components/map/SpatialComparisonCard.vue)；[地图画布](frontend/src/components/MapCanvas.vue)接入 `useResizeObserver` 与轨迹方向箭头；[通知组件](frontend/src/components/ToastHost.vue)升级为 `vue-sonner` 堆叠推送；使用 `useMagicKeys` 绑定 `Space`、`←/→`、`Ctrl+I`、`Ctrl+,` 快捷键，并使用 `useStorage` 持久化偏好（[preferences.ts](frontend/src/stores/preferences.ts)）。
+- **启动与影响**　首次启动前需在 `frontend` 目录执行 `npm ci` 或 `npm install` 安装新增前端依赖，[README.md](README.md) 已同步补充精简依赖列表。无后端接口与数据库结构改动。
+- **已验证**　`npm run build`（`vue-tsc --noEmit && vite build`）通过；在本地 Mock 后端 + Vite 开发服下通过无界面 Chrome Playwright 脚本完成 7 项界面与交互验收（L3 跳转、走廊对比图弹层、左下角账号菜单切换、健康 ECharts 渲染、设置弹窗、折叠回放与悬浮工作台、确认平安 AlertDialog），零脚本报错并完成截图目检。
+- **未验证与待办**　本轮自动化验收基于 Mock 模式，尚未在 PostgreSQL + PostGIS 实库五人并行模式下复跑 [Chrome 实库验收](db/check_browser.py)；`vite build` 主包体积因引入 ECharts 略超 500 kB 提示阈值，后续可按需配置 `manualChunks` 拆包优化。
+
+## 2026-12-29 · 修复 Windows 保留端口导致的启动失败
+
+- **已完成**　复现本机 Windows 将 2909 至 3008 列为保留端口后 Vite 监听 3000 报 EACCES 的问题。[Windows 启动器](db/windows_demo.py)先启动后端，再为前端试用 3000、13000 和系统分配的端口。完整演示模式下后端也可换端口，Vite 代理同步调整。通过首页和代理健康检查后才打印工作台地址。按 UTF-8 读取 psql 的中文消息，更新 [PowerShell 入口](demo.ps1)、[批处理入口](demo.bat)和页面连接提示。
+- **启动与影响**　双击 [demo.bat](demo.bat)，打开“知归工作台已就绪”一行的地址，见 [README](README.md)。沿用一次性演示库，无需修改系统保留端口或迁移数据。
+- **已验证**　从批处理入口启动，3000 被系统保留时自动使用 13000。额外占用 13000 和 8000 时前后端均成功切换到空闲端口。两种情况下首页、健康检查和用户接口均返回 200，后端为 PostgreSQL 模式。无界面 Chrome 验收、Ruff 和前端构建通过。
+- **未验证与待办**　未在其他 Windows 机器复测。仅启动 API 的模式保留指定端口，另开的前端需自行匹配。
+
+## 2026-12-29 · 个人围栏、路网派单、Windows 启动和实测
+
+- **启动与影响**　Windows 可双击 [demo.bat](demo.bat) 或从根目录执行 `.\demo.ps1 demo`。先在独立 pathguard 环境安装 [后端依赖](backend/requirements.txt)。脚本仅使用本机随机端口的新临时集群，正常退出会删除本轮数据。新增 `base_geom`、`sw.v_elder_fence` 和相关函数，需要重建演示库。未修改持久库，禁止在已有业务库重跑初始化脚本。详见 [README](README.md)。
+- **已完成**　[数据库](db/schema.sql)以模拟家为中心，按每人走廊并集计算最小覆盖半径。修复[实库轨迹](backend/app/repositories/postgres_repo.py)的固定圆内标识、出圆统计、面积和速度。无定位或无适用走廊时显示未知。[回归模拟](db/demo_replay.sql)检查当前适用走廊，不可返回时回滚并响应 409。禁入区只裁剪受影响的原始走廊，定位判定按连续窗口提前停止。
+- **已完成**　共用异步连接池，保留事务角色和 RLS。工作台合并重复面板，减少重复查询和静态图层重绘，连续播放补取最近 12 点，跳转或断档时重新获取。可选 [pgRouting](db/demo_routing.sql) 对同区候选人按路网及接驳距离排序，无可比路线时全组回退到直线距离。道路参考段仅在受邀人接单后显示，结单撤回。
+- **已验证**　Windows 下 16 项常规测试、Ruff、Mypy、前端类型检查与构建通过。启用和关闭路网分别通过两项独立实库测试，覆盖权限、并发接单、四区派单方式、速度、空走廊、出圆统计和路径。检查数据库行版本，确认新增样例禁入区仅更新相交的 1 条走廊，另外 4 条不变。无界面 [Chrome 验收](db/check_browser.py)通过五人并行、轨迹补取、单人重置、出圆、空状态、基准告警、宽窄屏面板、接单显示与结单隐藏。运行 `.\demo.ps1 bench` 完成 8 趟路线对照及 10 万至 500 万行索引实验，见[实验结果](实验结果.md)。
+- **未验证与待办**　未在 macOS 复测，未做常驻库增量迁移、多进程调度或 5,000 台设备并发写入实测。路网仅覆盖样例周边，按共享顶点双向连通，通行条件、接驳和模拟场景识别效果均未实地核验。水域仍为参考图层。
+
 ## 2026-12-29 · 五人实库并行回放与四区批量历史行程
 
 - **操作**　重新启动新版 `./demo.command demo` 与前端。家属 201 点击“全部运行”，在“实库总览”查看已授权的实时定位、进度和告警。点击姓名或地图标记只切换视角，底部时间轴仅操作当前老人。全部运行继续未结束的在线行程，已结束的行程需单独重播。离线轨迹预览仍可独立使用。

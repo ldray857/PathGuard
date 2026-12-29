@@ -69,80 +69,76 @@ async function sendFeedback(taskId: number) {
 
 <template>
   <div class="space-y-4">
-    <!-- Family/Elder Manual Assist Trigger -->
+    <!-- Manual Assist Trigger -->
     <section
       v-if="activeAlert && canRequestAssist && !hasOpenTaskForAlert"
-      class="rounded-3xl border border-zju-200 bg-gradient-to-br from-zju-50 to-white p-4 text-xs shadow-apple-sm"
+      class="flex items-center justify-between gap-3 rounded-xl border border-zju-200 bg-zju-50/70 px-3.5 py-3 text-xs"
     >
-      <div class="flex items-start justify-between gap-3">
-        <div>
-          <p class="text-sm font-bold text-zju-950">存在待派单告警 #{{ activeAlert.alert_id }}</p>
-          <p class="mt-1 text-[11px] leading-relaxed text-pg-ink-muted">
-            按 GiST 空间索引筛选所在社区最近 2 名值班网格员并发送协助邀请。
-          </p>
+      <div class="min-w-0">
+        <div class="font-semibold text-zju-950">
+          告警 #{{ activeAlert.alert_id }} 尚未呼叫社区协助
         </div>
-        <AppleButton
-          variant="primary"
-          size="sm"
-          @click="store.requestAssist(activeAlert.alert_id)"
-        >
-          <UserPlus class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>发起协助</span>
-        </AppleButton>
+        <p class="mt-0.5 text-[11px] text-slate-600">
+          将优先通知同社区距离最近的 2 名在岗网格员
+        </p>
       </div>
+      <AppleButton
+        variant="primary"
+        size="sm"
+        :pill="false"
+        @click="store.requestAssist(activeAlert.alert_id)"
+      >
+        <UserPlus class="h-3.5 w-3.5" aria-hidden="true" />
+        <span>发起协助</span>
+      </AppleButton>
     </section>
 
-    <!-- Worker Privacy Boundary Notice -->
-    <section
+    <!-- Worker Privacy Notice -->
+    <div
       v-if="isWorker"
-      class="flex items-start gap-2.5 rounded-2xl border border-zju-100 bg-zju-50/70 p-3 text-[11px] text-zju-950"
+      class="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] leading-relaxed text-slate-600"
     >
-      <Lock class="mt-0.5 h-4 w-4 shrink-0 text-zju-800" aria-hidden="true" />
-      <p class="leading-relaxed">
-        网格员隐私边界：接单前仅见社区与告警等级；接单后解锁最新位置与最近步道参考点，结单后权限立即收回，历史轨迹始终不可见。
-      </p>
-    </section>
+      <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+      <span>接单后可查看老人最新位置和前往路线，家属确认平安后将自动收回位置查看权限。</span>
+    </div>
 
-    <!-- Concurrent Accept Demo Result Card -->
+    <!-- Concurrent Accept Verification Result -->
     <section
       v-if="store.concurrentDemoResult"
-      class="apple-card border-zju-200 p-4 text-xs"
+      class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs"
       aria-label="受邀人并发抢单验证结果"
     >
       <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 font-bold text-pg-ink">
-          <GitFork class="h-4 w-4 text-zju-800" aria-hidden="true" />
-          <span>并发抢单验证 · 任务 #{{ store.concurrentDemoResult.task_id }}</span>
+        <div class="flex items-center gap-1.5 font-semibold text-slate-900">
+          <GitFork class="h-3.5 w-3.5 text-zju-800" aria-hidden="true" />
+          <span>同时接单测试结果（任务 #{{ store.concurrentDemoResult.task_id }}）</span>
         </div>
         <StatusPill
           v-if="store.concurrentDemoResult.winner_name || store.concurrentDemoResult.winner_id"
           tone="safe"
         >
-          胜出：{{ store.concurrentDemoResult.winner_name || `账号 ${store.concurrentDemoResult.winner_id}` }}
+          已指派：{{ store.concurrentDemoResult.winner_name || `#${store.concurrentDemoResult.winner_id}` }}
         </StatusPill>
       </div>
-      <p v-if="store.concurrentDemoResult.summary" class="mt-1.5 text-[11px] text-pg-ink-muted">
-        {{ store.concurrentDemoResult.summary }}
-      </p>
-      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div class="mt-2.5 grid grid-cols-2 gap-2">
         <div
           v-for="r in store.concurrentDemoResult.results"
           :key="r.user_id"
-          class="rounded-2xl border p-2.5 text-[11px]"
+          class="rounded-lg border px-2.5 py-2 text-[11px]"
           :class="
             r.accepted || r.success
-              ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
-              : 'border-amber-200 bg-amber-50/80 text-amber-950'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+              : 'border-amber-200 bg-amber-50 text-amber-950'
           "
         >
-          <div class="flex items-center justify-between gap-1 font-bold">
-            <span>{{ r.name || `网格员 ${r.user_id}` }}</span>
+          <div class="flex items-center justify-between font-semibold">
+            <span>{{ r.name || `#${r.user_id}` }}</span>
             <span class="font-mono text-[10px]">
               {{ r.status_code ?? (r.accepted || r.success ? 200 : 409) }}
             </span>
           </div>
-          <p class="mt-1 leading-snug opacity-90">
-            {{ r.message || r.detail || (r.accepted || r.success ? '接单成功' : '并发冲突，任务已被接单') }}
+          <p class="mt-0.5 text-[11px] opacity-90">
+            {{ r.accepted || r.success ? '接单成功' : '已被他人接单' }}
           </p>
         </div>
       </div>
@@ -150,118 +146,123 @@ async function sendFeedback(taskId: number) {
 
     <!-- Tasks List -->
     <section class="space-y-2.5">
-      <div class="flex items-center justify-between px-1">
-        <h3 class="text-xs font-bold text-pg-ink">协助任务列表</h3>
-        <span class="tabular text-[11px] font-medium text-pg-ink-subtle">{{ store.tasks.length }} 项</span>
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold text-slate-800">协助工单</h3>
+        <span class="tabular text-[11px] text-slate-400">共 {{ store.tasks.length }} 条</span>
       </div>
 
       <div
         v-if="store.tasks.length === 0"
-        class="rounded-3xl border border-dashed border-pg-border-strong bg-pg-canvas/60 px-4 py-8 text-center text-xs text-pg-ink-subtle"
+        class="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center text-xs text-slate-500"
       >
-        <Users class="mx-auto mb-2.5 h-7 w-7 text-zju-300" aria-hidden="true" />
-        <p v-if="store.currentUserId === 303" class="leading-relaxed">
-          网格员丙不是最近 2 名候选人，RLS 策略下任务列表返回 0 行。
+        <Users class="mx-auto mb-2 h-5 w-5 text-slate-300" aria-hidden="true" />
+        <p class="font-medium text-slate-700">
+          {{ isWorker ? '当前没有分派给您的协助任务' : '暂无社区协助工单' }}
         </p>
-        <p v-else class="leading-relaxed">
-          当前暂无协助任务。跳转回放至 08:18:00 临水三级告警，或由家属手动发起协助。
+        <p class="mt-1 text-[11px] text-slate-400">
+          {{
+            isWorker
+              ? '仅在附近出现紧急告警并邀请您前往协助时，这里才会显示任务。'
+              : '触发紧急告警或手动发起协助后，工单进度会在这里实时更新。'
+          }}
         </p>
       </div>
 
-      <div v-else class="space-y-3">
-        <article
-          v-for="task in store.tasks"
-          :key="task.task_id"
-          class="apple-card p-4 text-xs"
-        >
+      <div v-else class="divide-y divide-slate-200 border-y border-slate-200">
+        <article v-for="task in store.tasks" :key="task.task_id" class="py-3.5 text-xs">
           <div class="flex items-start justify-between gap-2">
             <div>
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-sm font-bold text-pg-ink">任务 #{{ task.task_id }}</span>
+                <span class="font-bold text-slate-900">工单 #{{ task.task_id }}</span>
                 <span
                   v-if="task.level"
-                  class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold"
+                  class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
                   :class="ALERT_LEVEL_META[task.level]?.chipClass"
                 >
                   L{{ task.level }}
                 </span>
                 <StatusPill :tone="task.end_time ? 'neutral' : task.assignee_id ? 'safe' : 'warning'">
-                  {{ task.end_time ? '已结单' : task.assignee_id ? '已接单' : '待接单' }}
+                  {{ task.end_time ? '已完成' : task.assignee_id ? '前往核实' : '待接单' }}
                 </StatusPill>
               </div>
-              <p class="mt-1 text-[11px] text-pg-ink-muted">
-                {{ task.community }} · 告警 #{{ task.alert_id }}
-                <span v-if="task.event_type"> · {{ formatReason(task.event_type) }}</span>
-                <span v-if="task.reasons?.length"> · {{ task.reasons.map(formatReason).join('、') }}</span>
+              <p class="mt-1 text-[11px] text-slate-500">
+                {{ task.community }}，关联告警 #{{ task.alert_id }}
+                <span v-if="task.reasons?.length">
+                  （{{ task.reasons.map(formatReason).join('、') }}）
+                </span>
               </p>
             </div>
-            <span v-if="task.created_at" class="tabular shrink-0 font-mono text-[10px] text-pg-ink-subtle">
+            <span v-if="task.created_at" class="tabular shrink-0 font-mono text-[11px] text-slate-400">
               {{ formatDateTimeCompact(task.created_at) }}
             </span>
           </div>
 
-          <div class="mt-3 grid grid-cols-2 gap-2 rounded-2xl bg-pg-canvas px-3 py-2 text-[11px]">
+          <dl class="mt-2.5 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px]">
             <div>
-              <span class="text-pg-ink-subtle">发起方式：</span>
-              <span class="font-semibold text-pg-ink">
-                {{ task.requested_by ? (task.requested_by_name || `账号 ${task.requested_by}`) : '预授权自动派单' }}
-              </span>
+              <dt class="inline text-slate-500">发起方式：</dt>
+              <dd class="inline font-medium text-slate-900">
+                {{ task.requested_by ? (task.requested_by_name || `#${task.requested_by}`) : '系统自动呼叫' }}
+              </dd>
             </div>
             <div>
-              <span class="text-pg-ink-subtle">接单人：</span>
-              <span class="font-semibold text-pg-ink">
-                {{ task.assignee_id ? (task.assignee_name || `账号 ${task.assignee_id}`) : '暂未接单' }}
-              </span>
+              <dt class="inline text-slate-500">接单人员：</dt>
+              <dd class="inline font-medium text-slate-900">
+                {{ task.assignee_id ? (task.assignee_name || `#${task.assignee_id}`) : '等待接单' }}
+              </dd>
             </div>
-          </div>
+          </dl>
 
-          <!-- Spatial Guidance Card (ZJU Blue) -->
+          <!-- Spatial Guidance -->
           <div
             v-if="task.guidance && !task.end_time"
-            class="mt-3 rounded-2xl border border-zju-200 bg-zju-50/75 p-3 text-zju-950"
+            class="mt-2.5 rounded-xl border border-zju-200 bg-zju-50/55 p-3 text-slate-900"
           >
-            <div class="flex items-center gap-1.5 font-bold text-zju-800">
-              <Compass class="h-4 w-4" aria-hidden="true" />
-              <span>空间指引 (ST_Azimuth / ST_ClosestPoint)</span>
+            <div class="flex items-center gap-1.5 text-[11px] font-semibold text-zju-800">
+              <Compass class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>前往指引</span>
             </div>
-            <p class="mt-1.5 text-xs font-bold leading-snug text-pg-ink">
+            <p class="mt-1 text-xs font-semibold leading-snug text-slate-900">
               {{ task.guidance.summary_text }}
             </p>
-            <div class="mt-2.5 grid grid-cols-3 gap-2 text-[11px]">
-              <div class="rounded-xl bg-white px-2.5 py-1.5 shadow-sm">
-                <div class="text-[10px] text-pg-ink-subtle">方位角</div>
-                <div class="tabular font-mono font-bold text-zju-900">
+            <p v-if="task.guidance.walk_path" class="mt-1 text-[11px] font-medium text-emerald-800">
+              绿色道路参考段约 {{ formatMeters(task.guidance.walk_path_m) }}
+            </p>
+            <div class="mt-2.5 grid grid-cols-3 divide-x divide-zju-200/70 border-t border-zju-200/70 pt-2 text-[11px]">
+              <div class="pr-2">
+                <div class="text-[10px] text-slate-500">大致方向</div>
+                <div class="tabular mt-0.5 font-semibold text-slate-900">
                   {{ task.guidance.direction_zh }} {{ task.guidance.azimuth_deg.toFixed(0) }}°
                 </div>
               </div>
-              <div class="rounded-xl bg-white px-2.5 py-1.5 shadow-sm">
-                <div class="text-[10px] text-pg-ink-subtle">直线距离</div>
-                <div class="tabular font-mono font-bold text-zju-900">
+              <div class="px-2">
+                <div class="text-[10px] text-slate-500">直线距离</div>
+                <div class="tabular mt-0.5 font-semibold text-slate-900">
                   {{ formatMeters(task.guidance.distance_m) }}
                 </div>
               </div>
-              <div class="rounded-xl bg-white px-2.5 py-1.5 shadow-sm">
-                <div class="text-[10px] text-pg-ink-subtle">距最近步道</div>
-                <div class="tabular font-mono font-bold text-zju-900">
+              <div class="pl-2">
+                <div class="text-[10px] text-slate-500">距参考步道</div>
+                <div class="tabular mt-0.5 font-semibold text-slate-900">
                   {{ formatMeters(task.guidance.distance_to_walkway_m) }}
                 </div>
               </div>
             </div>
             <p
               v-if="task.guidance.nearest_walkway_name"
-              class="mt-2 flex items-center gap-1 text-[10px] text-zju-800/80"
+              class="mt-2 flex items-center gap-1 text-[11px] text-slate-600"
             >
-              <Navigation class="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>参考步道：{{ task.guidance.nearest_walkway_name }}（直线距离不代表实际步行路线）</span>
+              <Navigation class="h-3 w-3 shrink-0 text-zju-700" aria-hidden="true" />
+              <span>附近参考路：{{ task.guidance.nearest_walkway_name }}</span>
             </p>
           </div>
 
-          <!-- Action Buttons -->
-          <div class="mt-3 flex flex-wrap items-center gap-2">
+          <!-- Actions -->
+          <div class="mt-2.5 flex flex-wrap items-center gap-2">
             <AppleButton
               v-if="canAccept(task)"
               variant="primary"
               size="sm"
+              :pill="false"
               @click="store.acceptTask(task.task_id)"
             >
               <CheckCircle2 class="h-3.5 w-3.5" aria-hidden="true" />
@@ -269,14 +270,21 @@ async function sendFeedback(taskId: number) {
             </AppleButton>
 
             <AppleButton
-              v-if="!isWorker && store.permissions.can_view_location && !task.end_time && task.assignee_id === null && task.candidate_ids?.length === 2"
-              variant="warning"
-              size="sm"
+              v-if="
+                !isWorker &&
+                store.permissions.can_view_location &&
+                !task.end_time &&
+                task.assignee_id === null &&
+                task.candidate_ids?.length === 2
+              "
+              variant="secondary"
+              size="xs"
+              :pill="false"
               :disabled="runningDemoTaskId === task.task_id"
               @click="runConcurrentDemo(task.task_id)"
             >
               <GitFork class="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{{ runningDemoTaskId === task.task_id ? '模拟并发中...' : '受邀人并发抢单验证' }}</span>
+              <span>{{ runningDemoTaskId === task.task_id ? '测试中...' : '模拟同时接单' }}</span>
             </AppleButton>
 
             <span
@@ -284,33 +292,33 @@ async function sendFeedback(taskId: number) {
               class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-800"
             >
               <ShieldAlert class="h-3.5 w-3.5" aria-hidden="true" />
-              其他网格员已接单，位置保持隐藏
+              已有其他网格员接单前往
             </span>
           </div>
 
-          <!-- Feedback Input for Assignee -->
+          <!-- Feedback Input -->
           <form
             v-if="!task.end_time && isCurrentUserAssignee(task.assignee_id)"
-            class="mt-3 flex gap-2 border-t border-pg-border/80 pt-3"
+            class="mt-3 flex gap-1.5 border-t border-slate-100 pt-2.5"
             @submit.prevent="sendFeedback(task.task_id)"
           >
             <input
               v-model="feedbackDrafts[task.task_id]"
               type="text"
-              placeholder="填写现场核实情况（如：已在步道找到老人）"
-              class="apple-input h-9 min-w-0 flex-1"
+              placeholder="填写到场核实情况，例如：已见到老人，状态平稳"
+              class="apple-input h-8 min-w-0 flex-1"
             />
-            <AppleButton type="submit" variant="primary" size="md">
-              <Send class="h-3.5 w-3.5" aria-hidden="true" />
-              <span>反馈</span>
+            <AppleButton type="submit" variant="primary" size="sm" :pill="false">
+              <Send class="h-3 w-3" aria-hidden="true" />
+              <span>提交</span>
             </AppleButton>
           </form>
 
           <p
             v-if="task.result"
-            class="mt-2.5 rounded-2xl border border-pg-border bg-pg-canvas px-3 py-2 text-[11px] text-pg-ink"
+            class="mt-2.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-800"
           >
-            现场反馈：{{ task.result }}
+            <span class="font-semibold text-slate-600">现场反馈：</span>{{ task.result }}
           </p>
         </article>
       </div>

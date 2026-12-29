@@ -145,6 +145,8 @@ class GuidanceOut(BaseModel):
     nearest_walkway_name: str
     distance_to_walkway_m: float
     nearest_walkway_point: GeoJSONGeometry
+    walk_path: GeoJSONGeometry | None = None
+    walk_path_m: float | None = None
     summary_text: str
 
 
@@ -182,7 +184,7 @@ class ElderOverviewOut(BaseModel):
     elder: ElderSummaryOut
     latest_state: LatestStateOut | None = None
     habit_corridors: GeoJSONFeatureCollection
-    circular_fence: CircularFenceOut
+    circular_fence: CircularFenceOut | None
     familiar_places: GeoJSONFeatureCollection
     active_alert: AlertOut | None = None
     active_task: AssistTaskOut | None = None

@@ -1,7 +1,10 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { useStorage } from '@vueuse/core'
+import { toast } from 'vue-sonner'
 import { ApiError, api, setApiUserId, type WalkerState } from '@/api/client'
 import { PathGuardSseClient } from '@/api/sse'
+import { usePreferencesStore } from './preferences'
 import type {
   AlertHistoryItem,
   AlertItem,
@@ -116,15 +119,19 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const alertsDeniedReason = ref<string | null>(null)
 
   // UI state
+  const prefs = usePreferencesStore()
   const activeTab = ref<PanelTab>('alerts')
   const inspectorOpen = ref(true)
   const activeMapPopover = ref<MapPopoverKey>(null)
   const focusElderSeq = ref(0)
   const fitCoreSeq = ref(0)
-  const basemap = ref<BasemapId>('carto_light')
+  const basemap = prefs.basemap ? computed<BasemapId>({
+    get: () => prefs.basemap,
+    set: (v) => { prefs.basemap = v }
+  }) : ref<BasemapId>('carto_light')
   const referenceView = ref<{point:[number,number] | null} | null>(null)
-  const layers = ref<LayerVisibility>({
-    road:true, poi:true, boundary:false, water:true, waterway:true,
+  const layers = useStorage<LayerVisibility>('pg:map-layers', {
+    road: true, poi: true, boundary: false, water: true, waterway: true,
     corridor: true,
     circularFence: true,
     familiarPlaces: true,
@@ -133,7 +140,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     tracks: true,
     workers: true,
     guidance: true
-  })
+  }, undefined, { mergeDefaults: true })
 
   function toggleMapPopover(key: Exclude<MapPopoverKey, null>) {
     activeMapPopover.value = activeMapPopover.value === key ? null : key
@@ -188,6 +195,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   }
 
   let refreshTimer: number | null = null
+  let refreshingTick = false
+  let reloadTrack = true
   const sseClient = new PathGuardSseClient({
     onEvent: (eventName, payload) => handleSseEvent(eventName, payload),
     onStateChange: (state) => {
@@ -199,6 +208,10 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     const id = nextToastId++
     toasts.value = [...toasts.value.slice(-3), { id, kind, text }]
     liveAnnouncement.value = text
+    if (kind === 'success') toast.success(text)
+    else if (kind === 'warning') toast.warning(text)
+    else if (kind === 'error') toast.error(text)
+    else toast.info(text)
     window.setTimeout(() => {
       toasts.value = toasts.value.filter((t) => t.id !== id)
     }, 4200)
@@ -252,14 +265,14 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     const role = currentRole.value
     if (role === 'doctor') {
       return {
-        title: '行级安全与列级授权已生效 (0 行位置数据)',
-        detail: '当前身份为社区医生，仅授权读取心率与跌倒健康事件；个人轨迹与实时坐标已被数据库策略屏蔽。'
+        title: '位置信息已按隐私规则隐藏',
+        detail: '医生账号仅查阅健康体征与异常上报'
       }
     }
     if (role === 'admin') {
       return {
-        title: '行级安全已生效 (管理员不可查个人轨迹)',
-        detail: '系统管理员仅可维护公共风险区、步道与账号绑定，无法查看老人实时位置与历史定位。'
+        title: '个人定位已按隐私规则隐藏',
+        detail: '管理员仅维护社区公共图层与设备台账'
       }
     }
     if (role === 'worker') {
@@ -269,23 +282,41 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       const hasCandidate = tasks.value.some((t) => !t.end_time && t.assignee_id === null)
       if (hasCandidate) {
         return {
-          title: '接单前隐藏老人位置 (RLS 限制)',
-          detail: '您是该协助任务的候选网格员，接单前仅可见社区与告警等级；接单后立即解锁最新位置与步道指引，仍无历史轨迹权限。'
+          title: '接单后查看实时位置',
+          detail: '出于隐私保护，确认接单前隐藏老人坐标'
         }
       }
       return {
-        title: '当前无已接单协助任务 (0 行位置数据)',
-        detail: '网格员仅在受邀并接单后方可查看老人最新位置，结单后权限立即收回。'
+        title: '暂无进行中的协助任务',
+        detail: '仅在接单协助期间开放老人最新位置'
       }
     }
     if (overview.value && !overview.value.permissions?.can_view_location) {
       return {
-        title: '位置访问权限未授予或已撤销 (RLS 0 行)',
-        detail: '老人或授权策略已收回当前账号的位置查询权限，仅展示公共地理底图与空间参考要素。'
+        title: '未开启位置查看权限',
+        detail: '老人尚未授权或已撤销当前账号的定位权限'
       }
     }
     return null
   })
+
+  // Escalation notification via vue-sonner when active alert level rises
+  watch(
+    () => [activeAlert.value?.alert_id, activeAlert.value?.level] as const,
+    ([nextId, nextLevel], [prevId, prevLevel]) => {
+      if (!initialized.value || !nextId || !nextLevel) return
+      if (nextId === prevId && nextLevel === prevLevel) return
+      if (prevId && nextId === prevId && prevLevel && nextLevel <= prevLevel) return
+      const elderName = overview.value?.elder?.name ?? '老人'
+      if (nextLevel === 3) {
+        toast.error(`三级紧急告警：${elderName}`, { description: '请尽快联系老人或呼叫社区协助' })
+      } else if (nextLevel === 2) {
+        toast.warning(`二级警示：${elderName}`, { description: '在陌生区域滞留或临近风险区' })
+      } else if (nextLevel === 1) {
+        toast.warning(`一级提醒：${elderName}`, { description: '已偏离日常出行路线' })
+      }
+    }
+  )
 
   const allowedTabs = computed<PanelTab[]>(() => {
     const role = currentRole.value
@@ -309,9 +340,18 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
   function scheduleRefresh(delayMs = 220) {
     if (refreshTimer !== null) return
-    refreshTimer = window.setTimeout(() => {
+    refreshTimer = window.setTimeout(async () => {
       refreshTimer = null
-      void refreshDynamicData()
+      if (refreshingTick) {
+        scheduleRefresh(delayMs)
+        return
+      }
+      refreshingTick = true
+      try {
+        await refreshDynamicData()
+      } finally {
+        refreshingTick = false
+      }
     }, delayMs)
   }
 
@@ -410,8 +450,13 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }
     if (eventName === 'status' && payload && typeof payload === 'object') {
       const p = payload as Record<string, unknown>
+      reloadTrack = true
       if (p.reason === 'access_revoked' || p.reason === 'confirm_safe') {
         invalidatePrivateData()
+        void refreshDynamicData(true)
+        return
+      }
+      if (p.reason === 'data_changed' || p.reason === 'access_changed') {
         void refreshDynamicData(true)
         return
       }
@@ -475,6 +520,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     pickedCoord.value = null
     const matched = users.value.find((u) => u.user_id === userId)
     if (matched) currentUser.value = matched
+    prefs.ensureLoggedIn(userId)
     activeTab.value = allowedTabs.value[0]
 
     loading.value = true
@@ -483,8 +529,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       if (session !== switching) return
       ensureValidTab()
       sseClient.connect(userId)
-      const label = currentUser.value ? `${currentUser.value.name} (${currentUser.value.user_id})` : String(userId)
-      notify(`已切换至演示账号：${label}`, 'info')
+      const label = currentUser.value ? `${currentUser.value.name} #${currentUser.value.user_id}` : String(userId)
+      notify(`已切换：${label}`, 'info')
     } finally {
       if (session === switching) loading.value = false
     }
@@ -497,13 +543,12 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     accessDeniedReason.value = null
     alertsDeniedReason.value = null
 
-    const [meRes, eldersRes, layersRes, simRes] = await Promise.all([
+    const [meRes, eldersRes, simRes] = await Promise.all([
       api.me(selectedElderId.value).catch((e) => {
         if (e instanceof Error) backendError.value = e.message
         return null
       }),
       api.elders().catch(() => [] as ElderInfo[]),
-      api.mapLayers().catch(() => null),
       api.simulationState(selectedElderId.value).catch(() => null)
     ])
 
@@ -522,9 +567,6 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         selectedElderId.value = eldersRes[0].elder_id
       }
     }
-    if (layersRes) {
-      mapLayers.value = layersRes
-    }
     replayTrip = dataMode.value === 'postgres' && simRes?.playback_enabled ? 6 : undefined
     if (simRes) {
       if (simRes.elder_id) selectedElderId.value = simRes.elder_id
@@ -533,6 +575,30 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
     ensureValidTab()
     await refreshDynamicData(true)
+  }
+
+  async function loadTrack(eldId: number, full: boolean): Promise<TracksResponse> {
+    const history = tracks.value?.points.features ?? []
+    const trip = replayTrip
+    if (full || reloadTrack || trip !== 6 || history.length < 12 || simState.value?.status !== 'running') {
+      reloadTrack = false
+      return api.tracks(eldId, trip, 500)
+    }
+    // 仅在同一轮连续播放时拼接。覆盖尾部，以便 GPS 跳点的复核结果能替换待核状态。
+    const tail = await api.tracks(eldId, trip, 12)
+    const fixes = tail.points.features
+    if (fixes.length < 12) return tail
+    const start = history.findIndex(p => p.properties.recorded_at === fixes[0].properties.recorded_at)
+    if (start < 0 || start >= history.length - 1) return api.tracks(eldId, trip, 500)
+    const features = [...history.slice(0, start + 1), ...fixes.slice(1)].slice(-500)
+    const coordinates = features.filter(p => p.properties.quality_flag === 'valid').map(p => p.geometry.coordinates)
+    return {
+      points: { type: 'FeatureCollection', features },
+      line: coordinates.length < 2 ? null : {
+        type: 'Feature', geometry: { type: 'LineString', coordinates },
+        properties: { trip_id: trip, point_count: coordinates.length }
+      }
+    }
   }
 
   async function refreshDynamicData(includeStaticOverview = false) {
@@ -565,7 +631,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         })
     ]
 
-    if (includeStaticOverview || role === 'elder' || role === 'family' || role === 'admin' || role === 'doctor' || role === 'worker') {
+    if (includeStaticOverview || role !== 'admin') {
       requests.push(
         api
           .elderOverview(elderId)
@@ -621,10 +687,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         })
     )
 
-    // Tracks (strictly RLS filtered)
-    requests.push(
-      api
-        .tracks(elderId, replayTrip, 500)
+    // Only the two roles with track access request history. RLS remains authoritative.
+    if (role === 'family' || role === 'elder') requests.push(
+      loadTrack(elderId, includeStaticOverview)
         .then((res) => {
           if (version !== refreshVersion) return
           tracks.value = res
@@ -639,8 +704,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         })
     )
 
-    // Map layers (keep worker duty positions fresh)
-    requests.push(
+    // Duty changes and zone edits send data_changed. Regular ticks only move people.
+    if (includeStaticOverview || !mapLayers.value) requests.push(
       api
         .mapLayers()
         .then((res) => {
@@ -650,8 +715,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         .catch(() => undefined)
     )
 
-    // Health events (elder, family, doctor)
-    if (role === 'elder' || role === 'family' || role === 'doctor') {
+    // Health events are only visible to elders and authorized doctors.
+    if (role === 'elder' || role === 'doctor') {
       requests.push(
         api
           .healthEvents(elderId)
@@ -674,7 +739,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }
 
     // Access list (elder, family)
-    if (role === 'elder' || role === 'family') {
+    if (includeStaticOverview && (role === 'elder' || role === 'family')) {
       requests.push(
         api
           .listAccess(elderId)
@@ -691,7 +756,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
             }
           })
       )
-    } else {
+    } else if (role !== 'elder' && role !== 'family') {
       accessList.value = []
     }
 
@@ -783,10 +848,10 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     try {
       const res = await api.concurrentAcceptDemo(taskId)
       concurrentDemoResult.value = res
-      notify('并发抢单验证完成：同一任务仅允许一人成功', 'info')
+      notify('测试完成：同一任务仅允许一人接单成功', 'info')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '并发抢单演示失败', 'error')
+      notify(err instanceof Error ? err.message : '同时接单测试失败', 'error')
     }
   }
 
@@ -824,7 +889,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   async function revokeAccess(userId: number, scope: string) {
     try {
       await api.revokeAccess(selectedElderId.value, userId, scope)
-      notify(`已撤销账号 ${userId}「${scope}」权限，RLS 立即生效`, 'warning')
+      notify(`已撤销账号 #${userId} 的权限，更改已生效`, 'warning')
       await refreshDynamicData(true)
     } catch (err) {
       notify(err instanceof Error ? err.message : '撤销授权失败', 'error')

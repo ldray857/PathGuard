@@ -145,6 +145,8 @@ export interface TaskGuidance {
   distance_m: number
   nearest_walkway_name: string | null
   nearest_walkway_point: GeoPoint | null
+  walk_path?: GeoLineString | null
+  walk_path_m?: number | null
   distance_to_walkway_m: number | null
   summary_text: string
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Lock, ArrowRightLeft } from 'lucide-vue-next'
+import { ArrowRightLeft, Lock } from 'lucide-vue-next'
 import { usePathGuardStore } from '@/stores/pathguard'
 import AppleButton from '@/components/ui/AppleButton.vue'
 
@@ -9,39 +9,37 @@ const store = usePathGuardStore()
 <template>
   <div
     v-if="store.rlsMaskBanner"
-    class="apple-glass-strong pointer-events-auto w-[min(92vw,480px)] rounded-3xl p-4"
+    class="apple-glass-strong pointer-events-auto flex w-[min(90vw,440px)] items-center justify-between gap-3 rounded-xl px-3.5 py-2.5"
     role="status"
     aria-label="行级安全访问限制说明"
   >
-    <div class="flex items-start gap-3">
-      <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-zju-50 text-zju-800">
-        <Lock class="h-5 w-5" aria-hidden="true" />
+    <div class="flex min-w-0 items-center gap-2.5">
+      <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+        <Lock class="h-4 w-4" aria-hidden="true" />
       </div>
-      <div class="min-w-0 flex-1 text-xs">
-        <h3 class="text-sm font-bold text-pg-ink">{{ store.rlsMaskBanner.title }}</h3>
-        <p class="mt-1 leading-relaxed text-pg-ink-muted">{{ store.rlsMaskBanner.detail }}</p>
-        <div class="mt-2.5 flex flex-wrap items-center gap-2">
-          <AppleButton
-            v-if="store.currentRole === 'worker'"
-            size="xs"
-            variant="primary"
-            @click="
-              store.inspectorOpen = true;
-              store.activeTab = 'tasks'
-            "
-          >
-            前往协助派单接单
-          </AppleButton>
-          <AppleButton
-            size="xs"
-            variant="soft"
-            @click="store.switchUser(201)"
-          >
-            <ArrowRightLeft class="h-3 w-3" aria-hidden="true" />
-            <span>切换家属视角 (201)</span>
-          </AppleButton>
-        </div>
+      <div class="min-w-0 text-xs">
+        <div class="truncate font-semibold text-slate-900">{{ store.rlsMaskBanner.title }}</div>
+        <div class="truncate text-[11px] text-slate-500">{{ store.rlsMaskBanner.detail }}</div>
       </div>
+    </div>
+
+    <div class="flex shrink-0 items-center gap-1.5">
+      <AppleButton
+        v-if="store.currentRole === 'worker'"
+        size="xs"
+        variant="primary"
+        :pill="false"
+        @click="
+          store.inspectorOpen = true;
+          store.activeTab = 'tasks'
+        "
+      >
+        去接单
+      </AppleButton>
+      <AppleButton size="xs" variant="secondary" :pill="false" @click="store.switchUser(201)">
+        <ArrowRightLeft class="h-3 w-3" aria-hidden="true" />
+        <span>切至家属</span>
+      </AppleButton>
     </div>
   </div>
 </template>
