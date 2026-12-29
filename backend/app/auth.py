@@ -1,44 +1,128 @@
-"""请求身份解析与角色辅助函数。"""
+"""短期签名会话。演示快速登录仅在 Mock 或显式回放模式可用。"""
 
-from fastapi import Header, HTTPException, Query, Request
+import hashlib
+import hmac
+import secrets
+import time
+from typing import Annotated
 
-from app.constants import DEFAULT_USER_ID
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, SecretStr
+
+from app.repositories.postgres_repo import PostgresPathGuardRepository
 from app.schemas import DemoUserOut
 from app.seed_data import get_demo_users
 
-_DEMO_USER_MAP: dict[int, DemoUserOut] = {u.user_id: u for u in get_demo_users()}
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+_KEY = secrets.token_bytes(32)
+_TTL = 3600
+_REVOKED: dict[str, int] = {}
 
 
-def get_user_by_id(user_id: int, request: Request | None = None) -> DemoUserOut:
-    """根据用户编号查找演示用户。
+def session_active(request: Request) -> bool:
+    return request.state.expires > time.time() and request.state.session_id not in _REVOKED
 
-    Raises:
-        HTTPException: 用户不存在时抛出 401。
-    """
-    accounts: dict[int, DemoUserOut] = getattr(request.app.state, "walk_accounts", _DEMO_USER_MAP) if request else _DEMO_USER_MAP
-    user = accounts.get(user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail=f"未知用户编号: {user_id}")
+
+_MOCK = {u.user_id: u for u in get_demo_users()}
+
+
+class Login(BaseModel):
+    user_id: int = Field(gt=0, lt=2**63)
+    credential: SecretStr | None = None
+
+
+def issue(uid: int) -> str:
+    body = f"{uid}.{int(time.time()) + _TTL}.{secrets.token_hex(12)}"
+    return body + "." + hmac.new(_KEY, body.encode(), hashlib.sha256).hexdigest()
+
+
+async def lookup(request: Request, uid: int) -> DemoUserOut:
+    repo = request.app.state.container.repo
+    user = await repo.lookup_user(uid) if isinstance(repo, PostgresPathGuardRepository) else _MOCK.get(uid)
+    if not user:
+        raise HTTPException(401, "账号或凭据无效")
     return user
 
 
-def resolve_current_user(
-    request: Request,
-    x_user_id: str | None = Header(default=None, alias="X-User-Id"),
-) -> DemoUserOut:
-    """从请求头 X-User-Id 解析当前操作用户，缺省为 201（王女士）。"""
-    if x_user_id is None or x_user_id.strip() == "":
-        return get_user_by_id(DEFAULT_USER_ID)
+@router.get("/mode")
+async def mode(request: Request) -> dict[str, bool]:
+    settings = request.app.state.container.settings
+    return {"demo": settings.demo_replay or settings.data_mode == "mock"}
+
+
+@router.post("/login", summary="登录（仅演示模式可按编号快速登录）")
+async def login(data: Login, request: Request, response: Response) -> dict[str, str | int | bool]:
+    settings = request.app.state.container.settings
+    demo = settings.demo_replay or settings.data_mode == "mock"
+    if not demo:
+        expected = settings.user_credentials.get(data.user_id)
+        if (
+            not expected
+            or not expected.get_secret_value()
+            or not data.credential
+            or not secrets.compare_digest(
+                expected.get_secret_value().encode(), data.credential.get_secret_value().encode()
+            )
+        ):
+            raise HTTPException(401, "账号或凭据无效")
+    await lookup(request, data.user_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"access_token": issue(data.user_id), "expires_in": _TTL, "demo": demo}
+
+
+async def verified(request: Request, token: str) -> DemoUserOut:
     try:
-        user_id = int(x_user_id.strip())
+        body, signature = token.rsplit(".", 1)
+        expected = hmac.new(_KEY, body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature.encode(), expected.encode()):
+            raise ValueError
+        uid, expires, nonce = body.split(".")
+        if int(expires) <= time.time() or nonce in _REVOKED:
+            raise ValueError
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail="X-User-Id 必须为整数") from exc
-    return get_user_by_id(user_id, request)
+        raise HTTPException(401, "请重新登录") from exc
+    request.state.expires = int(expires)
+    request.state.session_id = nonce
+    return await lookup(request, int(uid))
 
 
-def resolve_stream_user(
-    request: Request,
-    user_id: int | None = Query(default=None, description="SSE 订阅用户编号"),
-) -> DemoUserOut:
-    """从 SSE 查询参数 user_id 解析订阅用户，缺省为 201。"""
-    return get_user_by_id(DEFAULT_USER_ID if user_id is None else user_id, request)
+async def resolve_current_user(request: Request) -> DemoUserOut:
+    header = request.headers.get("authorization", "")
+    if not header.startswith("Bearer "):
+        raise HTTPException(401, "需要登录")
+    return await verified(request, header[7:])
+
+
+@router.post("/stream", summary="为浏览器事件流设置限定路径的会话")
+async def stream_cookie(
+    request: Request, response: Response, user: Annotated[DemoUserOut, Depends(resolve_current_user)]
+) -> dict[str, bool]:
+    response.set_cookie(
+        f"pg_stream_{user.user_id}",
+        request.headers["authorization"][7:],
+        path="/api/stream",
+        max_age=_TTL,
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https",
+    )
+    return {"ok": True}
+
+
+@router.post("/logout")
+async def logout(
+    request: Request, response: Response, user: Annotated[DemoUserOut, Depends(resolve_current_user)]
+) -> dict[str, bool]:
+    for key, ttl in list(_REVOKED.items()):
+        if ttl <= time.time():
+            del _REVOKED[key]
+    _REVOKED[request.state.session_id] = request.state.expires
+    response.delete_cookie(f"pg_stream_{user.user_id}", path="/api/stream")
+    return {"ok": True}
+
+
+async def resolve_stream_user(request: Request, user_id: int) -> DemoUserOut:
+    user = await verified(request, request.cookies.get(f"pg_stream_{user_id}", ""))
+    if user.user_id != user_id:
+        raise HTTPException(401, "订阅账号不匹配")
+    return user

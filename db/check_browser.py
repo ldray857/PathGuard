@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 def main(port: int) -> None:
-    """通过实际页面验证五人并行、独立控制、围栏和告警显示。"""
+    """通过实际页面验证四人并行、独立控制、围栏和告警显示。"""
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", headless=True)
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
@@ -19,18 +19,40 @@ def main(port: int) -> None:
         page.set_default_timeout(15000)
         expect.set_options(timeout=15000)
         page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.get_by_text("演示控制", exact=True).click()
         scene = page.get_by_label("工作台场景")
-        expect(scene).to_contain_text("李爷爷")
+        person = page.get_by_label("选择老人", exact=True)
+        panel = page.get_by_label("运行与权限操作面板")
+        expect(person.locator("option")).to_have_count(4)
+        scenario = scene.get_by_label("选择场景")
+        if scenario.input_value() != "0":
+            scenario.select_option("0")
+        expect(scenario).to_have_value("0")
         scene.get_by_text("全部运行").click()
-        expect(scene.get_by_role("button", name=re.compile("行走"))).to_have_count(5)
+        fleet = panel.locator("button.fleet")
+        expect(fleet).to_have_count(4)
+        expect(fleet.filter(has_text=re.compile(r"[1-9]\d*%"))).to_have_count(4)
         with page.expect_response(re.compile(r"/tracks\?trip_id=6&limit=12$")) as tail:
-            scene.get_by_text("返回单人").click()
+            page.get_by_text("返回单人").click()
         assert len(tail.value.json()["points"]["features"]) == 12
-        scene.get_by_text("全部暂停").click()
-        expect(scene.get_by_role("button", name=re.compile("暂停 .*%"))).to_have_count(5)
-        scene.get_by_role("button", name=re.compile("李爷爷")).click()
-        page.get_by_role("button", name=re.compile("偏离终点")).click()
-        expect(scene.get_by_role("button", name=re.compile("李爷爷"))).to_contain_text("结束")
+        with page.expect_response(re.compile(r"/simulation/control$")):
+            scene.get_by_text("全部暂停").click()
+        expect(scene.get_by_text("全部运行")).to_be_enabled()
+
+        def deviation():
+            person.select_option("3")
+            expect(panel.get_by_text("上城区", exact=True)).to_be_visible()
+            scenario = scene.get_by_label("选择场景")
+            if scenario.input_value() != "1":
+                scenario.select_option("1")
+            jump = scene.get_by_label("跳转里程碑")
+            option = jump.locator("option").filter(has_text="偏离终点")
+            expect(option).to_have_count(1)
+            jump.select_option(value=option.get_attribute("value"))
+            expect(panel.get_by_text("确认平安", exact=True)).to_be_visible()
+
+        deviation()
         page.get_by_label("展开习惯走廊与圆形围栏对比").click()
         card = page.get_by_label("习惯走廊与圆形围栏实时对比", exact=True)
         expect(card).to_contain_text("已出对照圆")
@@ -38,26 +60,19 @@ def main(port: int) -> None:
         page.get_by_label("重置回放至 08:00").click()
         expect(card).to_contain_text("暂无定位")
         expect(card).to_contain_text("暂无圆形围栏判断")
-        expect(scene.get_by_role("button", name=re.compile("暂停 .*%"))).to_have_count(4)
-        scene.get_by_role("button", name=re.compile("王奶奶")).click()
-        page.get_by_role("button", name=re.compile("三级临水")).click()
-        expect(scene.get_by_role("button", name=re.compile("王奶奶"))).to_contain_text("L3")
-        page.get_by_label("展开习惯走廊与圆形围栏对比").click()
-        expect(card).to_contain_text("在对照圆内")
-        expect(card).to_contain_text("615")
-        panel = page.get_by_label("运行与权限操作面板")
-        expect(panel).to_have_count(1)
-        page.set_viewport_size({"width": 900, "height": 900})
-        expect(panel).to_be_visible()
-        page.set_viewport_size({"width": 1600, "height": 1000})
-        expect(panel).to_be_visible()
+        person.select_option("2")
+        expect(panel.get_by_text("拱墅区", exact=True)).to_be_visible()
+        expect(scene.get_by_label("选择场景")).to_have_value("0")
+        for width in [390, 768, 1024, 1440]:
+            page.set_viewport_size({"width": width, "height": 900})
+            expect(panel).to_be_visible()
+            assert page.locator(".mast,.panel,.demo-bar").evaluate_all(
+                "(els) => els.every(el => el.scrollWidth <= el.clientWidth + 1)"
+            )
         if os.getenv("PATHGUARD_ROUTING") == "1":
-            scene.get_by_role("button", name=re.compile("李爷爷")).click()
-            expect(scene.get_by_label("选择场景")).to_be_visible()
-            page.get_by_role("button", name=re.compile("偏离终点")).click()
-            expect(scene.get_by_role("button", name=re.compile("李爷爷"))).to_contain_text("结束")
+            deviation()
             api = f"http://127.0.0.1:{port}/api"
-            family = {"X-User-Id": "201"}
+            family = {"Authorization": "Bearer " + page.request.post(f"{api}/auth/login", data={"user_id":201}).json()["access_token"]}
             event = page.request.post(f"{api}/simulation/inject", data={"elder_id": 3, "type": "sos"}, headers=family)
             assert event.ok, event.text()
             tasks = page.request.get(f"{api}/tasks", headers=family).json()
@@ -72,7 +87,7 @@ def main(port: int) -> None:
             expect(route).not_to_be_visible()
             print("Chrome PASS: 四区网格员接单后显示路网，结单后收回")
         assert not errors, errors
-        print("Chrome PASS: 五人并行、个人重置、出圆、空状态、王奶奶 615 米与临水告警")
+        print("Chrome PASS: 四人并行、个人重置、出圆、空状态、拱墅区日常行程")
         browser.close()
 
 

@@ -1,25 +1,18 @@
 -- 仅在新建的独立演示库中、seed_and_verify.sql 之后安装。普通部署不授予回放能力。
 BEGIN;
 SET LOCAL ROLE sw_owner;
-CREATE TABLE sw.demo_points AS
-SELECT 1 AS eid, (row_number() OVER (ORDER BY recorded_at) - 1)::int AS idx,
-       recorded_at, geom, battery
-FROM sw.location_log WHERE binding_id = 1001 AND trip_id = 6;
-ALTER TABLE sw.demo_points ADD PRIMARY KEY (eid,idx);
-DO $$
-BEGIN
-    IF (SELECT count(*) FROM sw.demo_points) <> 181 OR (SELECT count(*) FROM sw.elder) <> 1 THEN
-        RAISE EXCEPTION '需要独立的单老人、181 点演示数据集';
-    END IF;
-END $$;
+CREATE TABLE sw.demo_points (
+    eid int NOT NULL, idx int NOT NULL, recorded_at timestamptz NOT NULL,
+    geom public.geometry(Point,4549) NOT NULL, battery smallint NOT NULL,
+    PRIMARY KEY(eid,idx)
+);
 
 -- 注入点独立于基础样本编号。断联时推进模拟时钟，不伪造定位记录。
 CREATE TABLE sw.demo_clock (
-    active_eid int PRIMARY KEY DEFAULT 1, mode int NOT NULL DEFAULT 0, first_deviation int,
+    active_eid int PRIMARY KEY, mode int NOT NULL DEFAULT 0, first_deviation int,
     idx int NOT NULL, sim_time timestamptz NOT NULL, offline boolean NOT NULL
 );
-INSERT INTO sw.demo_clock(idx,sim_time,offline)
-SELECT idx, recorded_at, false FROM sw.demo_points WHERE idx=180;
+
 CREATE OR REPLACE FUNCTION sw.business_time() RETURNS timestamptz
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, sw, pg_temp
 AS $$ SELECT max(sim_time) FROM sw.demo_clock $$;
@@ -28,7 +21,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, sw, pg_temp
 AS $$ SELECT sim_time FROM sw.demo_clock WHERE active_eid=person $$;
 
 -- NULL 读取当前进度，-1 清空当前演示，其他值为包含终点的样本下标。
-CREATE FUNCTION sw.demo_replay(target integer, rebuild boolean, event_kind text DEFAULT NULL, person integer DEFAULT 1)
+CREATE FUNCTION sw.demo_replay(target integer, rebuild boolean, event_kind text DEFAULT NULL, person integer DEFAULT 2)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, sw, pg_temp AS $$
 DECLARE

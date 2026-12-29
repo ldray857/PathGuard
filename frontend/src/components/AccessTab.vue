@@ -1,13 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import {
-  ChevronDown,
-  Crosshair,
-  Lock,
-  Plus,
-  Trash2,
-  UserMinus
-} from 'lucide-vue-next'
+import { ChevronDown, Crosshair, Plus, Trash2, UserMinus } from 'lucide-vue-next'
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
 import { usePathGuardStore } from '@/stores/pathguard'
 import { formatPlaceType, formatScope } from '@/utils/format'
@@ -26,18 +19,25 @@ const placeFormOpen = ref(false)
 
 const grantUserId = ref(201)
 const grantScope = ref('location')
+
 const scopeOptions = [
   { value: 'location', label: '实时位置' },
-  { value: 'tracks', label: '历史轨迹' },
   { value: 'health', label: '健康记录' },
   { value: 'assist', label: '社区协助' },
   { value: 'alert', label: '告警提醒' }
 ]
 
 const grantableUsers = computed(() =>
-  store.users.filter((u) => u.role !== 'elder' && u.role !== 'admin')
+  store.users.filter((u) => u.role === (grantScope.value === 'health' ? 'doctor' : 'family'))
 )
 
+watch(
+  grantableUsers,
+  (rows) => {
+    grantUserId.value = rows[0]?.user_id ?? 0
+  },
+  { immediate: true }
+)
 const placeName = ref('')
 const placeType = ref('shop')
 const start = store.overview?.familiar_places.features.find((f) => f.properties.place_type === 'home')
@@ -57,6 +57,7 @@ watch(
 )
 
 async function submitGrant() {
+  if (!grantableUsers.value.some((u) => u.user_id === grantUserId.value)) return
   await store.grantAccess(Number(grantUserId.value), grantScope.value)
 }
 
@@ -91,7 +92,10 @@ function togglePickOnMap() {
 <template>
   <div class="space-y-5 text-xs">
     <!-- Auto-assist Switch -->
-    <section class="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+    <section
+      v-if="canManageAccess"
+      class="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+    >
       <div class="min-w-0">
         <div class="font-semibold text-slate-900">紧急告警自动呼叫社区协助</div>
         <p class="mt-0.5 text-[11px] leading-relaxed text-slate-500">
@@ -110,27 +114,10 @@ function togglePickOnMap() {
     </section>
 
     <!-- Access Control -->
-    <section class="space-y-2.5">
+    <section v-if="canManageAccess" class="space-y-2.5">
       <div class="flex items-center justify-between">
         <h3 class="font-semibold text-slate-900">隐私与照护授权</h3>
         <span class="tabular text-[11px] text-slate-400">{{ store.accessList.length }} 项</span>
-      </div>
-
-      <div
-        v-if="!canManageAccess"
-        class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600"
-      >
-        <span class="inline-flex items-center gap-1.5">
-          <Lock class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-          <span>授权变更需由老人本人操作</span>
-        </span>
-        <button
-          type="button"
-          class="shrink-0 font-semibold text-zju-800 hover:underline"
-          @click="store.switchUser(100 + store.selectedElderId)"
-        >
-          切至老人端
-        </button>
       </div>
 
       <div
@@ -165,12 +152,7 @@ function togglePickOnMap() {
             @confirm="store.revokeAccess(item.user_id, item.scope)"
           >
             <template #trigger>
-              <AppleButton
-                size="xs"
-                variant="ghost"
-                :pill="false"
-                class="!text-red-600 hover:!bg-red-50"
-              >
+              <AppleButton size="xs" variant="ghost" :pill="false" class="!text-red-600 hover:!bg-red-50">
                 <UserMinus class="h-3.5 w-3.5" aria-hidden="true" />
                 <span>撤销</span>
               </AppleButton>
@@ -180,7 +162,9 @@ function togglePickOnMap() {
       </ul>
 
       <CollapsibleRoot v-if="canManageAccess" v-model:open="grantFormOpen" class="pt-1">
-        <CollapsibleTrigger class="flex w-full items-center justify-between py-1 text-xs font-semibold text-zju-800">
+        <CollapsibleTrigger
+          class="flex w-full items-center justify-between py-1 text-xs font-semibold text-zju-800"
+        >
           <span class="inline-flex items-center gap-1">
             <Plus class="h-3.5 w-3.5" aria-hidden="true" />
             <span>添加授权对象</span>
@@ -192,7 +176,10 @@ function togglePickOnMap() {
           />
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <form class="mt-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3" @submit.prevent="submitGrant">
+          <form
+            class="mt-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+            @submit.prevent="submitGrant"
+          >
             <div class="grid grid-cols-2 gap-2">
               <select v-model.number="grantUserId" aria-label="选择账号" class="apple-input h-8 w-full">
                 <option v-for="u in grantableUsers" :key="u.user_id" :value="u.user_id">
@@ -214,7 +201,10 @@ function togglePickOnMap() {
     </section>
 
     <!-- Familiar Places -->
-    <section class="space-y-2.5 border-t border-slate-200 pt-4">
+    <section
+      v-if="store.currentRole === 'family' && store.permissions.can_view_location"
+      class="space-y-2.5 border-t border-slate-200 pt-4"
+    >
       <div class="flex items-center justify-between">
         <div>
           <h3 class="font-semibold text-slate-900">常去地点</h3>
@@ -237,12 +227,13 @@ function togglePickOnMap() {
               </span>
             </div>
             <p class="mt-0.5 tabular font-mono text-[11px] text-slate-400">
-              半径 {{ f.properties.radius_m }} m，{{ f.geometry.coordinates[0].toFixed(4) }}, {{ f.geometry.coordinates[1].toFixed(4) }}
+              半径 {{ f.properties.radius_m }} m，{{ f.geometry.coordinates[0].toFixed(4) }},
+              {{ f.geometry.coordinates[1].toFixed(4) }}
             </p>
           </div>
 
           <ConfirmDialog
-            v-if="store.currentRole === 'family' || store.currentRole === 'elder'"
+            v-if="f.properties.created_by === store.currentUserId"
             title="删除常去地点？"
             :description="`移除「${f.properties.name}」后，在该处长时间停留将按普通陌生区域判定。`"
             confirm-text="删除"
@@ -262,12 +253,10 @@ function togglePickOnMap() {
         </li>
       </ul>
 
-      <CollapsibleRoot
-        v-if="store.currentRole === 'family' || store.currentRole === 'elder'"
-        v-model:open="placeFormOpen"
-        class="pt-1"
-      >
-        <CollapsibleTrigger class="flex w-full items-center justify-between py-1 text-xs font-semibold text-zju-800">
+      <CollapsibleRoot v-model:open="placeFormOpen" class="pt-1">
+        <CollapsibleTrigger
+          class="flex w-full items-center justify-between py-1 text-xs font-semibold text-zju-800"
+        >
           <span class="inline-flex items-center gap-1">
             <Plus class="h-3.5 w-3.5" aria-hidden="true" />
             <span>添加常去地点</span>
@@ -279,7 +268,10 @@ function togglePickOnMap() {
           />
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <form class="mt-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3" @submit.prevent="submitPlace">
+          <form
+            class="mt-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+            @submit.prevent="submitPlace"
+          >
             <div class="flex items-center justify-between">
               <span class="text-[11px] text-slate-500">可直接在地图上点选坐标</span>
               <AppleButton
@@ -303,9 +295,29 @@ function togglePickOnMap() {
               </select>
             </div>
             <div class="grid grid-cols-3 gap-1.5">
-              <input v-model="placeLon" type="text" aria-label="经度" placeholder="经度" class="apple-input tabular h-8 font-mono text-[11px]" />
-              <input v-model="placeLat" type="text" aria-label="纬度" placeholder="纬度" class="apple-input tabular h-8 font-mono text-[11px]" />
-              <input v-model="placeRadius" type="number" min="5" max="200" aria-label="半径米" placeholder="半径(m)" class="apple-input tabular h-8 font-mono text-[11px]" />
+              <input
+                v-model="placeLon"
+                type="text"
+                aria-label="经度"
+                placeholder="经度"
+                class="apple-input tabular h-8 font-mono text-[11px]"
+              />
+              <input
+                v-model="placeLat"
+                type="text"
+                aria-label="纬度"
+                placeholder="纬度"
+                class="apple-input tabular h-8 font-mono text-[11px]"
+              />
+              <input
+                v-model="placeRadius"
+                type="number"
+                min="5"
+                max="200"
+                aria-label="半径米"
+                placeholder="半径(m)"
+                class="apple-input tabular h-8 font-mono text-[11px]"
+              />
             </div>
             <AppleButton type="submit" variant="primary" size="sm" :pill="false" block>
               保存地点

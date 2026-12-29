@@ -1,6 +1,6 @@
 """后台模拟手表轨迹回放引擎。
 
-支持按指定倍速回放第 5.2 节的 181 点轨迹（默认 30 倍速，10 秒间隔下
+支持按指定倍速回放路网行程（默认 30 倍速，10 秒间隔下
 约 0.33 秒推送一点，1 分钟演完半小时），并支持漂移/断联/重连/SOS/跌倒/
 返回走廊等异常事件注入，通过 SSE 实时向不同角色广播权限过滤后的载荷。
 """
@@ -19,7 +19,7 @@ from app.sse import SSEBroadcaster
 
 
 class TrajectorySimulator:
-    """181 点轨迹异步回放控制器。"""
+    """路网轨迹异步回放控制器。"""
 
     def __init__(
         self,
@@ -161,7 +161,7 @@ class TrajectorySimulator:
                 self._speed = req.speed
 
             if req.action == "scene":
-                if not isinstance(self._repo, PostgresReplay) or (req.elder_id == 1 and req.scenario):
+                if not isinstance(self._repo, PostgresReplay):
                     raise HTTPException(422, "此模式不支持所选场景")
                 await self._stop_task()
                 self._current_index = await self._repo.select_scene(req.elder_id, req.scenario)

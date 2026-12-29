@@ -27,22 +27,22 @@ async def test_simulation_seek_accept_feedback_and_confirm_safe(async_client: As
     r_layers = await async_client.get("/api/map/layers", headers={"X-User-Id": "201"})
     assert r_layers.status_code == 200
     layers = r_layers.json()
-    assert len(layers["danger_zones"]["features"]) == 1
+    assert len(layers["danger_zones"]["features"]) == 2
     assert len(layers["walkways"]["features"]) == 1
     assert len(layers["workers"]["features"]) == 3
 
-    # seek 到 108（08:18:00，L3 告警 + 自动派单）
-    r_seek = await async_client.post("/api/simulation/control", json={"action": "seek", "index": 108})
+    # 沿路网行程出发，注入 SOS 触发自动派单
+    r_seek = await async_client.post("/api/simulation/control", json={"action": "seek", "index": 0})
     assert r_seek.status_code == 200
-    sim = r_seek.json()
+    sim = (await async_client.post("/api/simulation/inject", json={"type": "sos"})).json()["data"]
     assert sim["active_alert_level"] == 3
-    assert sim["in_corridor"] is False
+    assert sim["in_corridor"] is True
     assert sim["in_circular_fence"] is True
 
     # 网格员甲可见任务但无位置
-    r_tasks_301 = await async_client.get("/api/tasks", headers={"X-User-Id": "301"})
-    assert r_tasks_301.status_code == 200
-    task = r_tasks_301.json()[0]
+    r_tasks_311 = await async_client.get("/api/tasks", headers={"X-User-Id": "311"})
+    assert r_tasks_311.status_code == 200
+    task = r_tasks_311.json()[0]
     assert task["elder_latest"] is None
     task_id = task["task_id"]
 
@@ -58,15 +58,15 @@ async def test_simulation_seek_accept_feedback_and_confirm_safe(async_client: As
     r_fb = await async_client.post(
         f"/api/tasks/{task_id}/feedback",
         headers={"X-User-Id": winner_id},
-        json={"result": "已找到王奶奶，准备护送回家"},
+        json={"result": "已找到陈奶奶，准备护送回家"},
     )
     assert r_fb.status_code == 200
-    assert r_fb.json()["result"] == "已找到王奶奶，准备护送回家"
+    assert r_fb.json()["result"] == "已找到陈奶奶，准备护送回家"
 
     # 医生查询健康事件无坐标；管理员查询轨迹被 403 阻断
-    r_health_doc = await async_client.get("/api/elders/1/health-events", headers={"X-User-Id": "401"})
+    r_health_doc = await async_client.get("/api/elders/2/health-events", headers={"X-User-Id": "401"})
     assert r_health_doc.status_code == 200
-    r_track_admin = await async_client.get("/api/elders/1/tracks", headers={"X-User-Id": "501"})
+    r_track_admin = await async_client.get("/api/elders/2/tracks", headers={"X-User-Id": "501"})
     assert r_track_admin.status_code == 403
 
     # 家属确认平安后，任务关闭且接单人不再看到位置
@@ -94,7 +94,7 @@ async def test_familiar_place_crud_and_settings(async_client: AsyncClient):
     """验证常去地点增删及老人自动协助开关权限。"""
     # 家属新增常去地点
     r_create = await async_client.post(
-        "/api/elders/1/familiar-places",
+        "/api/elders/2/familiar-places",
         headers={"X-User-Id": "201"},
         json={"name": "社区书屋", "place_type": "library", "lon": 120.132, "lat": 30.308, "radius_m": 20.0},
     )
@@ -102,22 +102,65 @@ async def test_familiar_place_crud_and_settings(async_client: AsyncClient):
     place_id = r_create.json()["place_id"]
 
     # 老人无法删除家属自建地点，家属可删除
-    r_del_elder = await async_client.delete(f"/api/familiar-places/{place_id}", headers={"X-User-Id": "101"})
+    r_del_elder = await async_client.delete(f"/api/familiar-places/{place_id}", headers={"X-User-Id": "102"})
     assert r_del_elder.status_code == 403
     r_del_fam = await async_client.delete(f"/api/familiar-places/{place_id}", headers={"X-User-Id": "201"})
     assert r_del_fam.status_code == 200
 
     # 自动协助设置仅老人可修改
     r_set_fam = await async_client.patch(
-        "/api/elders/1/settings",
+        "/api/elders/2/settings",
         headers={"X-User-Id": "201"},
         json={"auto_assist_enabled": False},
     )
     assert r_set_fam.status_code == 403
     r_set_elder = await async_client.patch(
-        "/api/elders/1/settings",
-        headers={"X-User-Id": "101"},
+        "/api/elders/2/settings",
+        headers={"X-User-Id": "102"},
         json={"auto_assist_enabled": False},
     )
     assert r_set_elder.status_code == 200
     assert r_set_elder.json()["auto_assist_enabled"] is False
+
+
+@pytest.mark.anyio
+async def test_stale_replay_actions(async_client: AsyncClient):
+    """旧窗口的确认与接单请求不能命中重建后的新记录。"""
+    async def seek() -> dict:
+        response = await async_client.post("/api/simulation/control", json={"action": "seek", "index": 0})
+        response.raise_for_status()
+        await async_client.post("/api/simulation/inject", json={"type": "sos"})
+        return (await async_client.get("/api/tasks")).json()[0]
+
+    old = await seek()
+    await async_client.post("/api/simulation/control", json={"action": "reset"})
+    new = await seek()
+    assert old["alert_id"] != new["alert_id"]
+    assert old["task_id"] != new["task_id"]
+    assert (await async_client.post(f"/api/alerts/{old['alert_id']}/confirm-safe")).status_code == 404
+    worker = {"X-User-Id": "311"}
+    assert (await async_client.post(f"/api/tasks/{old['task_id']}/accept", headers=worker)).status_code == 404
+    assert (await async_client.get("/api/tasks")).json()[0]["assignee_id"] is None
+
+
+@pytest.mark.anyio
+async def test_feedback_validation_and_closure(async_client: AsyncClient):
+    await async_client.post("/api/simulation/control", json={"action": "seek", "index": 0})
+    await async_client.post("/api/simulation/inject", json={"type": "sos"})
+    task = (await async_client.get("/api/tasks")).json()[0]
+    worker = {"X-User-Id": "311"}
+    url = f"/api/tasks/{task['task_id']}"
+    (await async_client.post(url + "/accept", headers=worker)).raise_for_status()
+
+    async def feedback(text: str) -> int:
+        response = await async_client.post(url + "/feedback", headers=worker, json={"result": text})
+        return response.status_code
+
+    assert await feedback("  \t ") == 422
+    assert await feedback(" 已找到 ") == 200
+    alert = f"/api/alerts/{task['alert_id']}"
+    (await async_client.post(alert + "/confirm-safe")).raise_for_status()
+    history = (await async_client.get(alert + "/history")).json()
+    assert await feedback("结单后覆盖") == 409
+    assert (await async_client.get("/api/tasks")).json()[0]["result"] == "已找到"
+    assert (await async_client.get(alert + "/history")).json() == history

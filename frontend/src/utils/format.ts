@@ -59,7 +59,7 @@ export const ALERT_LEVEL_META: Record<
   },
   2: {
     code: 'L2',
-    label: '二级警示：滞留或临近风险区',
+    label: '二级警示',
     shortLabel: '二级警示',
     chipClass: 'bg-orange-50 text-orange-800 border-orange-200',
     panelClass: 'bg-orange-50/75 border-orange-200/90 text-orange-950',
@@ -89,7 +89,7 @@ const REASON_LABELS: Record<string, string> = {
   stay_stranger: '在陌生区域停留超过 5 分钟',
   loitering: '在陌生区域停留',
   dwelling: '在陌生区域停留',
-  wandering: '原地徘徊',
+  wandering: '疑似徘徊',
   near_danger: '临近公共风险区',
   forbidden_zone: '进入禁入区域',
   enter_forbidden: '进入禁入区域',
@@ -132,6 +132,7 @@ const SCOPE_LABELS: Record<string, string> = {
 }
 
 const PLACE_TYPE_LABELS: Record<string, string> = {
+  destination:'目的地',
   home: '住址',
   market: '菜场',
   park: '公园',

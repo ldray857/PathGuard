@@ -88,7 +88,7 @@ const showComparisonValues = computed(
 
 <template>
   <section
-    class="apple-glass-strong w-[min(92vw,340px)] rounded-2xl p-4"
+    class="w-full border-y py-4"
     role="dialog"
     aria-label="习惯走廊与圆形围栏实时对比"
   >

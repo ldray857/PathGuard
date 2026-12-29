@@ -30,6 +30,54 @@ export class ApiError extends Error {
 }
 
 let activeUserId = 201
+let demo = false
+let session: { uid: number; token: string; until: number } | null = null
+let pending: { uid: number; login: Promise<string> } | null = null
+
+export async function login(uid: number, credential?: string) {
+  const response = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ user_id: uid, credential })
+  })
+  if (!response.ok) throw new Error('登录失败，请核对账号和凭据')
+  const data = await response.json()
+  if (!data.demo || uid === activeUserId) {
+    demo = data.demo
+    session = { uid, token: data.access_token, until: Date.now() + data.expires_in * 1000 - 5000 }
+  }
+  return data.access_token as string
+}
+
+async function authorization(uid: number) {
+  if (session?.uid === uid && session.until > Date.now()) return session.token
+  if (!demo) {
+    window.dispatchEvent(new Event('pg-expired'))
+    throw new Error('请登录')
+  }
+  if (pending?.uid === uid) return pending.login
+  const promise = login(uid)
+  pending = { uid, login: promise }
+  try {
+    return await promise
+  } finally {
+    if (pending?.login === promise) pending = null
+  }
+}
+
+export async function logout() {
+  try {
+    await request('/api/auth/logout', { method: 'POST' })
+  } finally {
+    session = null
+  }
+}
+
+export async function setupStream(uid: number) {
+  const token = await authorization(uid)
+  const r = await fetch('/api/auth/stream', { method: 'POST', headers: { Authorization: 'Bearer ' + token } })
+  if (!r.ok) throw new Error('订阅认证失败')
+}
 
 export function setApiUserId(userId: number) {
   activeUserId = userId
@@ -39,9 +87,9 @@ export function getApiUserId(): number {
   return activeUserId
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
-  headers.set('X-User-Id', String(activeUserId))
+  if (path !== '/api/health') headers.set('Authorization', 'Bearer ' + (await authorization(activeUserId)))
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
@@ -52,6 +100,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   })
 
   if (!res.ok) {
+    if (res.status === 401 && headers.get('Authorization') === 'Bearer ' + session?.token) {
+      session = null
+      if (!demo) window.dispatchEvent(new Event('pg-expired'))
+    }
     let detail = `请求失败 (${res.status})`
     try {
       const data = await res.json()
@@ -59,6 +111,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         detail = data.detail
       } else if (typeof data?.message === 'string') {
         detail = data.message
+      } else if (Array.isArray(data?.detail)) {
+        detail = data.detail
+          .map((issue: { loc?: string[]; msg?: string }) =>
+            [issue.loc?.slice(1).join('.'), issue.msg].filter(Boolean).join(' · ')
+          )
+          .join('，')
       } else if (data?.detail) {
         detail = JSON.stringify(data.detail)
       }
@@ -85,7 +143,10 @@ export interface SampleTrip {
   points: number
   meters: number
 }
-export interface DeviceRow { device_id: number; status: string }
+export interface DeviceRow {
+  device_id: number
+  status: string
+}
 
 export interface WalkerState {
   elder_id: number
@@ -100,17 +161,20 @@ export interface WalkerState {
 export const api = {
   walkers: () => request<WalkerState[]>('/api/manage/walkers'),
   osm: (layer: string, bounds: string, signal: AbortSignal) =>
-    request<GeoJSON.FeatureCollection & {truncated:boolean}>('/api/manage/osm/' + layer + '?' + bounds, {signal}),
+    request<GeoJSON.FeatureCollection & { truncated: boolean }>('/api/manage/osm/' + layer + '?' + bounds, {
+      signal
+    }),
   samples: (elder: number) => request<SampleTrip[]>('/api/manage/trips/' + elder),
   devices: () => request<DeviceRow[]>('/api/manage/devices'),
   manage: (path: string, method: 'POST' | 'PUT' | 'DELETE', body?: object) =>
-    request('/api/manage/' + path, {method, body: body ? JSON.stringify(body) : undefined}),
+    request('/api/manage/' + path, { method, body: body ? JSON.stringify(body) : undefined }),
   health: () => request<HealthResponse>('/api/health'),
   users: () => request<AppUser[]>('/api/users'),
-  me: (person=1) => request<MeResponse>('/api/me?elder_id='+person),
+  me: (person = 2) => request<MeResponse>('/api/me?elder_id=' + person),
   elders: () => request<ElderInfo[]>('/api/elders'),
   // The dashboard already requests alerts and tasks separately.
-  elderOverview: (elderId: number) => request<ElderOverview>(`/api/elders/${elderId}/overview?include_activity=false`),
+  elderOverview: (elderId: number) =>
+    request<ElderOverview>(`/api/elders/${elderId}/overview?include_activity=false`),
   tracks: (elderId: number, tripId?: number | null, limit = 500) => {
     const qs = new URLSearchParams()
     if (tripId !== undefined && tripId !== null) qs.set('trip_id', String(tripId))
@@ -181,7 +245,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ result })
     }),
-  simulationState: (person=1) => request<SimulationState>('/api/simulation/state?elder_id='+person),
+  simulationState: (person = 2) => request<SimulationState>('/api/simulation/state?elder_id=' + person),
   simulationControl: (payload: {
     action: 'start' | 'pause' | 'resume' | 'reset' | 'step' | 'seek' | 'scene'
     elder_id?: number

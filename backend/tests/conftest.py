@@ -6,6 +6,7 @@ import sys
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.auth import issue
 from app.main import create_app
 from app.repositories.mock_repo import MockPathGuardRepository
 
@@ -30,9 +31,15 @@ def app():
     return create_app()
 
 
+async def sign_demo_request(request):
+    """仅在测试客户端将用例指定的角色转换为签名，不在应用端接受身份头。"""
+    uid=int(request.headers.pop("X-User-Id","201"))
+    request.headers["Authorization"]="Bearer "+issue(uid)
+
+
 @pytest.fixture
 async def async_client(app):
     """创建异步 HTTP 测试客户端。"""
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+    async with AsyncClient(event_hooks={"request":[sign_demo_request]},transport=transport, base_url="http://testserver") as client:
         yield client

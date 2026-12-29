@@ -5,8 +5,10 @@
 """
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
@@ -14,7 +16,6 @@ from shapely.geometry import LineString, Point
 
 from app.constants import (
     BEIJING_TZ,
-    CIRCULAR_FENCE_RADIUS_M,
     CORRIDOR_BUFFER_M,
     DEMO_COMMUNITY,
     DEMO_DEVICE_ID,
@@ -63,11 +64,10 @@ from app.schemas import (
 from app.seed_data import (
     SimulatedTrackPoint,
     build_demo_trajectory,
+    build_endpoints,
     build_habit_sample_lines,
-    build_home_and_market,
     build_initial_health_events,
     build_walkway_line,
-    build_waterfront_danger_zone,
     build_worker_initial_positions,
     get_demo_users,
 )
@@ -231,17 +231,13 @@ class MockPathGuardRepository:
         self._users: list[DemoUserOut] = get_demo_users()
         self._user_map: dict[int, DemoUserOut] = {u.user_id: u for u in self._users}
         self._trajectory: list[SimulatedTrackPoint] = build_demo_trajectory()
-        self._home_point, self._market_point = build_home_and_market()
-        self._circular_fence_area_m2 = circle_area_m2(CIRCULAR_FENCE_RADIUS_M)
+        self._home_point, self._destination_point = build_endpoints()
 
-        self._danger_zones: list[DangerZoneSpec] = [
-            DangerZoneSpec(
-                zone_id=1,
-                name="临水禁入区",
-                zone_type="waterfront",
-                is_forbidden=True,
-                geom=build_waterfront_danger_zone(),
-            )
+        zones = json.loads((Path(__file__).resolve().parents[3] / "db/sample_zones.json").read_text(encoding="utf8"))
+        self._danger_zones = [
+            DangerZoneSpec(zone_id=i, name=z["name"], zone_type="community", is_forbidden=z["forbidden"],
+                           geom=lonlat_to_metric(*z["point"]).buffer(8))
+            for i,z in enumerate(zones,1) if z["district"]==DEMO_COMMUNITY
         ]
         self._walkways: list[_WalkwayRecord] = [_WalkwayRecord(path_id=1, name="路口步道", geom=build_walkway_line())]
         self._habit_sample_lines = build_habit_sample_lines()
@@ -251,10 +247,12 @@ class MockPathGuardRepository:
             forbidden,
             buffer_m=CORRIDOR_BUFFER_M,
         )
+        self._radius = max(self._home_point.distance(pt.point) for pt in self._trajectory) + CORRIDOR_BUFFER_M
+        self._circular_fence_area_m2 = circle_area_m2(self._radius)
         self._corridors: list[CorridorSpec] = [
             CorridorSpec(
                 corridor_id=1,
-                route_name="早市路线",
+                route_name="公园路线",
                 day_type="daily",
                 start_time=time(7, 0, 0),
                 end_time=time(9, 0, 0),
@@ -292,12 +290,12 @@ class MockPathGuardRepository:
 
     @property
     def trajectory(self) -> list[SimulatedTrackPoint]:
-        """返回预置的 181 点演示轨迹。"""
+        """返回预置的 路网演示轨迹。"""
         return self._trajectory
 
     @property
     def corridor_area_m2(self) -> float:
-        """返回早市习惯走廊面积（平方米）。"""
+        """返回公园习惯走廊面积（平方米）。"""
         return self._corridor_area_m2
 
     @property
@@ -316,8 +314,8 @@ class MockPathGuardRepository:
         self._elders = {
             DEMO_ELDER_ID: _ElderRecord(
                 elder_id=DEMO_ELDER_ID,
-                user_id=101,
-                name="王奶奶",
+                user_id=102,
+                name="陈奶奶",
                 community=DEMO_COMMUNITY,
                 auto_assist_enabled=True,
                 device_id=DEMO_DEVICE_ID,
@@ -331,10 +329,10 @@ class MockPathGuardRepository:
             _AccessGrant(DEMO_ELDER_ID, 401, "health", base_grant_time),
         ]
         self._familiar_places = [
-            FamiliarPlaceSpec(1, "家", "home", self._home_point, 25.0),
-            FamiliarPlaceSpec(2, "菜场", "market", self._market_point, 25.0),
+            FamiliarPlaceSpec(1, "长征桥", "home", self._home_point, 25.0),
+            FamiliarPlaceSpec(2, "江墅铁路遗址公园", "destination", self._destination_point, 25.0),
         ]
-        self._familiar_place_owners = {1: 101, 2: 101}
+        self._familiar_place_owners = {1: 102, 2: 102}
         self._next_place_id = 3
 
         worker_positions = build_worker_initial_positions()
@@ -355,9 +353,7 @@ class MockPathGuardRepository:
         self._alerts = []
         self._alert_history = []
         self._tasks = []
-        self._next_alert_id = 1
-        self._next_history_id = 1
-        self._next_task_id = 1
+        # 同一进程内保持编号单调，避免重置前的在途请求操作新任务。
 
         raw_events = build_initial_health_events()
         self._health_events = [
@@ -562,7 +558,7 @@ class MockPathGuardRepository:
                     "name": place.name,
                     "place_type": place.place_type,
                     "radius_m": place.radius_m,
-                    "created_by": self._familiar_place_owners.get(place.place_id, 101),
+                    "created_by": self._familiar_place_owners.get(place.place_id, 102),
                 },
             )
             for place in self._familiar_places
@@ -800,7 +796,7 @@ class MockPathGuardRepository:
             in_corridor = True
             dist_corridor = None
 
-        in_circle = float(self._home_point.distance(point)) <= CIRCULAR_FENCE_RADIUS_M
+        in_circle = float(self._home_point.distance(point)) <= self._radius
         dist_danger = min(float(z.geom.distance(point)) for z in self._danger_zones) if self._danger_zones else None
         return in_corridor, dist_corridor, in_circle, dist_danger
 
@@ -1003,13 +999,14 @@ class MockPathGuardRepository:
                 self._pending_log_index = None
 
     async def inject_return_corridor(self) -> list[IngestOutcome]:
-        """连续写入 3 个位于早市走廊内的有效点，测试一级告警 auto_resolved。"""
+        """连续写入 3 个位于公园走廊内的有效点，测试一级告警 auto_resolved。"""
         base_time = self._current_sim_time or self._trajectory[0].recorded_at
-        corridor_pt = self._trajectory[46].point  # (-200, 0) 岔路口，位于走廊内
+        corridor_pt = self._home_point
         outcomes: list[IngestOutcome] = []
         # 先确保与当前位置之间不超过漂移速度阈值，分步返回
+        distance = self._latest_state.geom.distance(corridor_pt) if self._latest_state.geom else 0
         for i in range(1, 4):
-            ts = base_time + timedelta(seconds=i * 30)
+            ts = base_time + timedelta(seconds=distance / 5 + i * 10)
             outcomes.append(await self.ingest_location(corridor_pt, ts))
         return outcomes
 
@@ -1138,7 +1135,7 @@ class MockPathGuardRepository:
             habit_corridors=corridors,
             circular_fence=CircularFenceOut(
                 center=metric_point_to_geojson(self._home_point),
-                radius_m=CIRCULAR_FENCE_RADIUS_M,
+                radius_m=self._radius,
                 area_m2=round(self._circular_fence_area_m2, 2),
             ),
             familiar_places=familiar,
@@ -1362,6 +1359,8 @@ class MockPathGuardRepository:
         target = self._user_map.get(payload.user_id)
         if target is None:
             raise HTTPException(status_code=404, detail=f"未找到目标用户: {payload.user_id}")
+        if target.role != ("doctor" if payload.scope == "health" else "family"):
+            raise HTTPException(422, "角色与授权范围不匹配")
         valid_from = payload.valid_from or self._current_sim_time or self._trajectory[0].recorded_at
         # 若已存在同一主键授权则更新有效期
         for grant in self._access_grants:
@@ -1549,10 +1548,12 @@ class MockPathGuardRepository:
             include_geom = user is not None and self._can_view_elder_latest(user, elder_id)
             return self._build_alert_out(alert, include_geom=include_geom)
 
-    async def list_tasks(self, user: DemoUserOut) -> list[AssistTaskOut]:
+    async def list_tasks(self, user: DemoUserOut, *, alert_id: int | None = None) -> list[AssistTaskOut]:
         """按角色过滤协助任务列表。"""
         results: list[AssistTaskOut] = []
         for task in reversed(self._tasks):
+            if alert_id is not None and task.alert_id != alert_id:
+                continue
             if user.role == "worker":
                 if not (self._is_task_candidate(user.user_id, task) or task.assignee_id == user.user_id):
                     continue
@@ -1612,7 +1613,7 @@ class MockPathGuardRepository:
             return await self._try_accept_locked(user, task_id)
 
     async def concurrent_accept_demo(self, task_id: int) -> ConcurrentAcceptDemoResponse:
-        """并发模拟网格员 301 与 302 同时抢单。"""
+        """并发模拟受邀网格员抢单。"""
 
         async def _attempt(worker_id: int) -> AcceptResultItem:
             worker = self._user_map[worker_id]
@@ -1635,7 +1636,10 @@ class MockPathGuardRepository:
                     message=str(exc.detail),
                 )
 
-        results = await asyncio.gather(_attempt(301), _attempt(302))
+        task = self._get_task_by_id(task_id)
+        if task is None:
+            raise HTTPException(404, "未找到任务")
+        results = await asyncio.gather(*(_attempt(uid) for uid in task.candidate_ids))
         winner = next((item for item in results if item.accepted), None)
         return ConcurrentAcceptDemoResponse(
             task_id=task_id,
@@ -1652,6 +1656,10 @@ class MockPathGuardRepository:
                 raise HTTPException(status_code=404, detail=f"未找到任务: {task_id}")
             if user.role != "worker" or task.assignee_id != user.user_id:
                 raise HTTPException(status_code=403, detail="仅接单网格员可提交反馈")
+            if task.end_time is not None:
+                raise HTTPException(status_code=409, detail="任务已结束，无法修改反馈")
+            if task.result == result:
+                return self._build_task_out(user, task)
             task.result = result
             alert = self._get_alert_by_id(task.alert_id)
             if alert is not None:

@@ -31,9 +31,9 @@ BEGIN
         CREATE ROLE sw_admin NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sw_backend') THEN
-        CREATE ROLE sw_backend LOGIN PASSWORD 'pathguard_123' NOINHERIT NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+        CREATE ROLE sw_backend LOGIN NOINHERIT NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
     ELSE
-        ALTER ROLE sw_backend WITH LOGIN PASSWORD 'pathguard_123' NOINHERIT NOBYPASSRLS;
+        ALTER ROLE sw_backend WITH LOGIN NOINHERIT NOBYPASSRLS;
     END IF;
 END
 $$;
@@ -915,6 +915,7 @@ AS $$
 DECLARE
     v_uid bigint;
     v_elder_id bigint;
+    v_closed boolean;
     v_ts timestamptz;
     v_existing bigint;
 BEGIN
@@ -923,15 +924,20 @@ BEGIN
         RAISE EXCEPTION '未认证用户' USING ERRCODE = '42501';
     END IF;
 
-    SELECT elder_id INTO v_elder_id
+    -- 与确认平安、自动派单按同一顺序加锁，等待后重新判断告警和任务状态。
+    SELECT elder_id, status = 'closed' INTO v_elder_id, v_closed
     FROM sw.alert
-    WHERE alert_id = p_alert_id AND status <> 'closed';
-    IF v_elder_id IS NULL THEN
-        RAISE EXCEPTION '未找到活动告警: %', p_alert_id;
+    WHERE alert_id = p_alert_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '未找到告警: %', p_alert_id USING ERRCODE = 'P0002';
     END IF;
 
     IF NOT (sw.fn_is_elder_self(v_elder_id) OR sw.fn_has_care_scope(v_elder_id, 'assist')) THEN
         RAISE EXCEPTION '无权为该告警申请社区协助' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_closed THEN
+        RAISE EXCEPTION '该告警已关闭，无法派单' USING ERRCODE = '55000';
     END IF;
 
     SELECT task_id INTO v_existing
@@ -1002,7 +1008,7 @@ BEGIN
 
     SELECT * INTO v_alert FROM sw.alert WHERE alert_id = p_alert_id FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION '未找到告警: %', p_alert_id;
+        RAISE EXCEPTION '未找到告警: %', p_alert_id USING ERRCODE = 'P0002';
     END IF;
 
     IF NOT (sw.fn_is_elder_self(v_alert.elder_id) OR sw.fn_has_care_scope(v_alert.elder_id, 'alert')) THEN
@@ -2072,7 +2078,8 @@ CREATE POLICY p_worker_read_task ON sw.assist_task FOR SELECT TO sw_worker
 CREATE POLICY p_worker_upd_task ON sw.assist_task FOR UPDATE TO sw_worker
     USING (
         sw.fn_is_task_candidate(task_id)
-        AND ((assignee_id IS NULL AND end_time IS NULL) OR assignee_id = sw.fn_current_user_id())
+        AND end_time IS NULL
+        AND (assignee_id IS NULL OR assignee_id = sw.fn_current_user_id())
     )
     WITH CHECK (
         sw.fn_is_task_candidate(task_id)
@@ -2095,3 +2102,5 @@ CREATE POLICY p_family_read_tc ON sw.task_candidate FOR SELECT TO sw_family
     ));
 CREATE POLICY p_worker_read_tc ON sw.task_candidate FOR SELECT TO sw_worker
     USING (user_id = sw.fn_current_user_id());
+
+\ir business.sql

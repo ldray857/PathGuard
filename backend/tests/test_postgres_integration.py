@@ -1,10 +1,10 @@
 """仅在一次性测试库验证 PostGIS、角色隔离及双会话接单。"""
 
 import asyncio
-import math
 import os
 import selectors
 import sys
+from datetime import datetime
 
 import pytest
 from fastapi import HTTPException
@@ -29,7 +29,7 @@ def test_postgres_repo_full_rls_and_concurrent_accept():
 
 
 async def _run_postgres_repo_verification() -> None:
-    repo = PostgresPathGuardRepository(TEST_DB_URL)
+    repo = PostgresPathGuardRepository(TEST_DB_URL, demo_replay=True)
     async with repo.pool:
         await _verify_repository(repo)
 
@@ -37,39 +37,28 @@ async def _run_postgres_repo_verification() -> None:
 async def _verify_repository(repo: PostgresPathGuardRepository) -> None:
     assert await repo.ping() is True
 
-    users = {u.user_id: u for u in await repo.list_users()}
-    assert len(users) == 7
-
-    # 各角色老人列表均正常（无权限报错）
-    assert len(await repo.list_elders(users[101])) == 1
-    assert len(await repo.list_elders(users[201])) == 1
-    assert len(await repo.list_elders(users[401])) == 1
-    assert len(await repo.list_elders(users[501])) == 1
-    assert len(await repo.list_elders(users[301])) == 1
-
-    # 公共图层（含医生不读 worker_location）
+    users = await repo.load_walk_accounts()
+    assert len(users) == 19
+    assert {u.elder_id for u in users.values() if u.role == "elder"} == {2, 3, 4, 5}
+    assert len(await repo.list_elders(users[102])) == 1
+    for uid in (201, 401, 501):
+        assert len(await repo.list_elders(users[uid])) == 4
     layers_family = await repo.get_map_layers(users[201])
-    assert len(layers_family.danger_zones.features) == 1
-    assert len(layers_family.walkways.features) == 1
-    assert len(layers_family.workers.features) == 3
-    layers_doctor = await repo.get_map_layers(users[401])
-    assert len(layers_doctor.workers.features) == 0
-
-    # 家属总览：包含走廊(~1.87万 m²)、圆(~118.82万 m²)、活动告警与待接单任务
+    assert layers_family.walkways.features
+    assert len(layers_family.workers.features) == 12
+    assert not (await repo.get_map_layers(users[401])).workers.features
+    async with repo.pool.connection() as conn:
+        await conn.execute("SELECT sw.demo_replay(60,true,NULL,2)")
+        await conn.execute("SELECT sw.demo_replay(NULL,false,'sos',2)")
     ov_family = await repo.get_elder_overview(users[201], DEMO_ELDER_ID)
     assert ov_family.latest_state is not None
     assert len(ov_family.habit_corridors.features) == 1
-    corr_area = float(ov_family.habit_corridors.features[0].properties["area_m2"])
-    assert math.isclose(corr_area, 18702.33, abs_tol=30.0)
     assert ov_family.circular_fence is not None
-    assert ov_family.circular_fence.radius_m == pytest.approx(615)
-    assert math.isclose(ov_family.circular_fence.area_m2, 1_188_228.88, abs_tol=10.0)
+    assert ov_family.circular_fence.radius_m == pytest.approx(1017.5, abs=0.1)
     assert ov_family.active_alert is not None and ov_family.active_alert.level == 3
     assert ov_family.active_task is not None
-
-    # 轨迹查询（trip_id=6 -> 181 点）
     tracks_family = await repo.get_elder_tracks(users[201], DEMO_ELDER_ID, trip_id=6)
-    assert tracks_family.summary.total_points == 181
+    assert tracks_family.summary.total_points == 61
 
     # 医生仅读无坐标健康视图
     health_doc = await repo.list_health_events(users[401], DEMO_ELDER_ID)
@@ -96,16 +85,14 @@ async def _verify_repository(repo: PostgresPathGuardRepository) -> None:
         await repo.get_elder_tracks(users[501], DEMO_ELDER_ID)
     assert exc_adm_trk.value.status_code == 403
 
-    # 网格员接单前：甲/乙可见任务无位置，丙(303)不可见
-    tasks_301_pre = await repo.list_tasks(users[301])
-    tasks_303_pre = await repo.list_tasks(users[303])
-    assert len(tasks_301_pre) == 1 and tasks_301_pre[0].elder_latest is None
-    assert len(tasks_303_pre) == 0
-    # 网格员查告警列表不触发 a.geom 列权限异常
-    alerts_301 = await repo.list_alerts(users[301])
-    assert len(alerts_301) == 1 and alerts_301[0].geom is None
-
-    task_id = tasks_301_pre[0].task_id
+    first, second = ov_family.active_task.candidate_ids
+    excluded, = {311, 312, 313} - {first, second}
+    assert not await repo.list_tasks(users[excluded])
+    for uid in (first, second):
+        pending = await repo.list_tasks(users[uid])
+        assert len(pending) == 1 and pending[0].elder_latest is None
+        assert (await repo.list_alerts(users[uid]))[0].geom is None
+    task_id = ov_family.active_task.task_id
     # 真实双会话并发抢单：恰好 1 人成功 (200)，1 人冲突 (409)
     race = await repo.concurrent_accept_demo(task_id)
     winners = [r for r in race.results if r.accepted]
@@ -121,7 +108,7 @@ async def _verify_repository(repo: PostgresPathGuardRepository) -> None:
     loser_tasks = await repo.list_tasks(users[loser_id])
     assert winner_tasks[0].elder_latest is not None
     assert winner_tasks[0].guidance is not None
-    assert "路口步道" in winner_tasks[0].guidance.summary_text
+    assert winner_tasks[0].guidance.summary_text
     assert loser_tasks[0].elder_latest is None
     assert loser_tasks[0].guidance is None
 
@@ -138,10 +125,44 @@ async def _verify_repository(repo: PostgresPathGuardRepository) -> None:
     assert ov_winner_post.latest_state is None
 
     # 撤销家属 location 授权后立即阻断位置和轨迹
-    await repo.revoke_care_access(users[101], DEMO_ELDER_ID, 201, "location")
+    await repo.revoke_care_access(users[102], DEMO_ELDER_ID, 201, "location")
     ov_fam_revoked = await repo.get_elder_overview(users[201], DEMO_ELDER_ID)
     assert ov_fam_revoked.latest_state is None
     with pytest.raises(HTTPException) as exc_fam_revoked:
         await repo.get_elder_tracks(users[201], DEMO_ELDER_ID)
     assert exc_fam_revoked.value.status_code == 403
-    await repo.grant_care_access(users[101], DEMO_ELDER_ID, CareAccessGrantCreate(user_id=201, scope="location"))
+    await repo.grant_care_access(users[102], DEMO_ELDER_ID, CareAccessGrantCreate(user_id=201, scope="location", valid_from=datetime.fromisoformat("2026-12-01T00:00:00+08:00")))
+
+    # 已结单记录不可改写，重复确认保持幂等。
+    alert_id = closed_alert.alert_id
+    history = await repo.get_alert_history(users[201], alert_id)
+    await repo.confirm_safe(users[201], alert_id)
+    with pytest.raises(HTTPException) as late:
+        await repo.submit_task_feedback(users[winner_id], task_id, "延迟反馈")
+    assert late.value.status_code == 409
+    with pytest.raises(HTTPException) as denied:
+        await repo.submit_task_feedback(users[loser_id], task_id, "非接单人反馈")
+    assert denied.value.status_code == 403
+    async with repo.scoped_cursor(users[winner_id]) as cur:
+        await cur.execute("UPDATE sw.assist_task SET result = '延迟反馈' WHERE task_id = %s", (task_id,))
+        assert cur.rowcount == 0
+    assert (await repo.list_tasks(users[winner_id]))[0].result == fb_task.result
+    assert await repo.get_alert_history(users[201], alert_id) == history
+    with pytest.raises(HTTPException) as closed:
+        await repo.request_assist(users[201], alert_id)
+    assert closed.value.status_code == 409
+    for action in (repo.request_assist, repo.confirm_safe):
+        with pytest.raises(HTTPException) as missing:
+            await action(users[201], -1)
+        assert missing.value.status_code == 404
+
+    # 定向推送仍服从角色裁剪，已结束任务不能携带导航或位置。
+    payload = await repo.build_sse_task_payload(winner_id, task_id)
+    assert payload and payload["task_id"] == task_id
+    assert payload["guidance"] is None and payload["elder_latest"] is None
+    assert await repo.build_sse_task_payload(excluded, task_id) is None
+    assert await repo.build_sse_task_payload(winner_id, -1) is None
+    event = await repo.build_sse_alert_payload(201, alert_id)
+    assert event and event["alert_id"] == alert_id and event["status"] == "closed"
+    assert await repo.build_sse_alert_payload(401, alert_id) is None
+    assert await repo.build_sse_alert_payload(201, -1) is None

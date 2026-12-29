@@ -29,6 +29,18 @@ use([
 ])
 
 const store = usePathGuardStore()
+const filter = ref('')
+const details = computed(() =>
+  store.healthEvents.filter((e) => !filter.value || e.event_type === filter.value)
+)
+const types: Record<string, string> = { sos: 'SOS 求助', fall: '疑似跌倒', heart_rate: '心率' }
+function report(kind: 'sos' | 'fall') {
+  if (
+    store.simState?.playback_enabled ||
+    confirm(kind === 'sos' ? '立即发送紧急求助？' : '确认上报疑似跌倒？')
+  )
+    void store.triggerElderDeviceEvent(kind)
+}
 const eventsOpen = ref(true)
 
 const isDoctor = computed(() => store.currentRole === 'doctor')
@@ -36,7 +48,7 @@ const isElder = computed(() => store.currentRole === 'elder')
 
 const heartRateEvents = computed(() => {
   return [...store.healthEvents]
-    .filter((e) => e.event_type === 'heart_rate' && Number.isFinite(Number(e.value)))
+    .filter((e) => e.event_type === 'heart_rate' && e.value != null && Number.isFinite(Number(e.value)))
     .sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime())
 })
 
@@ -176,18 +188,21 @@ const chartOption = computed(() => {
 
     <!-- Elder Watch SOS / Fall Controls -->
     <section v-if="isElder" class="grid grid-cols-2 gap-2">
-      <AppleButton variant="danger" size="md" :pill="false" block @click="store.triggerElderDeviceEvent('sos')">
+      <AppleButton variant="danger" size="md" :pill="false" block @click="report('sos')">
         <Siren class="h-4 w-4" aria-hidden="true" />
         <span>SOS 紧急求助</span>
       </AppleButton>
-      <AppleButton variant="warning" size="md" :pill="false" block @click="store.triggerElderDeviceEvent('fall')">
+      <AppleButton variant="warning" size="md" :pill="false" block @click="report('fall')">
         <Activity class="h-4 w-4" aria-hidden="true" />
         <span>上报疑似跌倒</span>
       </AppleButton>
     </section>
 
     <!-- Heart Rate Summary Strip -->
-    <section v-if="stats" class="grid grid-cols-3 divide-x divide-slate-200 rounded-xl border border-slate-200 bg-slate-50/60 py-2.5">
+    <section
+      v-if="stats"
+      class="grid grid-cols-2 sm:grid-cols-4 gap-y-4 divide-x divide-slate-200 rounded-xl border border-slate-200 bg-slate-50/60 py-2.5"
+    >
       <div class="px-3">
         <div class="text-[11px] text-slate-500">最近一次</div>
         <div class="tabular mt-0.5 font-mono text-base font-bold text-zju-800">
@@ -206,6 +221,10 @@ const chartOption = computed(() => {
           {{ stats.min }}–{{ stats.max }} bpm
         </div>
       </div>
+      <div class="px-3">
+        <div class="text-xs text-slate-500">异常事件</div>
+        <b class="text-base">{{ urgentEvents.length }} 次</b>
+      </div>
     </section>
 
     <!-- Heart Rate Chart -->
@@ -222,17 +241,19 @@ const chartOption = computed(() => {
         {{ store.healthDeniedReason || '暂无心率采集记录' }}
       </div>
 
-      <div v-else class="h-44 w-full rounded-xl border border-slate-200/80 bg-white p-1.5">
+      <div v-else class="h-[280px] w-full rounded-xl border border-slate-200/80 bg-white p-1.5">
         <VChart :option="chartOption" autoresize class="h-full w-full" />
       </div>
     </section>
 
     <!-- SOS / Fall Events Table -->
     <CollapsibleRoot v-model:open="eventsOpen" class="border-t border-slate-200 pt-3">
-      <CollapsibleTrigger class="flex w-full items-center justify-between py-1 text-xs font-semibold text-slate-900">
+      <CollapsibleTrigger
+        class="flex w-full items-center justify-between py-1 text-xs font-semibold text-slate-900"
+      >
         <span>
-          跌倒与求助记录
-          <span class="ml-1 tabular font-normal text-slate-400">{{ urgentEvents.length }}</span>
+          健康事件明细
+          <span class="ml-1 tabular font-normal text-slate-400">{{ details.length }}</span>
         </span>
         <ChevronDown
           class="h-3.5 w-3.5 text-slate-400 transition-transform duration-150"
@@ -242,11 +263,15 @@ const chartOption = computed(() => {
       </CollapsibleTrigger>
 
       <CollapsibleContent class="mt-2">
+        <select v-model="filter" class="apple-input mb-3" aria-label="筛选健康事件">
+          <option value="">全部事件</option>
+          <option v-for="(label, id) in types" :key="id" :value="id">{{ label }}</option>
+        </select>
         <div
-          v-if="urgentEvents.length === 0"
+          v-if="!details.length"
           class="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-[11px] text-slate-400"
         >
-          暂无跌倒或 SOS 上报记录
+          暂无符合条件的记录
         </div>
 
         <table v-else class="w-full border-collapse text-left text-xs">
@@ -254,25 +279,22 @@ const chartOption = computed(() => {
             <tr class="border-b border-slate-200 text-[11px] text-slate-500">
               <th class="py-1.5 font-medium">时间</th>
               <th class="py-1.5 font-medium">类型</th>
-              <th class="py-1.5 font-medium">位置说明</th>
+              <th class="py-1.5 font-medium">数值 / 备注</th>
             </tr>
           </thead>
           <tbody>
-            <tr
-              v-for="ev in urgentEvents"
-              :key="ev.event_id"
-              class="border-b border-slate-100 last:border-b-0"
-            >
+            <tr v-for="ev in details" :key="ev.event_id" class="border-b border-slate-100 last:border-b-0">
               <td class="tabular py-2 font-mono text-[11px] text-slate-600">
                 {{ formatDateTimeCompact(ev.recorded_at) }}
               </td>
               <td class="py-2">
-                <StatusPill :tone="ev.event_type === 'sos' ? 'danger' : 'orange'">
+                <span v-if="ev.event_type === 'heart_rate'">心率</span
+                ><StatusPill v-else :tone="ev.event_type === 'sos' ? 'danger' : 'orange'">
                   {{ ev.event_type === 'sos' ? 'SOS 求助' : '疑似跌倒' }}
                 </StatusPill>
               </td>
               <td class="py-2 text-[11px] text-slate-500">
-                {{ isDoctor ? '医生端隐藏' : '见告警地图' }}
+                {{ ev.event_type === 'heart_rate' && ev.value != null ? ev.value + ' bpm' : ev.note || '—' }}
               </td>
             </tr>
           </tbody>

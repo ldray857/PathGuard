@@ -56,6 +56,12 @@ with psycopg.connect("") as conn:
     if routing:
         conn.execute("ANALYZE sw.route_vertex")
         conn.execute("ANALYZE sw.route_edge")
+    # 根据离线 OSM 道路和水体边界选取模拟点，与正常/偏离路线保持缓冲。
+    zones=json.loads(Path(__file__).with_name("sample_zones.json").read_text(encoding="utf8"))
+    for z in zones:
+        conn.execute("""INSERT INTO sw.danger_zone(name,zone_type,is_forbidden,geom)
+          VALUES(%s,'community',%s,ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(%s,%s),4326),4549),8))""",
+          (z["name"],z["forbidden"],*z["point"]))
     conn.execute("RESET ROLE")
     conn.execute("""
         INSERT INTO sw.walkway(name,geom)
@@ -67,4 +73,4 @@ with psycopg.connect("") as conn:
         ) road WHERE r.eid>1 AND r.mode<2 AND r.idx%5=0
     """)
     conn.execute("SELECT setval('sw.device_binding_binding_id_seq',1005)")
-    conn.execute("SELECT setval('sw.habit_corridor_corridor_id_seq',5)")
+    conn.execute("SELECT setval('sw.habit_corridor_corridor_id_seq',6)")

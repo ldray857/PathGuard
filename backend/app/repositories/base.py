@@ -127,7 +127,7 @@ class PathGuardRepository(Protocol):
         """触发 SOS 或跌倒事件并升级为三级告警。"""
         ...
 
-    async def list_tasks(self, user: DemoUserOut) -> list[AssistTaskOut]:
+    async def list_tasks(self, user: DemoUserOut, *, alert_id: int | None = None) -> list[AssistTaskOut]:
         """查询任务列表（网格员仅见受邀/本人任务；接单前与结单后不含老人位置）。"""
         ...
 
@@ -140,7 +140,7 @@ class PathGuardRepository(Protocol):
         ...
 
     async def concurrent_accept_demo(self, task_id: int) -> ConcurrentAcceptDemoResponse:
-        """模拟网格员 301 与 302 并发抢单竞争。"""
+        """模拟受邀网格员 并发抢单竞争。"""
         ...
 
     async def submit_task_feedback(self, user: DemoUserOut, task_id: int, result: str) -> AssistTaskOut:

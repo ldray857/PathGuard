@@ -6,8 +6,9 @@ import { usePathGuardStore } from '@/stores/pathguard'
 import { formatCoord, formatDateTimeCompact } from '@/utils/format'
 import AppleButton from '@/components/ui/AppleButton.vue'
 import AppleSwitch from '@/components/ui/AppleSwitch.vue'
-import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+const emit = defineEmits(['review'])
 
+defineProps<{ devicesOnly?: boolean }>()
 const store = usePathGuardStore()
 const actor = store.currentUserId
 const family = computed(() => store.currentRole === 'family')
@@ -25,9 +26,6 @@ function togglePreview(t: SampleTrip) {
 const devices = ref<DeviceRow[]>([])
 const busy = ref(false)
 const error = ref('')
-const name = ref('')
-const radius = ref(15)
-const forbidden = ref(false)
 const deviceId = ref<number>()
 const status = ref('inactive')
 const states: Record<string, string> = {
@@ -38,24 +36,15 @@ const states: Record<string, string> = {
 }
 const onDuty = ref(true)
 
-const self = computed(() =>
-  store.mapLayers?.workers.features.find((f) => f.properties.user_id === actor)
-)
+const self = computed(() => store.mapLayers?.workers.features.find((f) => f.properties.user_id === actor))
 const coords = computed(() => {
   const point = self.value?.geometry.coordinates
   return store.pickedCoord ?? (point ? { lon: point[0], lat: point[1] } : null)
 })
 const area = computed(
   () =>
-    store.overview?.habit_corridors.features.reduce(
-      (n, f) => n + Number(f.properties.area_m2 || 0),
-      0
-    ) ?? 0
+    store.overview?.habit_corridors.features.reduce((n, f) => n + Number(f.properties.area_m2 || 0), 0) ?? 0
 )
-const zones = computed(() =>
-  store.mapLayers?.danger_zones.features.filter((z) => z.properties.zone_type === 'community')
-)
-
 function showError(e: unknown) {
   error.value = e instanceof Error ? e.message : '操作失败'
 }
@@ -100,6 +89,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
     store.pickPlaceMode = false
     await Promise.all([load(), store.refreshDynamicData(true)])
     if (actor === store.currentUserId) {
+      if (family.value) emit('review')
       store.notify(family.value ? '习惯走廊已重新计算' : '修改已保存', 'success')
     }
   } catch (e) {
@@ -125,7 +115,9 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             确认常走的历史行程后，系统会据此更新日常活动走廊范围
           </p>
         </div>
-        <span class="tabular shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-zju-800">
+        <span
+          class="tabular shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-zju-800"
+        >
           {{ Math.round(area).toLocaleString() }} m²
         </span>
       </div>
@@ -183,15 +175,11 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
 
     <!-- Admin / Worker Management -->
     <template v-else>
-      <section class="space-y-3">
+      <section v-if="!devicesOnly" class="space-y-3">
         <div class="flex items-center justify-between">
           <div>
-            <h3 class="font-semibold text-slate-900">
-              {{ admin ? '新增社区风险区' : '值班状态与位置' }}
-            </h3>
-            <p class="mt-0.5 text-[11px] text-slate-500">
-              {{ admin ? '在地图选点划定警示区或禁入区' : '更新当前位置后，派单将按新位置就近计算' }}
-            </p>
+            <h3 class="font-semibold text-slate-900">值班状态与位置</h3>
+            <p class="mt-0.5 text-[11px] text-slate-500">更新当前位置后，派单将按新位置就近计算</p>
           </div>
           <AppleButton
             size="xs"
@@ -204,83 +192,13 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
           </AppleButton>
         </div>
 
-        <div class="tabular rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-600">
+        <div
+          class="tabular rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-600"
+        >
           坐标：{{ coords ? formatCoord(coords.lon, coords.lat) : '请先在地图上点击位置' }}
         </div>
 
-        <form
-          v-if="admin"
-          class="space-y-2.5"
-          @submit.prevent="save('zones', 'POST', { ...coords, name, radius, forbidden })"
-        >
-          <input
-            v-model.trim="name"
-            class="apple-input h-8 w-full"
-            maxlength="48"
-            required
-            placeholder="区域名称，例如：河岸施工围挡"
-          />
-          <div class="flex items-center justify-between gap-2">
-            <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
-              <span>影响半径</span>
-              <input
-                v-model.number="radius"
-                class="apple-input h-7 w-16 font-mono"
-                type="number"
-                min="3"
-                max="100"
-                required
-              />
-              <span>米</span>
-            </label>
-            <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-800">
-              <AppleSwitch v-model="forbidden" size="sm" label="设为禁入区" />
-              <span>设为禁入区</span>
-            </label>
-          </div>
-          <AppleButton
-            type="submit"
-            variant="primary"
-            size="sm"
-            :pill="false"
-            block
-            :disabled="!coords || !name || busy"
-          >
-            添加风险区域
-          </AppleButton>
-
-          <div v-if="zones?.length" class="space-y-1.5 border-t border-slate-200 pt-3">
-            <div class="text-[11px] font-medium text-slate-500">已添加的社区风险区</div>
-            <div
-              v-for="z in zones"
-              :key="z.properties.zone_id"
-              class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2"
-            >
-              <span class="truncate font-medium text-slate-900">{{ z.properties.name }}</span>
-              <ConfirmDialog
-                title="移除风险区域？"
-                :description="`确认移除「${z.properties.name}」，系统将重新计算受影响的日常路线走廊。`"
-                confirm-text="移除"
-                tone="danger"
-                @confirm="save('zones/' + z.properties.zone_id, 'DELETE')"
-              >
-                <template #trigger>
-                  <AppleButton
-                    size="xs"
-                    variant="ghost"
-                    :pill="false"
-                    :disabled="busy"
-                    class="!text-red-600 hover:!bg-red-50"
-                  >
-                    移除
-                  </AppleButton>
-                </template>
-              </ConfirmDialog>
-            </div>
-          </div>
-        </form>
-
-        <div v-else class="flex items-center justify-between border-t border-slate-100 pt-2.5">
+        <div class="flex items-center justify-between border-t border-slate-100 pt-2.5">
           <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-900">
             <AppleSwitch v-model="onDuty" size="sm" label="在岗接单" />
             <span>{{ onDuty ? '在岗可接单' : '暂离岗' }}</span>
@@ -308,7 +226,12 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             :key="d.device_id"
             type="button"
             class="apple-press rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] font-medium text-slate-800 hover:border-zju-300 hover:bg-zju-50/50"
-            @click="deviceId = d.device_id; status = d.status"
+            @click="
+              () => {
+                deviceId = d.device_id
+                status = d.status
+              }
+            "
           >
             #{{ d.device_id }} {{ states[d.status] }}
           </button>

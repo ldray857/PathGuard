@@ -10,7 +10,7 @@ from psycopg_pool import AsyncConnectionPool
 class PostgresReplay:
     """用共享连接池逐事务推进单个老人的回放。"""
 
-    def __init__(self, pool: AsyncConnectionPool, elder_id: int = 1) -> None:
+    def __init__(self, pool: AsyncConnectionPool, elder_id: int = 2) -> None:
         self.pool = pool
         self.elder_id = elder_id
         self.snapshot: dict[str, Any] = {}

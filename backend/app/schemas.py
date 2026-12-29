@@ -3,7 +3,7 @@
 from datetime import datetime, time
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 UserRole = Literal["elder", "family", "worker", "doctor", "admin"]
 DataMode = Literal["mock", "postgres"]
@@ -286,6 +286,7 @@ class HealthEventOut(BaseModel):
 class TaskFeedbackRequest(BaseModel):
     """网格员任务反馈请求。"""
 
+    model_config = ConfigDict(str_strip_whitespace=True)
     result: str = Field(min_length=1, max_length=256)
 
 
@@ -311,7 +312,7 @@ class ConcurrentAcceptDemoResponse(BaseModel):
 class SimulationStateOut(BaseModel):
     """仿真状态快照。"""
 
-    elder_id: int = 1
+    elder_id: int = 2
     scenario: int = 0
     first_deviation: int | None = None
     playback_enabled: bool = True
@@ -336,8 +337,8 @@ class SimulationControlRequest(BaseModel):
     """仿真控制请求。"""
 
     action: SimulationAction
-    elder_id: int = Field(default=1, ge=1, le=5)
-    scenario: int = Field(default=0, ge=0, le=2)
+    elder_id: int = Field(default=2, ge=2, le=5)
+    scenario: int = Field(default=0, ge=0, le=3)
     speed: float | None = Field(default=None, ge=0.5, le=120.0)
     index: int | None = Field(default=None, ge=0, le=500)
 
@@ -345,7 +346,7 @@ class SimulationControlRequest(BaseModel):
 class SimulationInjectRequest(BaseModel):
     """仿真异常事件注入请求。"""
 
-    elder_id: int = Field(default=1, ge=1, le=5)
+    elder_id: int = Field(default=2, ge=2, le=5)
     type: InjectEventType
 
 

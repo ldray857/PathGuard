@@ -1,3 +1,5 @@
+import { setupStream } from './client'
+
 export interface SseHandlers {
   onEvent: (eventName: string, payload: unknown) => void
   onStateChange: (state: 'connecting' | 'open' | 'reconnecting' | 'closed') => void
@@ -23,10 +25,16 @@ export class PathGuardSseClient {
     this.open()
   }
 
-  private open() {
+  private async open() {
     if (this.manuallyClosed || this.userId === null) return
     this.handlers.onStateChange(this.retryCount > 0 ? 'reconnecting' : 'connecting')
 
+    const uid=this.userId
+    try { await setupStream(uid) } catch {
+      if (!this.manuallyClosed && this.userId===uid) this.scheduleReconnect()
+      return
+    }
+    if(this.manuallyClosed || this.userId!==uid) return
     const url = `/api/stream?user_id=${encodeURIComponent(String(this.userId))}`
     const es = new EventSource(url)
     this.es = es

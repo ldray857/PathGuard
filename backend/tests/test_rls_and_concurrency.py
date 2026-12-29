@@ -8,36 +8,37 @@ from app.repositories.mock_repo import MockPathGuardRepository
 
 
 async def _advance_to_l3(repo: MockPathGuardRepository) -> None:
-    """将模拟轨迹推进到 idx=108（三级告警并自动派单给 301、302）。"""
-    for pt in repo.trajectory[:109]:
+    """将模拟轨迹推进到 起点并注入 SOS（三级告警并自动派单给 311、312）。"""
+    for pt in repo.trajectory[:1]:
         await repo.ingest_location(pt.point, pt.recorded_at, pt.battery, is_demo_index=pt.index)
+    await repo.trigger_device_event(None, DEMO_ELDER_ID, "sos")
 
 
 @pytest.mark.anyio
 async def test_worker_visibility_0_1_0_and_non_candidate_blocked(mock_repo: MockPathGuardRepository):
-    """验证网格员接单前 0 行、接单后仅接单人 1 行 + 指引、结单后 0 行，且丙(303)不可见。"""
+    """验证网格员接单前 0 行、接单后仅接单人 1 行 + 指引、结单后 0 行，且丙(313)不可见。"""
     users = {u.user_id: u for u in await mock_repo.list_users()}
     await _advance_to_l3(mock_repo)
 
     # 1. 接单前：甲、乙可见任务但无老人位置/指引；丙完全看不到任务
-    tasks_301_before = await mock_repo.list_tasks(users[301])
-    tasks_302_before = await mock_repo.list_tasks(users[302])
-    tasks_303_before = await mock_repo.list_tasks(users[303])
-    assert len(tasks_301_before) == 1 and tasks_301_before[0].elder_latest is None
-    assert tasks_301_before[0].guidance is None
-    assert len(tasks_302_before) == 1 and tasks_302_before[0].elder_latest is None
-    assert len(tasks_303_before) == 0
+    tasks_311_before = await mock_repo.list_tasks(users[311])
+    tasks_312_before = await mock_repo.list_tasks(users[312])
+    tasks_313_before = await mock_repo.list_tasks(users[313])
+    assert len(tasks_311_before) == 1 and tasks_311_before[0].elder_latest is None
+    assert tasks_311_before[0].guidance is None
+    assert len(tasks_312_before) == 1 and tasks_312_before[0].elder_latest is None
+    assert len(tasks_313_before) == 0
 
-    ov_301_before = await mock_repo.get_elder_overview(users[301], DEMO_ELDER_ID)
-    assert ov_301_before.latest_state is None
+    ov_311_before = await mock_repo.get_elder_overview(users[311], DEMO_ELDER_ID)
+    assert ov_311_before.latest_state is None
 
-    task_id = tasks_301_before[0].task_id
+    task_id = tasks_311_before[0].task_id
     # 丙尝试接单必须 403
-    with pytest.raises(HTTPException) as exc_303:
-        await mock_repo.accept_task(users[303], task_id)
-    assert exc_303.value.status_code == 403
+    with pytest.raises(HTTPException) as exc_313:
+        await mock_repo.accept_task(users[313], task_id)
+    assert exc_313.value.status_code == 403
 
-    # 2. 并发抢单：301 与 302 同时接单，仅 1 人成功（200），另 1 人冲突（409）
+    # 2. 并发抢单：311 与 312 同时接单，仅 1 人成功（200），另 1 人冲突（409）
     race = await mock_repo.concurrent_accept_demo(task_id)
     accepted = [r for r in race.results if r.accepted]
     rejected = [r for r in race.results if not r.accepted]
@@ -111,7 +112,7 @@ async def test_revoke_family_access_takes_effect_immediately(mock_repo: MockPath
     ov_before = await mock_repo.get_elder_overview(users[201], DEMO_ELDER_ID)
     assert ov_before.latest_state is not None
 
-    await mock_repo.revoke_care_access(users[101], DEMO_ELDER_ID, 201, "location")
+    await mock_repo.revoke_care_access(users[102], DEMO_ELDER_ID, 201, "location")
 
     ov_after = await mock_repo.get_elder_overview(users[201], DEMO_ELDER_ID)
     assert ov_after.latest_state is None

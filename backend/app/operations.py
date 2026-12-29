@@ -8,6 +8,7 @@ from psycopg import sql
 from pydantic import BaseModel, Field
 
 from app.auth import resolve_current_user
+from app.management import PolygonZone, corridors, management
 from app.repositories.postgres_repo import PostgresPathGuardRepository
 from app.schemas import DemoUserOut
 from app.services.simulator import TrajectorySimulator
@@ -37,7 +38,7 @@ class Device(BaseModel):
 
 
 def operations(
-    repo: PostgresPathGuardRepository, bus: SSEBroadcaster, simulators: dict[int,TrajectorySimulator]
+    repo: PostgresPathGuardRepository, bus: SSEBroadcaster, simulators: dict[int, TrajectorySimulator]
 ) -> APIRouter:
     router = APIRouter(prefix="/api/manage", tags=["management"])
 
@@ -67,8 +68,11 @@ def operations(
                 WHERE sw.fn_has_care_scope(e.elder_id,'location')
                 ORDER BY e.elder_id
             """)
-            return [{**row, **simulators[row["elder_id"]].public_progress()} for row in await cur.fetchall()
-                    if row["elder_id"] in simulators]
+            return [
+                {**row, **simulators[row["elder_id"]].public_progress()}
+                for row in await cur.fetchall()
+                if row["elder_id"] in simulators
+            ]
 
     @router.get("/osm/{layer}")
     async def osm(
@@ -84,10 +88,12 @@ def operations(
             raise HTTPException(422, "无效的经纬度范围")
         if layer != "boundary" and (east - west > 0.25 or north - south > 0.25):
             raise HTTPException(422, "请放大后查看详细图层")
+        if actor.role == "doctor":
+            raise HTTPException(403, "医生不可查询空间参考图层")
         viewport = sql.SQL("") if layer == "boundary" else sql.SQL("WHERE ST_Intersects(geom,win.geom_window)")
         try:
-            async with repo.pool.connection() as conn:
-                cur = await conn.execute(
+            async with repo.scoped_cursor(actor) as cur:
+                await cur.execute(
                     sql.SQL("""
                     WITH win AS (
                         SELECT ST_Transform(ST_MakeEnvelope(%s,%s,%s,%s,4326),4549) AS geom_window
@@ -117,7 +123,7 @@ def operations(
             raise HTTPException(503, "未安装杭州四区参考图层或无读取权限") from exc
         if not row:
             raise HTTPException(503, "参考图层不可用")
-        return dict(row[0])
+        return dict(next(iter(row.values())))
 
     @router.get("/trips/{elder_id}")
     async def trips(elder_id: int, actor: Actor) -> list[dict[str, Any]]:
@@ -190,27 +196,40 @@ def operations(
         return await changed()
 
     @router.post("/zones")
-    async def zone(payload: Zone, actor: Actor) -> dict[str, bool]:
+    @router.put("/zones/{zone_id}")
+    async def zone(payload: Zone | PolygonZone, actor: Actor, zone_id: int | None = None) -> dict[str, int | bool]:
         require(actor, "admin")
+        params: list[Any] = [payload.name.strip(), payload.forbidden]
+        if isinstance(payload, Zone):
+            shape = sql.SQL("ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(%s,%s),4326),4549),%s)")
+            params.extend([payload.lon, payload.lat, payload.radius])
+        else:
+            shape = sql.SQL("ST_Transform(ST_GeomFromText(%s,4326),4549)")
+            params.append(payload.wkt())
         async with repo.scoped_cursor(actor) as cur:
-            await cur.execute(
-                """
-                INSERT INTO sw.danger_zone(name,zone_type,is_forbidden,geom)
-                VALUES (%s,'community',%s,ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(%s,%s),4326),4549),%s))
-            """,
-                (payload.name.strip(), payload.forbidden, payload.lon, payload.lat, payload.radius),
-            )
-        return await changed(True)
+            if zone_id is None:
+                query = sql.SQL(
+                    "INSERT INTO sw.danger_zone(name,zone_type,is_forbidden,geom) VALUES (%s,'community',%s,{}) RETURNING zone_id"
+                )
+            else:
+                query = sql.SQL(
+                    "UPDATE sw.danger_zone SET name=%s,is_forbidden=%s,geom={} WHERE zone_id=%s RETURNING zone_id"
+                )
+                params.append(zone_id)
+            await cur.execute(query.format(shape), params)
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "风险区不存在")
+        await changed(True)
+        return {"ok": True, "zone_id": row["zone_id"]}
 
     @router.delete("/zones/{zone_id}")
     async def delete_zone(zone_id: int, actor: Actor) -> dict[str, bool]:
         require(actor, "admin")
         async with repo.scoped_cursor(actor) as cur:
-            await cur.execute(
-                "DELETE FROM sw.danger_zone WHERE zone_id=%s AND zone_type='community' RETURNING zone_id", (zone_id,)
-            )
+            await cur.execute("DELETE FROM sw.danger_zone WHERE zone_id=%s RETURNING zone_id", (zone_id,))
             if not await cur.fetchone():
-                raise HTTPException(404, "仅可移除新建的社区风险区")
+                raise HTTPException(404, "风险区不存在")
         return await changed(True)
 
     @router.put("/duty")
@@ -228,4 +247,8 @@ def operations(
             )
         return await changed()
 
-    return router
+    api = APIRouter()
+    api.include_router(router)
+    api.include_router(management(repo, changed))
+    api.include_router(corridors(repo, changed))
+    return api

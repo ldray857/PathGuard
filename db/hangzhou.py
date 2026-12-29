@@ -260,9 +260,9 @@ def load(dsn, demo):
                 raise ValueError(f"Incomplete {layer}: {counts}")
             print(layer, counts)
             if demo:
-                conn.execute(sql.SQL("GRANT SELECT ON {} TO sw_backend").format(table))
+                conn.execute(sql.SQL("GRANT SELECT ON {} TO sw_elder,sw_family,sw_worker,sw_admin").format(table))
         if demo:
-            conn.execute("GRANT USAGE ON SCHEMA hangzhou_osm TO sw_backend")
+            conn.execute("GRANT USAGE ON SCHEMA hangzhou_osm TO sw_elder,sw_family,sw_worker,sw_admin")
 
 
 if __name__ == "__main__":

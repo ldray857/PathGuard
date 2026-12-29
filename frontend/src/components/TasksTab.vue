@@ -1,39 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import {
-  CheckCircle2,
-  Compass,
-  GitFork,
-  Lock,
-  Navigation,
-  Send,
-  ShieldAlert,
-  UserPlus,
-  Users
-} from 'lucide-vue-next'
+import { CheckCircle2, Compass, GitFork, Lock, Navigation, Send, ShieldAlert, Users } from 'lucide-vue-next'
 import { usePathGuardStore } from '@/stores/pathguard'
-import {
-  ALERT_LEVEL_META,
-  formatDateTimeCompact,
-  formatMeters,
-  formatReason
-} from '@/utils/format'
+import { ALERT_LEVEL_META, formatDateTimeCompact, formatMeters, formatReason } from '@/utils/format'
 import AppleButton from '@/components/ui/AppleButton.vue'
 import StatusPill from '@/components/ui/StatusPill.vue'
 
+defineProps<{ demo?: boolean }>()
 const store = usePathGuardStore()
 const feedbackDrafts = ref<Record<number, string>>({})
 const runningDemoTaskId = ref<number | null>(null)
 
-const activeAlert = computed(() => store.activeAlert)
 const isWorker = computed(() => store.currentRole === 'worker')
-const canRequestAssist = computed(() => Boolean(store.permissions.can_request_assist))
-
-const hasOpenTaskForAlert = computed(() => {
-  if (!activeAlert.value) return false
-  return store.tasks.some((t) => t.alert_id === activeAlert.value!.alert_id && !t.end_time)
-})
-
 function isCurrentUserAssignee(assigneeId: number | null): boolean {
   return assigneeId !== null && assigneeId === store.currentUserId
 }
@@ -62,37 +40,12 @@ async function runConcurrentDemo(taskId: number) {
 async function sendFeedback(taskId: number) {
   const text = (feedbackDrafts.value[taskId] ?? '').trim()
   if (!text) return
-  await store.submitTaskFeedback(taskId, text)
-  feedbackDrafts.value[taskId] = ''
+  if (await store.submitTaskFeedback(taskId, text)) feedbackDrafts.value[taskId] = ''
 }
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Manual Assist Trigger -->
-    <section
-      v-if="activeAlert && canRequestAssist && !hasOpenTaskForAlert"
-      class="flex items-center justify-between gap-3 rounded-xl border border-zju-200 bg-zju-50/70 px-3.5 py-3 text-xs"
-    >
-      <div class="min-w-0">
-        <div class="font-semibold text-zju-950">
-          告警 #{{ activeAlert.alert_id }} 尚未呼叫社区协助
-        </div>
-        <p class="mt-0.5 text-[11px] text-slate-600">
-          将优先通知同社区距离最近的 2 名在岗网格员
-        </p>
-      </div>
-      <AppleButton
-        variant="primary"
-        size="sm"
-        :pill="false"
-        @click="store.requestAssist(activeAlert.alert_id)"
-      >
-        <UserPlus class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>发起协助</span>
-      </AppleButton>
-    </section>
-
+  <div data-tasks class="space-y-4">
     <!-- Worker Privacy Notice -->
     <div
       v-if="isWorker"
@@ -187,9 +140,7 @@ async function sendFeedback(taskId: number) {
               </div>
               <p class="mt-1 text-[11px] text-slate-500">
                 {{ task.community }}，关联告警 #{{ task.alert_id }}
-                <span v-if="task.reasons?.length">
-                  （{{ task.reasons.map(formatReason).join('、') }}）
-                </span>
+                <span v-if="task.reasons?.length"> （{{ task.reasons.map(formatReason).join('、') }}） </span>
               </p>
             </div>
             <span v-if="task.created_at" class="tabular shrink-0 font-mono text-[11px] text-slate-400">
@@ -201,13 +152,13 @@ async function sendFeedback(taskId: number) {
             <div>
               <dt class="inline text-slate-500">发起方式：</dt>
               <dd class="inline font-medium text-slate-900">
-                {{ task.requested_by ? (task.requested_by_name || `#${task.requested_by}`) : '系统自动呼叫' }}
+                {{ task.requested_by ? task.requested_by_name || `#${task.requested_by}` : '系统自动呼叫' }}
               </dd>
             </div>
             <div>
               <dt class="inline text-slate-500">接单人员：</dt>
               <dd class="inline font-medium text-slate-900">
-                {{ task.assignee_id ? (task.assignee_name || `#${task.assignee_id}`) : '等待接单' }}
+                {{ task.assignee_id ? task.assignee_name || `#${task.assignee_id}` : '等待接单' }}
               </dd>
             </div>
           </dl>
@@ -227,7 +178,9 @@ async function sendFeedback(taskId: number) {
             <p v-if="task.guidance.walk_path" class="mt-1 text-[11px] font-medium text-emerald-800">
               绿色道路参考段约 {{ formatMeters(task.guidance.walk_path_m) }}
             </p>
-            <div class="mt-2.5 grid grid-cols-3 divide-x divide-zju-200/70 border-t border-zju-200/70 pt-2 text-[11px]">
+            <div
+              class="mt-2.5 grid grid-cols-3 divide-x divide-zju-200/70 border-t border-zju-200/70 pt-2 text-[11px]"
+            >
               <div class="pr-2">
                 <div class="text-[10px] text-slate-500">大致方向</div>
                 <div class="tabular mt-0.5 font-semibold text-slate-900">
@@ -271,6 +224,7 @@ async function sendFeedback(taskId: number) {
 
             <AppleButton
               v-if="
+                demo &&
                 !isWorker &&
                 store.permissions.can_view_location &&
                 !task.end_time &&
@@ -288,7 +242,9 @@ async function sendFeedback(taskId: number) {
             </AppleButton>
 
             <span
-              v-if="task.assignee_id && !task.end_time && !isCurrentUserAssignee(task.assignee_id) && isWorker"
+              v-if="
+                task.assignee_id && !task.end_time && !isCurrentUserAssignee(task.assignee_id) && isWorker
+              "
               class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-800"
             >
               <ShieldAlert class="h-3.5 w-3.5" aria-hidden="true" />

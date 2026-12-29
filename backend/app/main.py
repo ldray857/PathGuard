@@ -2,16 +2,19 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from app.auth import resolve_current_user, resolve_stream_user
+from app.auth import resolve_current_user, resolve_stream_user, session_active
+from app.auth import router as auth_router
 from app.config import get_settings
 from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS
+from app.ingest import ingestion, monitor
 from app.operations import operations
 from app.repositories.base import PathGuardRepository
 from app.repositories.mock_repo import MockPathGuardRepository
@@ -54,12 +57,12 @@ class AppContainer:
         self.settings = get_settings()
         self.broadcaster = SSEBroadcaster()
         self.mock_repo: MockPathGuardRepository | None = None
-        self.simulators: dict[int,TrajectorySimulator] = {}
+        self.simulators: dict[int, TrajectorySimulator] = {}
         if self.settings.data_mode == "postgres":
             postgres = PostgresPathGuardRepository(self.settings.database_url, demo_replay=self.settings.demo_replay)
             self.repo: PathGuardRepository = postgres
             if self.settings.demo_replay:
-                for person in range(1,6):
+                for person in range(2, 6):
                     self.simulators[person] = TrajectorySimulator(
                         PostgresReplay(postgres.pool, person), self.broadcaster, self.settings.simulation_default_speed
                     )
@@ -67,12 +70,11 @@ class AppContainer:
             mock_repo = MockPathGuardRepository()
             self.mock_repo = mock_repo
             self.repo = mock_repo
-            self.simulators[1] = TrajectorySimulator(
+            self.simulators[DEMO_ELDER_ID] = TrajectorySimulator(
                 repo=mock_repo,
                 broadcaster=self.broadcaster,
                 default_speed=self.settings.simulation_default_speed,
             )
-
 
     @property
     def simulator(self) -> TrajectorySimulator | None:
@@ -80,7 +82,7 @@ class AppContainer:
 
     def for_elder(self, elder_id: int) -> TrajectorySimulator:
         if elder_id not in self.simulators:
-            raise HTTPException(404,"该老人没有回放实例")
+            raise HTTPException(404, "该老人没有回放实例")
         return self.simulators[elder_id]
 
 
@@ -90,15 +92,20 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        watcher = None
         try:
             if isinstance(container.repo, PostgresPathGuardRepository):
                 await container.repo.pool.open(wait=True)
             for simulator in container.simulators.values():
                 await simulator.initialize()
-            if container.settings.demo_replay and isinstance(container.repo, PostgresPathGuardRepository):
-                _app.state.walk_accounts = await container.repo.load_walk_accounts()
+            if isinstance(container.repo, PostgresPathGuardRepository) and not container.settings.demo_replay:
+                watcher = asyncio.create_task(monitor(container.repo, container.broadcaster))
             yield
         finally:
+            if watcher:
+                watcher.cancel()
+                with suppress(asyncio.CancelledError):
+                    await watcher
             for simulator in container.simulators.values():
                 await simulator.shutdown()
             if isinstance(container.repo, PostgresPathGuardRepository):
@@ -111,8 +118,21 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.container = container
+    app.include_router(auth_router)
     if isinstance(container.repo, PostgresPathGuardRepository):
+        if not container.settings.demo_replay:
+            app.include_router(ingestion(container.repo, container.broadcaster))
         app.include_router(operations(container.repo, container.broadcaster, container.simulators))
+
+    @app.exception_handler(psycopg.IntegrityError)
+    async def integrity(_request: Request, exc: psycopg.IntegrityError) -> JSONResponse:
+        if isinstance(exc, psycopg.errors.CheckViolation):
+            return JSONResponse({"detail": "数据不符合时段、角色或绑定约束"}, 422)
+        return JSONResponse({"detail": "记录重复、绑定重叠、行程未结束或关联记录冲突"}, 409)
+
+    @app.exception_handler(psycopg.errors.InsufficientPrivilege)
+    async def forbidden(_request: Request, _exc: psycopg.errors.InsufficientPrivilege) -> JSONResponse:
+        return JSONResponse({"detail": "当前身份或设备绑定无权执行该操作"}, 403)
 
     app.add_middleware(
         CORSMiddleware,
@@ -156,12 +176,19 @@ def create_app() -> FastAPI:
         return HealthResponse(status="ok", data_mode=container.settings.data_mode)
 
     @app.get("/api/users", response_model=list[DemoUserOut], tags=["auth"])
-    async def list_users(repo: RepoDep) -> list[DemoUserOut]:
-        """获取 7 个演示账号信息。"""
-        return await repo.list_users()
+    async def list_users(repo: RepoDep, user: CurrentUserDep) -> list[DemoUserOut]:
+        """获取演示账号信息。"""
+        users = await repo.list_users()
+        if isinstance(repo, PostgresPathGuardRepository) and not repo.demo_replay and user.role != "admin":
+            return [
+                u
+                for u in users
+                if u.user_id == user.user_id or (user.role == "elder" and u.role in ("family", "doctor"))
+            ]
+        return users
 
     @app.get("/api/me", response_model=MeResponse, tags=["auth"])
-    async def get_me(user: CurrentUserDep, repo: RepoDep, elder_id: int = 1) -> MeResponse:
+    async def get_me(user: CurrentUserDep, repo: RepoDep, elder_id: int = DEMO_ELDER_ID) -> MeResponse:
         """获取当前用户身份、实时有效权限和数据模式。"""
         perms = await permissions_for(user, elder_id)
         return MeResponse(user=user, permissions=perms, data_mode=container.settings.data_mode)
@@ -292,8 +319,8 @@ def create_app() -> FastAPI:
     async def confirm_safe(alert_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
         """确认平安并同步关闭关联任务，立即收回网格员位置可见性。"""
         alert = await repo.confirm_safe(user, alert_id)
-        tasks = await repo.list_tasks(user)
-        linked_task_id = next((t.task_id for t in tasks if t.alert_id == alert_id), alert.task_id)
+        tasks = await repo.list_tasks(user, alert_id=alert_id)
+        linked_task_id = tasks[0].task_id if tasks else alert.task_id
         await broadcast_alert_and_task(alert.alert_id, linked_task_id)
         await container.broadcaster.publish_per_user(
             "status",
@@ -350,8 +377,14 @@ def create_app() -> FastAPI:
     )
     async def concurrent_accept_demo(task_id: int, repo: RepoDep, user: CurrentUserDep) -> ConcurrentAcceptDemoResponse:
         """以两名受邀网格员演示并发接单。"""
-        task = next((t for t in await repo.list_tasks(user) if t.task_id==task_id),None)
-        if not task or user.role not in ("elder", "family") or "location" not in await permissions_for(user, task.elder_id or 1):
+        if isinstance(repo, PostgresPathGuardRepository) and not repo.demo_replay:
+            raise HTTPException(403, "正式模式禁用代接单演示")
+        task = next((t for t in await repo.list_tasks(user) if t.task_id == task_id), None)
+        if (
+            not task
+            or user.role not in ("elder", "family")
+            or "location" not in await permissions_for(user, task.elder_id or DEMO_ELDER_ID)
+        ):
             raise HTTPException(403, "仅老人或获定位授权的家属可运行抢单演示")
         if task.end_time or task.assignee_id:
             raise HTTPException(409, "没有可操作的待接单任务")
@@ -390,18 +423,29 @@ def create_app() -> FastAPI:
                     level = next((a.level for a in alerts if a.status == "open"), None)
                     return state.model_copy(update={"active_alert_level": level})
                 return state
-        return state.model_copy(update={
-            "in_corridor": None, "in_circular_fence": None, "distance_to_home_m": None,
-            "distance_to_corridor_m": None, "distance_to_danger_m": None, "active_alert_level": None,
-            "last_reported_at": None, "offline": False, "corridor_area_m2": 0.0, "circular_fence_area_m2": 0.0,
-        })
+        return state.model_copy(
+            update={
+                "in_corridor": None,
+                "in_circular_fence": None,
+                "distance_to_home_m": None,
+                "distance_to_corridor_m": None,
+                "distance_to_danger_m": None,
+                "active_alert_level": None,
+                "last_reported_at": None,
+                "offline": False,
+                "corridor_area_m2": 0.0,
+                "circular_fence_area_m2": 0.0,
+            }
+        )
 
     @app.get("/api/simulation/state", response_model=SimulationStateOut, tags=["simulation"])
-    async def get_simulation_state(user: CurrentUserDep, elder_id: int = 1) -> SimulationStateOut:
+    async def get_simulation_state(user: CurrentUserDep, elder_id: int = DEMO_ELDER_ID) -> SimulationStateOut:
         """获取当前模拟回放状态。"""
         if container.simulator is None:
             return SimulationStateOut(
-                playback_enabled=False, status="idle",
+                elder_id=elder_id,
+                playback_enabled=False,
+                status="idle",
                 speed=container.settings.simulation_default_speed,
                 current_index=0,
                 total_points=SIM_TOTAL_POINTS,
@@ -434,10 +478,12 @@ def create_app() -> FastAPI:
         if user.role not in ("elder", "family") or "location" not in await permissions_for(user, person):
             raise HTTPException(status_code=403, detail="仅老人或已授权定位的家属可注入演示事件")
         message, state = await container.for_elder(person).inject(payload, person)
-        return ActionMessageResponse(ok=True, message=message, data=(await visible_state(user, state)).model_dump(mode="json"))
+        return ActionMessageResponse(
+            ok=True, message=message, data=(await visible_state(user, state)).model_dump(mode="json")
+        )
 
     @app.get("/api/stream", tags=["stream"])
-    async def stream_events(user: StreamUserDep) -> StreamingResponse:
+    async def stream_events(request: Request, user: StreamUserDep) -> StreamingResponse:
         """SSE 实时推送端点（按 user_id 实时过滤位置与告警权限）。"""
         subscriber = await container.broadcaster.subscribe(user.user_id)
 
@@ -446,13 +492,19 @@ def create_app() -> FastAPI:
                 init_state: dict[str, Any]
                 for simulator in container.simulators.values():
                     init_state = simulator.public_progress()
-                    yield container.broadcaster.format_sse("status", {"user_id": user.user_id, "simulation": init_state})
+                    yield container.broadcaster.format_sse(
+                        "status", {"user_id": user.user_id, "simulation": init_state}
+                    )
                 if not container.simulators:
                     init_state = {"status": "idle", "total_points": SIM_TOTAL_POINTS, "elder_id": DEMO_ELDER_ID}
-                    yield container.broadcaster.format_sse("status", {"user_id": user.user_id, "simulation": init_state})
-                while True:
+                    yield container.broadcaster.format_sse(
+                        "status", {"user_id": user.user_id, "simulation": init_state}
+                    )
+                while session_active(request):
                     try:
                         event_name, payload = await asyncio.wait_for(subscriber.queue.get(), timeout=15.0)
+                        if not session_active(request):
+                            break
                         yield container.broadcaster.format_sse(event_name, payload)
                     except TimeoutError:
                         yield ": keep-alive\n\n"

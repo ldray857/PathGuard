@@ -147,12 +147,21 @@ def prepare(mode: str) -> None:
     """安装一次性数据，只给服务进程使用普通业务角色。"""
     run("createdb", "PathGuard")
     os.environ["PGDATABASE"] = "PathGuard"
-    install("schema.sql", "seed_and_verify.sql", "demo_replay.sql")
+    install("schema.sql", "seed_and_verify.sql")
     password = secrets.token_hex(24)
     with psycopg.connect("") as conn:
         conn.execute(sql.SQL("ALTER ROLE sw_backend PASSWORD {}").format(sql.Literal(password)))
     url = f"postgresql://sw_backend:{password}@127.0.0.1:{os.environ['PGPORT']}/PathGuard"
+    if mode == "test":
+        install("homework_showcase.sql")
+        run("createdb","-T","PathGuard","LiveCheck")
+        run(sys.executable,"-m","pytest","-q","tests/test_live.py::test_device_and_management",
+            DATA_MODE="postgres", DEMO_REPLAY="false", PATHGUARD_LIVE_TEST="1",
+            DATABASE_URL=url.removesuffix("PathGuard")+"LiveCheck")
+    install("demo_replay.sql")
     run(sys.executable, "../db/hangzhou.py", "--dsn", "dbname=PathGuard", "--demo")
+    install("demo_walks.sql")
+    run(sys.executable, "../db/import_walks.py")
     if mode == "test":
         run(
             sys.executable,
@@ -163,9 +172,7 @@ def prepare(mode: str) -> None:
             DATA_MODE="mock",
             PATHGUARD_TEST_DATABASE_URL=url,
         )
-        install("seed_and_verify.sql")
-    install("demo_walks.sql")
-    run(sys.executable, "../db/import_walks.py")
+
     if mode == "bench":
         run(sys.executable, "../db/benchmark.py")
         return

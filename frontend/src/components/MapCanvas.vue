@@ -17,16 +17,16 @@ import {
   parseFenceCenter,
   pointToLatLng
 } from '@/utils/format'
-import MapToolbar from '@/components/map/MapToolbar.vue'
-import SceneBar from '@/components/SceneBar.vue'
-import RlsMaskCard from '@/components/map/RlsMaskCard.vue'
-import PlaybackDock from '@/components/PlaybackDock.vue'
-
+import MapLayersPopover from './map/MapLayersPopover.vue'
+const props = defineProps<{ demo: boolean }>()
+defineEmits(['reset'])
 const store = usePathGuardStore()
 const prefs = usePreferencesStore()
 
 const mapEl = ref<HTMLElement | null>(null)
 const tileErrorCount = ref(0)
+const waitingForTiles = ref(true)
+const localAvailable = props.demo && store.dataMode === 'postgres'
 
 // Xiaohe Straight Street reference point (Hangzhou)
 const DEFAULT_CENTER: [number, number] = [30.308495, 120.132773]
@@ -36,10 +36,10 @@ const BASEMAPS: Record<
   BasemapId,
   { label: string; url: string; attribution: string; subdomains?: string; maxZoom: number }
 > = {
-  carto_light: {
-    label: '浅白',
-    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap',
+  local_light: {
+    label: '本地路网',
+    url: '',
+    attribution: '',
     maxZoom: 19
   },
   osm: {
@@ -68,6 +68,7 @@ let disposeReferences: (() => void) | undefined
 let baseTileLayer: L.TileLayer | null = null
 
 const groups = {
+  drawing: L.layerGroup(),
   circularFence: L.layerGroup(),
   corridor: L.layerGroup(),
   dangerZones: L.layerGroup(),
@@ -86,7 +87,9 @@ useResizeObserver(mapEl, () => {
   if (!map) return
   if (resizeRaf) cancelAnimationFrame(resizeRaf)
   resizeRaf = requestAnimationFrame(() => {
-    map?.invalidateSize({ animate: false, pan: false })
+    map?.invalidateSize({ animate: false, pan: true })
+    if (store.showAll) fitPeople()
+    else if (store.overview && !store.pickPlaceMode) fitCorridorView()
     resizeRaf = 0
   })
 })
@@ -98,11 +101,16 @@ function attachBasemap(id: BasemapId) {
     baseTileLayer = null
   }
   tileErrorCount.value = 0
-  const cfg = BASEMAPS[id] ?? BASEMAPS.carto_light
+  waitingForTiles.value = true
+  if (id === 'local_light' && localAvailable) return
+  const cfg = id === 'local_light' ? BASEMAPS.osm : (BASEMAPS[id] ?? BASEMAPS.osm)
   const layer = L.tileLayer(cfg.url, {
     attribution: cfg.attribution,
     subdomains: cfg.subdomains ?? 'abc',
     maxZoom: cfg.maxZoom
+  })
+  layer.on('tileload', () => {
+    if (layer === baseTileLayer) waitingForTiles.value = false
   })
   layer.on('tileerror', () => {
     tileErrorCount.value += 1
@@ -148,11 +156,11 @@ function syncCorridors() {
   const fc = store.overview?.habit_corridors
   if (!fc?.features?.length) return
   L.geoJSON(fc as unknown as GeoJSON.GeoJsonObject, {
-    style: () => ({
-      color: '#003F88',
-      weight: 2.2,
-      fillColor: '#1A73E8',
-      fillOpacity: 0.18
+    style: (f) => ({
+      color: '#0F5C78',
+      weight: store.highlightedCorridor === f?.properties.corridor_id ? 3 : 1.5,
+      fillColor: '#0F5C78',
+      fillOpacity: store.highlightedCorridor === f?.properties.corridor_id ? 0.32 : 0.12
     }),
     onEachFeature: (feature, layer) => {
       const p = feature.properties ?? {}
@@ -179,14 +187,14 @@ function syncDangerZones() {
         weight: 2,
         dashArray: forbidden ? undefined : '5 4',
         fillColor: forbidden ? '#EF4444' : '#F97316',
-        fillOpacity: forbidden ? 0.28 : 0.16
+        fillOpacity: forbidden ? 0.2 : 0.12
       }
     },
     onEachFeature: (feature, layer) => {
       const p = feature.properties ?? {}
       const title = String(p.name ?? (p.is_forbidden ? '禁入区' : '警示区'))
       layer.bindTooltip(escapeHtml(title), {
-        permanent: Boolean(p.is_forbidden),
+        permanent: false,
         direction: 'top',
         className: 'pg-map-label',
         offset: [0, -6]
@@ -205,11 +213,10 @@ function syncWalkways() {
   const fc = store.mapLayers?.walkways
   if (!fc?.features?.length) return
   L.geoJSON(fc as unknown as GeoJSON.GeoJsonObject, {
-    filter: (f) => store.selectedElderId !== 1 || f.properties?.path_id === 1,
     style: () => ({
       color: '#0284C7',
-      weight: store.selectedElderId === 1 ? 4 : 2,
-      opacity: store.selectedElderId === 1 ? 0.72 : 0.4,
+      weight: 2,
+      opacity: 0.4,
       lineCap: 'round'
     }),
     onEachFeature: (feature, layer) => {
@@ -251,10 +258,12 @@ function syncFamiliarPlaces() {
         offset: [0, 10],
         className: 'pg-map-label'
       })
-      .bindPopup(`
+      .bindPopup(
+        `
         <div class="font-bold text-emerald-900">${escapeHtml(p.name)}</div>
         <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(formatPlaceType(p.place_type))} · ${p.radius_m}m</div>
-      `)
+      `
+      )
       .addTo(groups.familiarPlaces)
   }
 }
@@ -339,10 +348,12 @@ function syncTracks() {
         iconAnchor: [5.5, 5.5]
       })
       L.marker(ll, { icon })
-        .bindPopup(`
+        .bindPopup(
+          `
           <div class="font-bold text-violet-800">漂移点 · ${formatTimeShort(p.recorded_at)}</div>
           <div class="mt-0.5 text-[11px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s · 已过滤</div>
-        `)
+        `
+        )
         .addTo(groups.tracks)
     } else if (q === 'pending') {
       L.circleMarker(ll, {
@@ -353,10 +364,12 @@ function syncTracks() {
         fillColor: '#FEF3C7',
         fillOpacity: 0.95
       })
-        .bindPopup(`
+        .bindPopup(
+          `
           <div class="font-bold text-amber-800">待核点 · ${formatTimeShort(p.recorded_at)}</div>
           <div class="mt-0.5 text-[11px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s</div>
-        `)
+        `
+        )
         .addTo(groups.tracks)
     } else {
       L.circleMarker(ll, {
@@ -366,11 +379,13 @@ function syncTracks() {
         fillColor: p.in_corridor === false ? '#FDBA74' : '#E2EEFD',
         fillOpacity: 0.96
       })
-        .bindPopup(`
+        .bindPopup(
+          `
           <div class="font-bold text-[#003F88]">${formatTimeShort(p.recorded_at)}</div>
           <div class="mt-0.5 text-[11px] text-slate-600">距走廊 ${formatMeters(p.distance_to_corridor_m)} · 距风险 ${formatMeters(p.distance_to_danger_m)}</div>
           <div class="text-[11px] text-slate-600">对照圆 ${p.in_circular_fence == null ? '--' : p.in_circular_fence ? '内' : '外'} · ${p.speed_mps == null ? '--' : p.speed_mps.toFixed(1) + ' m/s'}</div>
-        `)
+        `
+        )
         .addTo(groups.tracks)
     }
   }
@@ -414,19 +429,21 @@ function syncWorkers() {
     if (!ll) continue
     const p = f.properties
     const isMe = p.user_id === store.currentUserId
-    const shortName = p.name.replace('网格员', '') || p.name
-    const bg = isMe ? '#003F88' : p.on_duty ? '#1E293B' : '#94A3B8'
+    const bg = isMe ? '#0f5c78' : p.on_duty ? '#334155' : '#94a3b8'
     const icon = L.divIcon({
       className: '',
-      html: `<div style="display:flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 6px;border-radius:9px;background:${bg};color:#fff;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,47,104,0.28);">${escapeHtml(shortName)}</div>`,
-      iconSize: [26, 26],
-      iconAnchor: [13, 13]
+      iconSize: [40, 40],
+      iconAnchor: [20, 20],
+      html: `<svg width="40" height="40"><circle cx="20" cy="20" r="12" stroke="white" stroke-width="2" fill="${bg}"/><circle cx="20" cy="16" r="3" fill="white"/><path d="M14 26a6 6 0 0 1 12 0" fill="white"/></svg>`
     })
     L.marker(ll, { icon })
-      .bindPopup(`
+      .bindTooltip(escapeHtml(p.name))
+      .bindPopup(
+        `
         <div class="font-bold text-slate-900">${escapeHtml(p.name)} (#${p.user_id})</div>
-        <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(p.community ?? '小河社区')} · ${p.on_duty ? '在岗' : '离岗'}</div>
-      `)
+        <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(p.community ?? '社区未知')} · ${p.on_duty ? '在岗' : '离岗'}</div>
+      `
+      )
       .addTo(groups.workers)
   }
 }
@@ -515,11 +532,13 @@ function syncElderMarker() {
       offset: [15, 0],
       className: 'pg-map-label'
     })
-    .bindPopup(`
+    .bindPopup(
+      `
       <div class="font-bold text-[#003F88]">${name}</div>
       <div class="mt-0.5 text-[11px] text-slate-600">${timeText} · ${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}</div>
       ${latest?.battery != null ? `<div class="text-[11px] text-slate-600">手表电量 ${latest.battery}%</div>` : ''}
-    `)
+    `
+    )
     .addTo(groups.elder)
 }
 
@@ -561,17 +580,11 @@ function syncOthers() {
     liveMarkers.set(
       id,
       L.circleMarker(ll, { radius: 8, weight: 3, color: '#fff', fillOpacity: 1, fillColor })
-        .bindTooltip(label, { permanent: true, direction: id === 1 ? 'bottom' : 'top', offset: [0, id === 1 ? 9 : -9] })
+        .bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -9] })
         .on('click', () => void store.focusPerson(id))
         .addTo(groups.others)
     )
   }
-}
-
-function drawerRightPadding(): number {
-  if (!store.inspectorOpen || prefs.inspectorFloating) return 0
-  if (typeof window === 'undefined' || window.innerWidth < 1024) return 0
-  return window.innerWidth >= 1280 ? 416 : 404
 }
 
 function fitPeople() {
@@ -584,8 +597,8 @@ function fitPeople() {
   if (bounds.isValid()) {
     map.stop()
     map.fitBounds(bounds, {
-      paddingTopLeft: [65, 95],
-      paddingBottomRight: [95 + drawerRightPadding(), 125],
+      paddingTopLeft: [28, 28],
+      paddingBottomRight: [60, 40],
       maxZoom: 16,
       animate: false
     })
@@ -596,7 +609,8 @@ watch(
   () => store.walkers,
   (rows, prev) => {
     syncOthers()
-    if (store.showAll && rows.filter((w) => w.point).length !== prev.filter((w) => w.point).length) fitPeople()
+    if (store.showAll && rows.filter((w) => w.point).length !== prev.filter((w) => w.point).length)
+      fitPeople()
   }
 )
 watch(
@@ -640,40 +654,20 @@ function fitCorridorView() {
   }
   const latest = pointToLatLng(store.effectiveLatestState?.geom)
   if (latest) bounds.extend(latest)
-  const rightPad = drawerRightPadding()
-  if (store.selectedElderId !== 1) {
-    const route = store.acceptedTaskWithGuidance?.guidance?.walk_path
-    if (route) bounds.extend(L.geoJSON(route).getBounds())
-    if (bounds.isValid())
-      map.fitBounds(bounds, {
-        paddingTopLeft: [48, Math.min(110, map.getSize().y * 0.18)],
-        paddingBottomRight: [Math.min(100, map.getSize().x * 0.2) + rightPad, Math.min(150, map.getSize().y * 0.24)],
-        maxZoom: 17,
-        animate: false
-      })
-    else {
-      const worker = pointToLatLng(store.mapLayers?.workers.features[0]?.geometry)
-      if (worker) map.setView(worker, 16)
-    }
-    return
-  }
-  const walkways = store.mapLayers?.walkways
-  if (walkways?.features?.length) {
-    bounds.extend(L.geoJSON(walkways.features[0] as unknown as GeoJSON.GeoJsonObject).getBounds())
-  }
-  const dangers = store.mapLayers?.danger_zones
-  if (dangers?.features?.length) {
-    bounds.extend(L.geoJSON(dangers as unknown as GeoJSON.GeoJsonObject).getBounds())
-  }
-  if (bounds.isValid()) {
+  const me = store.mapLayers?.workers.features.find((w) => w.properties.user_id === store.currentUserId)
+  if (me) bounds.extend([me.geometry.coordinates[1], me.geometry.coordinates[0]])
+  const route = store.acceptedTaskWithGuidance?.guidance?.walk_path
+  if (route) bounds.extend(L.geoJSON(route).getBounds())
+  if (bounds.isValid())
     map.fitBounds(bounds, {
-      paddingTopLeft: [64, 96],
-      paddingBottomRight: [64 + rightPad, 118],
+      paddingTopLeft: [48, Math.min(110, map.getSize().y * 0.18)],
+      paddingBottomRight: [Math.min(100, map.getSize().x * 0.2), Math.min(150, map.getSize().y * 0.24)],
       maxZoom: 17,
       animate: false
     })
-  } else {
-    map.setView(DEFAULT_CENTER, DEFAULT_ZOOM)
+  else {
+    const worker = pointToLatLng(store.mapLayers?.workers.features[0]?.geometry)
+    if (worker) map.setView(worker, 16)
   }
 }
 
@@ -693,15 +687,15 @@ onMounted(() => {
   })
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   attachBasemap(store.basemap)
-  disposeReferences = attachReferences(map, store)
+  disposeReferences = attachReferences(map, store, () => localAvailable && waitingForTiles.value)
 
   Object.values(groups).forEach((g) => g.addTo(map!))
 
   map.on('click', (e: L.LeafletMouseEvent) => {
     if (store.pickPlaceMode) {
       store.pickedCoord = { lon: e.latlng.lng, lat: e.latlng.lat }
-      if (store.activeTab === 'manage') store.pickPlaceMode = false
-      store.notify(`已选点：${e.latlng.lng.toFixed(5)}, ${e.latlng.lat.toFixed(5)}`, 'success')
+      if (store.currentRole !== 'admin') store.pickPlaceMode = false
+      if (store.currentRole !== 'admin') store.notify('已选取地图坐标', 'success')
       return
     }
     if (store.activeMapPopover) {
@@ -713,11 +707,42 @@ onMounted(() => {
   if (store.showAll) {
     syncOthers()
     fitPeople()
-  } else if (store.overview) {
+  } else if (store.overview || store.currentRole === 'worker') {
     fitCorridorView()
   }
 })
 
+watch(
+  () => store.highlightedCorridor,
+  (id) => {
+    syncCorridors()
+    const feature = store.overview?.habit_corridors.features.find((f) => f.properties.corridor_id === id)
+    if (feature?.geometry && map) {
+      const bounds = L.geoJSON(feature.geometry as GeoJSON.Geometry).getBounds()
+      if (bounds.isValid()) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 17 })
+    }
+  }
+)
+watch(
+  () => [store.drawing, store.drawPolygon] as const,
+  ([points, polygon]) => {
+    groups.drawing.clearLayers()
+    const vertices: L.LatLngTuple[] = points.map(([lon, lat]) => [lat, lon])
+    const style = { color: '#0f5c78', dashArray: '6 5', interactive: false }
+    if (polygon && vertices.length >= 3) L.polygon(vertices, style).addTo(groups.drawing)
+    else if (vertices.length > 1) L.polyline(vertices, style).addTo(groups.drawing)
+    for (const point of vertices)
+      L.circleMarker(point, {
+        radius: 4,
+        color: '#0f5c78',
+        weight: 2,
+        fillColor: '#fff',
+        fillOpacity: 1,
+        interactive: false
+      }).addTo(groups.drawing)
+  },
+  { deep: true }
+)
 onUnmounted(() => {
   if (resizeRaf) cancelAnimationFrame(resizeRaf)
   disposeReferences?.()
@@ -733,23 +758,48 @@ watch(
   (view) => {
     if (!view || !map) return
     if (view.point) map.setView(view.point, 16)
-    else map.fitBounds([[30.077, 119.993], [30.403, 120.292]], { padding: [15, 15] })
+    else
+      map.fitBounds(
+        [
+          [30.077, 119.993],
+          [30.403, 120.292]
+        ],
+        { padding: [15, 15] }
+      )
   }
 )
-watch(() => store.basemap, (id) => attachBasemap(id))
-watch(() => prefs.trackArrows, () => {
-  if (!store.showAll) syncTracks()
-})
+watch(
+  () => store.mapLayers,
+  (next, prev) => {
+    if (next && !prev && store.currentRole === 'worker') fitCorridorView()
+  }
+)
+watch(
+  () => store.basemap,
+  (id) => attachBasemap(id)
+)
+watch(
+  () => prefs.trackArrows,
+  () => {
+    if (!store.showAll) syncTracks()
+  }
+)
 watch(
   () => store.effectiveLatestState?.last_valid_at,
   () => {
-    if (!map || store.showAll || store.selectedElderId === 1) return
+    if (!map || store.showAll) return
     const ll = pointToLatLng(store.effectiveLatestState?.geom)
     if (ll && !map.getBounds().pad(-0.18).contains(ll)) fitCorridorView()
   }
 )
-watch(() => store.fitCoreSeq, () => fitCorridorView())
-watch(() => store.focusElderSeq, () => focusOnElder())
+watch(
+  () => store.fitCoreSeq,
+  () => fitCorridorView()
+)
+watch(
+  () => store.focusElderSeq,
+  () => focusOnElder()
+)
 
 watch(
   () => store.layers,
@@ -815,7 +865,9 @@ watch(
 watch(
   () => store.pickPlaceMode,
   (active) => {
+    if (active) map?.closePopup()
     if (mapEl.value) {
+      mapEl.value.classList.toggle('picking', active)
       mapEl.value.style.cursor = active ? 'crosshair' : ''
     }
   }
@@ -823,10 +875,10 @@ watch(
 </script>
 
 <template>
-  <div class="relative h-full w-full overflow-hidden bg-[#edf3f9]">
+  <div class="relative h-full w-full overflow-hidden bg-[#f4f6f7]">
     <!-- Offline Schematic Grid -->
     <div
-      v-if="tileErrorCount >= 4"
+      v-if="tileErrorCount >= 4 && waitingForTiles && !(props.demo && store.dataMode === 'postgres')"
       class="pointer-events-none absolute inset-0 z-0 opacity-65"
       style="
         background-image:
@@ -841,16 +893,23 @@ watch(
     <div
       ref="mapEl"
       class="h-full w-full"
-      :class="store.basemap === 'carto_light' ? 'pg-basemap-light' : ''"
+      :class="store.basemap === 'local_light' && !localAvailable ? 'pg-basemap-light' : ''"
       aria-label="杭州空间守护地图"
     />
 
-    <!-- Top Floating Modular Toolbar (with Reka UI Popovers + Liquid Glass) -->
-    <MapToolbar v-if="!prefs.zenMode" />
-
-    <!-- Floating Draggable / Collapsible Multi-Elder Scene Bar -->
-    <SceneBar />
-
+    <div class="maptools">
+      <button v-if="store.canSeeElderLocation" @click="store.requestFocusElder()">定位</button>
+      <button @click="store.toggleMapPopover('layers')">图层</button>
+    </div>
+    <div v-if="store.activeMapPopover === 'layers'" class="layerpopup">
+      <select v-model="store.basemap" aria-label="底图">
+        <option v-for="(b, id) in BASEMAPS" :key="id" :value="id">
+          {{ id === 'local_light' && !localAvailable ? '浅色' : b.label }}
+        </option>
+      </select>
+      <button class="tool" @click="$emit('reset')">恢复默认</button>
+      <MapLayersPopover />
+    </div>
     <!-- Pick Coordinate Active Pill -->
     <Transition
       enter-active-class="transition duration-200 ease-apple"
@@ -879,24 +938,10 @@ watch(
 
     <!-- Offline Tile Notice -->
     <div
-      v-if="tileErrorCount >= 4"
+      v-if="tileErrorCount >= 4 && waitingForTiles && !(props.demo && store.dataMode === 'postgres')"
       class="apple-glass absolute bottom-20 left-4 z-[410] rounded-xl px-3 py-1 text-[11px] font-medium text-amber-900"
     >
       底图暂不可用，已切换网格视图
-    </div>
-
-    <!-- Bottom Floating Stack: RLS Card + Collapsible Draggable Playback Dock -->
-    <div
-      v-if="!prefs.zenMode"
-      class="pg-drawer-shift pointer-events-none absolute inset-x-4 bottom-4 z-[420] flex flex-col items-center gap-2.5 pl-44 pr-14"
-    >
-      <RlsMaskCard />
-      <PlaybackDock
-        v-if="
-          store.simState?.playback_enabled &&
-          (store.dataMode !== 'postgres' || ['family', 'elder'].includes(store.currentRole))
-        "
-      />
     </div>
   </div>
 </template>

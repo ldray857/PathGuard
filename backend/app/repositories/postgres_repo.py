@@ -53,7 +53,6 @@ from app.schemas import (
     TracksResponse,
     TrackSummaryOut,
 )
-from app.seed_data import get_demo_users
 from app.spatial import circle_area_m2, direction_label_zh
 
 
@@ -82,13 +81,13 @@ class PostgresPathGuardRepository:
         """
         self.pool = AsyncConnectionPool(database_url, min_size=2, max_size=12, open=False)
         self.demo_replay = demo_replay
-        self._fallback_users = {u.user_id: u for u in get_demo_users()}
 
     async def load_walk_accounts(self) -> dict[int, DemoUserOut]:
-        for user in await self.list_users():
-            if user.role in ("elder","worker"):
-                self._fallback_users[user.user_id] = user
-        return self._fallback_users
+        return {u.user_id: u for u in await self.list_users()}
+
+    async def lookup_user(self, uid: int) -> DemoUserOut | None:
+        rows = await self.list_users(uid)
+        return rows[0] if rows else None
 
     @asynccontextmanager
     async def scoped_cursor(
@@ -118,31 +117,10 @@ class PostgresPathGuardRepository:
             row = await cur.fetchone()
             return row is not None and row[0] == 1
 
-    async def list_users(self) -> list[DemoUserOut]:
-        """查询 app_user 表获取演示用户列表。"""
-        admin = self._fallback_users[501]
-        async with self.scoped_cursor(admin) as cur:
-            await cur.execute(
-                """
-                SELECT u.user_id, u.name, u.role, u.community, e.elder_id
-                FROM sw.app_user u
-                LEFT JOIN sw.elder e ON e.user_id = u.user_id
-                ORDER BY u.user_id
-                """
-            )
-            rows = await cur.fetchall()
-        desc_map = {u.user_id: u.description for u in self._fallback_users.values()}
-        return [
-            DemoUserOut(
-                user_id=int(r["user_id"]),
-                name=str(r["name"]),
-                role=r["role"],
-                community=str(r["community"]),
-                elder_id=int(r["elder_id"]) if r["elder_id"] is not None else None,
-                description=desc_map.get(int(r["user_id"]), ""),
-            )
-            for r in rows
-        ]
+    async def list_users(self, uid: int | None = None) -> list[DemoUserOut]:
+        async with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute("SELECT * FROM sw.account_directory(%s::bigint)", (uid,))
+            return [DemoUserOut(**r,description="") for r in await cur.fetchall()]
 
     async def get_user_effective_permissions(self, user: DemoUserOut, elder_id: int = DEMO_ELDER_ID) -> list[str]:
         """在事务角色上下文内读取有效权限摘要。"""
@@ -209,7 +187,7 @@ class PostgresPathGuardRepository:
                     FROM sw.elder e
                     JOIN sw.app_user u ON u.user_id = e.user_id
                     LEFT JOIN sw.device_binding db
-                        ON db.elder_id = e.elder_id AND db.unbind_time IS NULL
+                        ON db.elder_id = e.elder_id AND tstzrange(db.bind_time,db.unbind_time,'[)') @> sw.elder_time(db.elder_id)
                     LEFT JOIN sw.device d ON d.device_id = db.device_id
                     ORDER BY e.elder_id
                     """
@@ -246,12 +224,11 @@ class PostgresPathGuardRepository:
                 )
                 elder_row = await cur.fetchone()
                 if elder_row is None:
-                    fallback_elder = self._fallback_users[101]
                     elder_row = {
                         "elder_id": elder_id,
-                        "user_id": fallback_elder.user_id,
+                        "user_id": 0,
                         "name": "受护老人",
-                        "community": fallback_elder.community,
+                        "community": "未授权",
                         "auto_assist_enabled": False,
                         "device_id": 0,
                         "device_status": "restricted",
@@ -264,7 +241,7 @@ class PostgresPathGuardRepository:
                         db.device_id, d.status AS device_status
                     FROM sw.elder e
                     JOIN sw.app_user u ON u.user_id = e.user_id
-                    LEFT JOIN sw.device_binding db ON db.elder_id = e.elder_id AND db.unbind_time IS NULL
+                    LEFT JOIN sw.device_binding db ON db.elder_id = e.elder_id AND tstzrange(db.bind_time,db.unbind_time,'[)') @> sw.elder_time(db.elder_id)
                     LEFT JOIN sw.device d ON d.device_id = db.device_id
                     WHERE e.elder_id = %s
                     """,
@@ -405,12 +382,12 @@ class PostgresPathGuardRepository:
         # 活动告警与活动任务（复用角色裁剪方法）
         active_alert: AlertOut | None = None
         if include_activity and user.role in ("elder", "family", "worker"):
-            alerts = await self.list_alerts(user, elder_id=elder_id)
+            alerts = await self.list_alerts(user, elder_id=elder_id, active_only=True)
             active_alert = next((a for a in alerts if a.status != "closed"), None)
 
         active_task: AssistTaskOut | None = None
         if include_activity and user.role in ("elder", "family", "worker"):
-            tasks = await self.list_tasks(user)
+            tasks = await self.list_tasks(user, elder_id=elder_id, active_only=True)
             active_task = next((t for t in tasks if t.elder_id == elder_id and t.end_time is None), None)
 
         return ElderOverviewOut(
@@ -776,6 +753,11 @@ class PostgresPathGuardRepository:
         """新增或更新 care_access 授权（仅老人本人）。"""
         if user.role != "elder":
             raise HTTPException(status_code=403, detail="仅老人本人可修改授权")
+        target = await self.lookup_user(payload.user_id)
+        if not target:
+            raise HTTPException(404, "授权对象不存在")
+        if target.role != ("doctor" if payload.scope == "health" else "family"):
+            raise HTTPException(422, "角色与授权范围不匹配")
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
@@ -790,7 +772,6 @@ class PostgresPathGuardRepository:
             row = await cur.fetchone()
             if row is None:
                 raise HTTPException(status_code=403, detail="无权修改授权")
-        target = self._fallback_users[payload.user_id]
         return CareAccessOut(
             elder_id=int(row["elder_id"]),
             user_id=int(row["user_id"]),
@@ -823,48 +804,32 @@ class PostgresPathGuardRepository:
             if await cur.fetchone() is None:
                 raise HTTPException(status_code=404, detail="未找到或无权撤销该授权")
 
-    async def list_alerts(self, user: DemoUserOut, elder_id: int | None = None) -> list[AlertOut]:
-        """查询 alert 表（网格员使用列级安全查询，不引用 a.geom）。"""
+    async def list_alerts(
+        self, user: DemoUserOut, elder_id: int | None = None, *, alert_id: int | None = None, active_only: bool = False
+    ) -> list[AlertOut]:
+        """单条推送和总览在数据库内过滤。网格员无 geom 列读取权限。"""
         if user.role in ("doctor", "admin"):
             return []
+        geometry = sql.SQL("NULL") if user.role == "worker" else sql.SQL(
+            """CASE WHEN sw.fn_can_view_elder_latest(a.elder_id)
+                    THEN ST_AsGeoJSON(ST_Transform(a.geom, %(srid)s)) END"""
+        )
         async with self.scoped_cursor(user) as cur:
-            where = "WHERE a.elder_id = %s" if elder_id is not None else ""
-            if user.role == "worker":
-                params_w: tuple[Any, ...] = (elder_id,) if elder_id is not None else ()
-                await cur.execute(
-                    f"""
-                    SELECT a.alert_id, a.elder_id, u.name AS elder_name,
-                           NULL AS geom_json,
-                           a.level, a.reason, a.status, a.created_at, a.updated_at,
-                           t.task_id
+            await cur.execute(
+                sql.SQL("""
+                    SELECT a.alert_id, a.elder_id, u.name AS elder_name, {} AS geom_json,
+                           a.level, a.reason, a.status, a.created_at, a.updated_at, t.task_id
                     FROM sw.alert a
                     JOIN sw.elder e ON e.elder_id = a.elder_id
                     JOIN sw.app_user u ON u.user_id = e.user_id
                     LEFT JOIN sw.assist_task t ON t.alert_id = a.alert_id AND t.end_time IS NULL
-                    {where}
+                    WHERE (%(elder)s::bigint IS NULL OR a.elder_id = %(elder)s)
+                      AND (%(alert)s::bigint IS NULL OR a.alert_id = %(alert)s)
+                      AND (NOT %(active)s OR a.status <> 'closed')
                     ORDER BY a.alert_id DESC
-                    """,
-                    params_w,
-                )
-            else:
-                params: tuple[Any, ...] = (SRID_WGS84, elder_id) if elder_id is not None else (SRID_WGS84,)
-                await cur.execute(
-                    f"""
-                    SELECT a.alert_id, a.elder_id, u.name AS elder_name,
-                           CASE WHEN sw.fn_can_view_elder_latest(a.elder_id)
-                                THEN ST_AsGeoJSON(ST_Transform(a.geom, %s))
-                                ELSE NULL END AS geom_json,
-                           a.level, a.reason, a.status, a.created_at, a.updated_at,
-                           t.task_id
-                    FROM sw.alert a
-                    JOIN sw.elder e ON e.elder_id = a.elder_id
-                    JOIN sw.app_user u ON u.user_id = e.user_id
-                    LEFT JOIN sw.assist_task t ON t.alert_id = a.alert_id AND t.end_time IS NULL
-                    {where}
-                    ORDER BY a.alert_id DESC
-                    """,
-                    params,
-                )
+                """).format(geometry),
+                {"srid": SRID_WGS84, "elder": elder_id, "alert": alert_id, "active": active_only},
+            )
             rows = await cur.fetchall()
         return [
             AlertOut(
@@ -922,10 +887,12 @@ class PostgresPathGuardRepository:
         async with self.scoped_cursor(user) as cur:
             try:
                 await cur.execute("SELECT sw.fn_confirm_safe(%s)", (alert_id,))
+            except psycopg.errors.NoDataFound as exc:
+                raise HTTPException(404, "未找到告警") from exc
             except psycopg.errors.InsufficientPrivilege as exc:
                 raise HTTPException(status_code=403, detail=str(exc)) from exc
-        alerts = await self.list_alerts(user)
-        match = next((a for a in alerts if a.alert_id == alert_id), None)
+        alerts = await self.list_alerts(user, alert_id=alert_id)
+        match = alerts[0] if alerts else None
         if match is None:
             raise HTTPException(status_code=404, detail=f"未找到告警: {alert_id}")
         return match
@@ -967,7 +934,9 @@ class PostgresPathGuardRepository:
         note: str | None = None,
     ) -> AlertOut:
         """向 device_event 写入 SOS 或跌倒事件（触发器立即生成三级告警）。"""
-        caller = user or self._fallback_users[101]
+        caller = user or next((u for u in await self.list_users() if u.elder_id==elder_id and u.role=="elder"), None)
+        if caller is None:
+            raise HTTPException(404, "老人不存在")
         if caller.role != "elder":
             raise HTTPException(status_code=403, detail="仅老人本人设备可主动上报 SOS/跌倒事件")
         async with self.scoped_cursor(caller) as cur:
@@ -976,7 +945,7 @@ class PostgresPathGuardRepository:
                 INSERT INTO sw.device_event (binding_id, recorded_at, event_type, value, note)
                 SELECT db.binding_id, COALESCE(%s, sw.elder_time(db.elder_id)), %s, 1, %s
                 FROM sw.device_binding db
-                WHERE db.elder_id = %s AND db.unbind_time IS NULL
+                WHERE db.elder_id = %s AND tstzrange(db.bind_time,db.unbind_time,'[)') @> sw.elder_time(db.elder_id)
                 RETURNING event_id
                 """,
                 (recorded_at, event_type, note, elder_id),
@@ -988,7 +957,10 @@ class PostgresPathGuardRepository:
             raise HTTPException(status_code=500, detail="设备事件未生成告警")
         return alerts[0]
 
-    async def list_tasks(self, user: DemoUserOut) -> list[AssistTaskOut]:
+    async def list_tasks(
+        self, user: DemoUserOut, *, alert_id: int | None = None, task_id: int | None = None,
+        elder_id: int | None = None, active_only: bool = False,
+    ) -> list[AssistTaskOut]:
         """查询任务列表，并使用 ST_Azimuth / ST_ClosestPoint / KNN <-> 为接单人计算指引。"""
         if user.role in ("doctor", "admin"):
             return []
@@ -1002,11 +974,11 @@ class PostgresPathGuardRepository:
                     t.assignee_id, u_ass.name AS assignee_name,
                     t.created_at, t.accepted_at, t.end_time, t.result,
                     sw.fn_is_task_candidate(t.task_id) AS is_candidate,
-                    (t.assignee_id = %s) AS is_assignee,
-                    CASE WHEN t.assignee_id = %s AND t.end_time IS NULL AND sw.fn_can_view_elder_latest(a.elder_id)
-                         THEN ST_AsGeoJSON(ST_Transform(els.geom, %s))
+                    (t.assignee_id = %(uid)s) AS is_assignee,
+                    CASE WHEN t.assignee_id = %(uid)s AND t.end_time IS NULL AND sw.fn_can_view_elder_latest(a.elder_id)
+                         THEN ST_AsGeoJSON(ST_Transform(els.geom, %(srid)s))
                          ELSE NULL END AS elder_geom_json,
-                    CASE WHEN (t.assignee_id = %s AND t.end_time IS NULL) OR %s IN ('elder', 'family')
+                    CASE WHEN (t.assignee_id = %(uid)s AND t.end_time IS NULL) OR %(role)s IN ('elder', 'family')
                          THEN u_eld.name
                          ELSE NULL END AS elder_name,
                     (sw.elder_time(a.elder_id) - els.last_reported_at) > interval '2 minutes' AS offline,
@@ -1027,9 +999,16 @@ class PostgresPathGuardRepository:
                 LEFT JOIN sw.app_user u_req ON u_req.user_id = t.requested_by
                 LEFT JOIN sw.app_user u_ass ON u_ass.user_id = t.assignee_id
                 LEFT JOIN sw.elder_latest_state els ON els.elder_id = a.elder_id
+                WHERE (%(task)s::bigint IS NULL OR t.task_id = %(task)s)
+                  AND (%(alert)s::bigint IS NULL OR t.alert_id = %(alert)s)
+                  AND (%(elder)s::bigint IS NULL OR a.elder_id = %(elder)s)
+                  AND (NOT %(active)s OR t.end_time IS NULL)
                 ORDER BY t.task_id DESC
                 """,
-                (user.user_id, user.user_id, SRID_WGS84, user.user_id, user.role),
+                {
+                    "uid": user.user_id, "srid": SRID_WGS84, "role": user.role,
+                    "alert": alert_id, "task": task_id, "elder": elder_id, "active": active_only,
+                },
             )
             rows = await cur.fetchall()
 
@@ -1138,6 +1117,10 @@ class PostgresPathGuardRepository:
                     "SELECT sw.fn_request_assist(%s, %s) AS task_id",
                     (alert_id, TASK_CANDIDATE_COUNT),
                 )
+            except psycopg.errors.NoDataFound as exc:
+                raise HTTPException(404, "未找到告警") from exc
+            except psycopg.errors.ObjectNotInPrerequisiteState as exc:
+                raise HTTPException(409, "该告警已关闭，无法派单") from exc
             except psycopg.errors.UniqueViolation as exc:
                 raise HTTPException(status_code=409, detail="该告警已有进行中的协助任务") from exc
             except psycopg.errors.InsufficientPrivilege as exc:
@@ -1146,8 +1129,8 @@ class PostgresPathGuardRepository:
             if row is None or row["task_id"] is None:
                 raise HTTPException(status_code=409, detail="无可用定位或同社区无值班网格员")
             task_id = int(row["task_id"])
-        tasks = await self.list_tasks(user)
-        task = next((t for t in tasks if t.task_id == task_id), None)
+        tasks = await self.list_tasks(user, task_id=task_id)
+        task = tasks[0] if tasks else None
         if task is None:
             raise HTTPException(status_code=404, detail="任务创建后不可见")
         return task
@@ -1157,28 +1140,16 @@ class PostgresPathGuardRepository:
         if user.role != "worker":
             raise HTTPException(status_code=403, detail="仅受邀候选网格员可接单")
         async with self.scoped_cursor(user) as cur:
-            await cur.execute("SELECT sw.fn_is_task_candidate(%s) AS ok", (task_id,))
-            cand = await cur.fetchone()
-            if not cand or not bool(cand["ok"]):
-                raise HTTPException(status_code=403, detail="仅受邀候选网格员可接单")
             try:
-                await cur.execute(
-                    """
-                    UPDATE sw.assist_task
-                    SET assignee_id = %s, accepted_at = sw.elder_time((SELECT elder_id FROM sw.alert WHERE alert_id=sw.assist_task.alert_id))
-                    WHERE task_id = %s
-                      AND assignee_id IS NULL
-                      AND end_time IS NULL
-                    RETURNING task_id
-                    """,
-                    (user.user_id, task_id),
-                )
+                await cur.execute("SELECT sw.fn_accept_task(%s)", (task_id,))
+            except psycopg.errors.InsufficientPrivilege as exc:
+                raise HTTPException(403, "仅受邀候选网格员可接单") from exc
             except (psycopg.errors.UniqueViolation, psycopg.errors.SerializationFailure) as exc:
                 raise HTTPException(status_code=409, detail="该任务已被其他网格员接单或已结束") from exc
             if await cur.fetchone() is None:
                 raise HTTPException(status_code=409, detail="该任务已被其他网格员接单或已结束")
-        tasks = await self.list_tasks(user)
-        task = next((t for t in tasks if t.task_id == task_id), None)
+        tasks = await self.list_tasks(user, task_id=task_id)
+        task = tasks[0] if tasks else None
         if task is None:
             raise HTTPException(status_code=404, detail=f"未找到任务: {task_id}")
         return task
@@ -1186,8 +1157,9 @@ class PostgresPathGuardRepository:
     async def concurrent_accept_demo(self, task_id: int) -> ConcurrentAcceptDemoResponse:
         """使用两条独立事务模拟该任务实际受邀的两位网格员并发抢单。"""
 
+        accounts = await self.load_walk_accounts()
         async def _attempt(worker_id: int) -> AcceptResultItem:
-            worker = self._fallback_users[worker_id]
+            worker = accounts[worker_id]
             try:
                 out = await self.accept_task(worker, task_id)
                 return AcceptResultItem(
@@ -1207,7 +1179,7 @@ class PostgresPathGuardRepository:
                 )
 
         invited = []
-        for worker in self._fallback_users.values():
+        for worker in accounts.values():
             if worker.role == "worker":
                 async with self.scoped_cursor(worker) as cur:
                     await cur.execute("SELECT sw.fn_is_task_candidate(%s) AS invited", (task_id,))
@@ -1234,22 +1206,29 @@ class PostgresPathGuardRepository:
                 """
                 UPDATE sw.assist_task
                 SET result = %s
-                WHERE task_id = %s AND assignee_id = %s
+                WHERE task_id = %s AND assignee_id = %s AND end_time IS NULL
                 RETURNING task_id
                 """,
                 (result, task_id, user.user_id),
             )
             if await cur.fetchone() is None:
+                # 仅向实际接单人说明结单状态，其他人统一按无权限处理。
+                await cur.execute(
+                    "SELECT 1 FROM sw.assist_task WHERE task_id = %s AND assignee_id = %s AND end_time IS NOT NULL",
+                    (task_id, user.user_id),
+                )
+                if await cur.fetchone() is not None:
+                    raise HTTPException(409, "任务已结束，无法修改反馈")
                 raise HTTPException(status_code=403, detail="仅接单网格员可提交反馈")
-        tasks = await self.list_tasks(user)
-        task = next((t for t in tasks if t.task_id == task_id), None)
+        tasks = await self.list_tasks(user, task_id=task_id)
+        task = tasks[0] if tasks else None
         if task is None:
             raise HTTPException(status_code=404, detail=f"未找到任务: {task_id}")
         return task
 
     async def build_sse_tick_payload(self, user_id: int, sim_state: dict[str, Any]) -> dict[str, Any]:
         """Postgres 模式下按调用者角色查询实时状态构建 SSE tick。"""
-        user = self._fallback_users.get(user_id)
+        user = await self.lookup_user(user_id)
         if user is None:
             return {"simulation": sim_state, "latest_state": None}
         overview = await self.get_elder_overview(user, DEMO_ELDER_ID)
@@ -1260,18 +1239,18 @@ class PostgresPathGuardRepository:
 
     async def build_sse_alert_payload(self, user_id: int, alert_id: int) -> dict[str, Any] | None:
         """Postgres 模式下按调用者权限构建 SSE alert。"""
-        user = self._fallback_users.get(user_id)
+        user = await self.lookup_user(user_id)
         if user is None:
             return None
-        alerts = await self.list_alerts(user)
-        match = next((a for a in alerts if a.alert_id == alert_id), None)
+        alerts = await self.list_alerts(user, alert_id=alert_id)
+        match = alerts[0] if alerts else None
         return match.model_dump(mode="json") if match else None
 
     async def build_sse_task_payload(self, user_id: int, task_id: int) -> dict[str, Any] | None:
         """Postgres 模式下按调用者权限构建 SSE task。"""
-        user = self._fallback_users.get(user_id)
+        user = await self.lookup_user(user_id)
         if user is None:
             return None
-        tasks = await self.list_tasks(user)
-        match = next((t for t in tasks if t.task_id == task_id), None)
+        tasks = await self.list_tasks(user, task_id=task_id)
+        match = tasks[0] if tasks else None
         return match.model_dump(mode="json") if match else None

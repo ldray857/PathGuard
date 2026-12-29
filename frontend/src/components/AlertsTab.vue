@@ -23,8 +23,11 @@ import {
 import AppleButton from '@/components/ui/AppleButton.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 
+function scrollTasks() {
+  document.querySelector('[data-tasks]')?.scrollIntoView()
+}
 const store = usePathGuardStore()
-const listOpen = ref(true)
+const listOpen = ref(false)
 const timelineOpen = ref(true)
 
 const activeAlert = computed(() => store.activeAlert)
@@ -38,16 +41,13 @@ const hasOpenTask = computed(() => {
 
 const sortedHistory = computed(() => {
   return [...store.alertHistory].sort((a, b) => {
-    return (
-      new Date(b.changed_at).getTime() - new Date(a.changed_at).getTime() ||
-      b.history_id - a.history_id
-    )
+    return new Date(b.changed_at).getTime() - new Date(a.changed_at).getTime() || b.history_id - a.history_id
   })
 })
 
 const corridorSummary = computed(() => {
   const sim = store.simState
-  if (!sim || !store.canSeeElderLocation) return null
+  if (!sim?.playback_enabled || !store.canSeeElderLocation) return null
   return {
     corridorText:
       sim.in_corridor == null
@@ -55,8 +55,7 @@ const corridorSummary = computed(() => {
         : sim.in_corridor
           ? '在日常路线内'
           : `偏离 ${formatMeters(sim.distance_to_corridor_m)}`,
-    dangerText:
-      sim.distance_to_danger_m == null ? '--' : formatMeters(sim.distance_to_danger_m),
+    dangerText: sim.distance_to_danger_m == null ? '--' : formatMeters(sim.distance_to_danger_m),
     homeText: sim.distance_to_home_m == null ? '--' : formatMeters(sim.distance_to_home_m),
     deviated: sim.in_corridor === false,
     nearDanger: sim.distance_to_danger_m != null && sim.distance_to_danger_m <= 15
@@ -109,8 +108,11 @@ const corridorSummary = computed(() => {
       <div class="mt-3.5 flex flex-wrap items-center gap-2 border-t border-black/5 pt-3">
         <ConfirmDialog
           v-if="canConfirmSafe"
-          title="确认老人已经平安？"
-          description="确认后将关闭这条告警和关联的社区协助任务，网格员的临时位置查看权限也会立即收回。"
+          :key="
+            [store.currentUserId, store.selectedElderId, activeAlert.alert_id, activeAlert.updated_at].join()
+          "
+          :title="`确认${store.overview?.elder.name ?? '老人'}已平安？告警 #${activeAlert.alert_id}`"
+          :description="`当前账号 #${store.currentUserId}，老人 #${store.selectedElderId}，告警时间 ${formatDateTimeCompact(activeAlert.created_at)}。确认后将关闭告警及关联任务，收回网格员的位置权限。`"
           confirm-text="确认平安"
           tone="success"
           @confirm="store.confirmSafe(activeAlert.alert_id)"
@@ -134,13 +136,7 @@ const corridorSummary = computed(() => {
           <span>呼叫社区协助</span>
         </AppleButton>
 
-        <AppleButton
-          v-if="hasOpenTask && store.allowedTabs.includes('tasks')"
-          variant="secondary"
-          size="sm"
-          :pill="false"
-          @click="store.activeTab = 'tasks'"
-        >
+        <AppleButton v-if="hasOpenTask" variant="secondary" size="sm" :pill="false" @click="scrollTasks()">
           <span>查看协助进度</span>
           <ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
         </AppleButton>
@@ -166,14 +162,6 @@ const corridorSummary = computed(() => {
           <span class="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
           <span>当前没有待处理的告警</span>
         </div>
-        <button
-          v-if="store.canSeeElderLocation"
-          type="button"
-          class="text-[11px] font-medium text-zju-800 hover:underline"
-          @click="store.requestFocusElder()"
-        >
-          定位到当前位置
-        </button>
       </div>
 
       <div
@@ -233,11 +221,7 @@ const corridorSummary = computed(() => {
           :key="a.alert_id"
           type="button"
           class="flex w-full items-start justify-between gap-3 px-2 py-2.5 text-left text-xs transition-colors"
-          :class="
-            store.selectedAlertId === a.alert_id
-              ? 'bg-zju-50/70'
-              : 'bg-white hover:bg-slate-50'
-          "
+          :class="store.selectedAlertId === a.alert_id ? 'bg-zju-50/70' : 'bg-white hover:bg-slate-50'"
           @click="store.selectAlert(a.alert_id)"
         >
           <div class="min-w-0 flex-1">
@@ -269,8 +253,19 @@ const corridorSummary = computed(() => {
       </CollapsibleContent>
     </CollapsibleRoot>
 
-    <!-- Handling Timeline -->
-    <CollapsibleRoot v-model:open="timelineOpen">
+    <button
+      v-if="!store.followActiveAlert"
+      class="tool"
+      @click="
+        () => {
+          store.followActiveAlert = true
+          store.refreshDynamicData()
+        }
+      "
+    >
+      查看最新告警
+    </button>
+    <CollapsibleRoot v-if="store.selectedAlertId" v-model:open="timelineOpen">
       <CollapsibleTrigger
         class="flex w-full items-center justify-between py-1 text-xs font-semibold text-slate-800"
       >
@@ -309,13 +304,8 @@ const corridorSummary = computed(() => {
             <p v-if="h.reason?.length" class="mt-0.5 text-[11px] text-slate-600">
               {{ h.reason.map(formatReason).join('、') }}
             </p>
-            <p
-              v-if="h.actor_name || h.actor_id || h.note"
-              class="mt-0.5 text-[11px] text-slate-500"
-            >
-              <span v-if="h.actor_name || h.actor_id">
-                操作人：{{ h.actor_name || `#${h.actor_id}` }}
-              </span>
+            <p v-if="h.actor_name || h.actor_id || h.note" class="mt-0.5 text-[11px] text-slate-500">
+              <span v-if="h.actor_name || h.actor_id"> 操作人：{{ h.actor_name || `#${h.actor_id}` }} </span>
               <span v-if="h.note" class="ml-1.5">{{ h.note }}</span>
             </p>
           </li>
