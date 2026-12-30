@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, type Component } from 'vue'
 import {
   Activity,
   AlertOctagon,
@@ -26,7 +26,7 @@ import {
   Wifi,
   WifiOff
 } from 'lucide-vue-next'
-import { usePathGuardStore } from '@/stores/pathguard'
+import { usePathGuardStore, type ModalKey } from '@/stores/pathguard'
 import {
   ALERT_LEVEL_META,
   RESCUE_PHASE_META,
@@ -39,12 +39,22 @@ import {
 import AppleButton from '@/components/ui/AppleButton.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 
+interface ServiceShortcut {
+  key: Exclude<ModalKey, null>
+  label: string
+  icon: Component
+  badge?: string | number | null
+  badgeTone?: 'blue' | 'warn' | 'danger'
+  spanFull?: boolean
+}
+
 const props = defineProps<{
   demo?: boolean
 }>()
 
 const store = usePathGuardStore()
 const role = computed(() => store.currentRole)
+const pg = computed(() => store.dataMode === 'postgres')
 const elder = computed(() => store.elders.find((e) => e.elder_id === store.selectedElderId))
 const latest = computed(() => store.effectiveLatestState)
 const activeAlert = computed(() => store.activeAlert)
@@ -74,8 +84,8 @@ const corridorText = computed(() => {
 
 const workerStats = computed(() => {
   const features = store.mapLayers?.workers?.features ?? []
-  const total = features.length || 28
-  const onDuty = features.filter((f) => f.properties.on_duty).length || 24
+  const total = features.length
+  const onDuty = features.filter((f) => f.properties.on_duty).length
   return { total, onDuty, offDuty: Math.max(0, total - onDuty) }
 })
 
@@ -104,45 +114,175 @@ const adminWalkers = computed(() => {
   })
 })
 
-function sendQuickAssist() {
-  void store.injectEvent('assist')
+const familyServices = computed<ServiceShortcut[]>(() => {
+  const items: ServiceShortcut[] = [
+    { key: 'health', label: '心率与健康', icon: HeartPulse },
+    {
+      key: 'alerts',
+      label: '告警详情',
+      icon: AlertTriangle,
+      badge: activeAlert.value ? `L${activeAlert.value.level}` : null,
+      badgeTone: activeAlert.value?.level === 3 ? 'danger' : 'warn'
+    },
+    {
+      key: 'tasks',
+      label: '协助工单',
+      icon: ClipboardList,
+      badge: openTaskCount.value || null,
+      badgeTone: 'warn'
+    }
+  ]
+  if (store.permissions.can_view_location) {
+    if (pg.value) items.push({ key: 'corridors', label: '行程与走廊', icon: Route })
+    items.push({ key: 'places', label: '常去地点', icon: MapPin })
+    items.push({ key: 'compare', label: '围栏对比', icon: Layers })
+  }
+  items.push({
+    key: 'settings',
+    label: '系统设置',
+    icon: Settings,
+    spanFull: items.length % 2 === 0
+  })
+  return items
+})
+
+const elderServices = computed<ServiceShortcut[]>(() => {
+  const items: ServiceShortcut[] = [
+    { key: 'health', label: '心率记录', icon: HeartPulse },
+    { key: 'access', label: '授权管理', icon: ShieldCheck }
+  ]
+  if (pg.value) items.push({ key: 'corridors', label: '我的走廊', icon: Route })
+  items.push({
+    key: 'settings',
+    label: '系统设置',
+    icon: Settings,
+    spanFull: items.length % 2 === 0
+  })
+  return items
+})
+
+const adminServices = computed<ServiceShortcut[]>(() => {
+  const items: ServiceShortcut[] = [{ key: 'spatial', label: '空间绘制', icon: Compass }]
+  if (pg.value) {
+    items.push({ key: 'devices', label: '设备绑定', icon: Smartphone })
+    items.push({ key: 'users', label: '账号管理', icon: UserCog })
+    items.push({
+      key: 'fleet',
+      label: '多人总览',
+      icon: Users,
+      badge: store.walkersSummary.length || store.elders.length || null,
+      badgeTone: 'blue'
+    })
+  }
+  items.push({
+    key: 'settings',
+    label: '系统设置',
+    icon: Settings,
+    spanFull: items.length % 2 === 0
+  })
+  return items
+})
+
+function badgeClass(tone?: ServiceShortcut['badgeTone'], active?: boolean) {
+  if (tone === 'danger') return 'bg-red-50 text-red-700 border border-red-200'
+  if (tone === 'warn') return 'bg-amber-50 text-amber-800 border border-amber-200'
+  if (active) return 'bg-white text-[#003F88] border border-[#C5D7EE]'
+  return 'bg-[#EEF4FB] text-[#003F88] border border-[#D8E1EC]'
 }
 
-function sendQuickSos() {
-  if (role.value === 'elder' && !store.simState?.playback_enabled) {
-    void store.triggerElderDeviceEvent('sos')
-    return
+function progressPercent(index: number, total: number) {
+  const denom = Math.max(1, total - 1)
+  return Math.min(100, Math.max(0, Math.round((100 * index) / denom)))
+}
+
+function assignedWorkerLabel() {
+  switch (rescue.value?.phase) {
+    case 'arrived_hospital':
+      return '已送医'
+    case 'completed_home':
+      return '已护送'
+    case 'escorting_home':
+      return '护送中'
+    case 'taxi_to_hospital':
+      return '送医中'
+    case 'waiting_worker':
+      return '赶往中'
+    default:
+      return '已指派'
   }
-  void store.injectEvent('sos')
+}
+
+const actionBusy = ref(false)
+
+async function sendQuickAssist() {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    if (role.value === 'elder' && !store.simState?.playback_enabled) {
+      if (activeAlert.value && store.permissions.can_request_assist) {
+        await store.requestAssist(activeAlert.value.alert_id)
+      } else {
+        store.notify('当前未开启模拟回放，紧急情况请点击 SOS 紧急求助', 'info')
+      }
+      return
+    }
+    await store.injectEvent('assist')
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function sendQuickSos() {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    if (role.value === 'elder' && !store.simState?.playback_enabled) {
+      await store.triggerElderDeviceEvent('sos')
+      return
+    }
+    await store.injectEvent('sos')
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function handleRequestAssist(alertId: number) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    await store.requestAssist(alertId)
+  } finally {
+    actionBusy.value = false
+  }
 }
 </script>
 
 <template>
   <aside
-    class="flex h-full w-full flex-col border-l border-zinc-200/90 bg-[#f9fafb] text-[13px] md:w-[356px] md:shrink-0"
-    aria-label="实时守护侧栏"
+    class="flex h-full w-full flex-col border-l border-[#E2E8F0] bg-white text-[13px] text-[#0F172A] md:w-[360px] md:shrink-0"
+    aria-label="实时守护工作台"
   >
-    <div class="pg-scroll flex-1 overflow-y-auto p-4 space-y-4">
+    <div class="pg-scroll flex-1 overflow-y-auto divide-y divide-[#E2E8F0]">
       <!-- ================= FAMILY ROLE (strictly 1 own elder) ================= -->
       <template v-if="role === 'family'">
-        <!-- Own Elder Status Card -->
-        <section class="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-sm">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="text-[16px] font-semibold text-zinc-900">
+        <!-- Own Elder Status -->
+        <section class="px-5 py-4">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="truncate text-[16px] font-semibold tracking-tight text-[#0F172A]">
                 {{ elder?.name ?? '未绑定老人' }}
               </div>
-              <div class="mt-0.5 flex items-center gap-1 text-[12px] text-zinc-500">
-                <MapPin class="h-3.5 w-3.5" />
-                <span>{{ elder?.community ?? '--' }}</span>
+              <div class="mt-0.5 flex items-center gap-1 text-[12px] text-[#64748B]">
+                <MapPin class="h-3.5 w-3.5 shrink-0" />
+                <span class="truncate">{{ elder?.community ?? '--' }}</span>
               </div>
             </div>
             <span
-              class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
               :class="
                 latest?.offline
-                  ? 'bg-zinc-100 text-zinc-600'
-                  : 'bg-emerald-50 text-emerald-700'
+                  ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
+                  : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
               "
             >
               <WifiOff v-if="latest?.offline" class="h-3 w-3" />
@@ -151,25 +291,25 @@ function sendQuickSos() {
             </span>
           </div>
 
-          <div class="mt-3.5 grid grid-cols-3 divide-x divide-zinc-100 border-t border-zinc-100 pt-3 text-[12px]">
-            <div class="pr-2">
-              <div class="text-[11px] text-zinc-400">电量</div>
-              <div class="tabular mt-0.5 font-semibold text-zinc-900">
+          <div class="mt-4 grid grid-cols-3 divide-x divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] py-2.5 text-[12px]">
+            <div class="px-3">
+              <div class="text-[11px] text-[#64748B]">电量</div>
+              <div class="tabular mt-0.5 font-semibold text-[#0F172A]">
                 {{ latest?.battery != null ? `${latest.battery}%` : '--' }}
               </div>
             </div>
-            <div class="px-2.5">
-              <div class="text-[11px] text-zinc-400">路线状态</div>
+            <div class="px-3">
+              <div class="text-[11px] text-[#64748B]">路线状态</div>
               <div
                 class="mt-0.5 truncate font-semibold"
-                :class="store.simState?.in_corridor === false ? 'text-amber-700' : 'text-zinc-900'"
+                :class="store.simState?.in_corridor === false ? 'text-amber-700' : 'text-[#0F172A]'"
               >
                 {{ corridorText }}
               </div>
             </div>
-            <div class="pl-2.5">
-              <div class="text-[11px] text-zinc-400">最近定位</div>
-              <div class="tabular mt-0.5 font-mono text-[11px] font-semibold text-zinc-800">
+            <div class="px-3">
+              <div class="text-[11px] text-[#64748B]">最近定位</div>
+              <div class="tabular mt-0.5 font-semibold text-[#334155]">
                 {{ latest?.last_valid_at ? formatTimeShort(latest.last_valid_at) : '--:--' }}
               </div>
             </div>
@@ -177,78 +317,76 @@ function sendQuickSos() {
         </section>
 
         <!-- Rescue Progress Banner -->
-        <section
-          v-if="rescueActive && rescue"
-          class="rounded-2xl border p-3.5"
-          :class="rescueMeta.badgeClass"
-        >
-          <div class="flex items-center justify-between gap-2 text-[13px] font-semibold">
-            <span class="inline-flex items-center gap-1.5">
-              <CarFront v-if="rescue.transport === 'taxi'" class="h-4 w-4" />
-              <span v-else class="h-2.5 w-2.5 rounded-full animate-pulse" :class="rescueMeta.dotClass" />
-              {{ rescueMeta.label }}
-            </span>
-            <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-[11px]">
-              {{ formatEta(rescue.eta_seconds) }}
-            </span>
+        <section v-if="rescueActive && rescue" class="px-5 py-3.5">
+          <div class="rounded-lg border px-3.5 py-3" :class="rescueMeta.badgeClass">
+            <div class="flex items-center justify-between gap-2 text-[13px] font-semibold">
+              <span class="inline-flex items-center gap-1.5">
+                <CarFront v-if="rescue.transport === 'taxi'" class="h-4 w-4" />
+                <span v-else class="h-2 w-2 rounded-full animate-pulse" :class="rescueMeta.dotClass" />
+                {{ rescueMeta.label }}
+              </span>
+              <span v-if="rescue.eta_seconds != null" class="tabular text-[11px]">
+                {{ formatEta(rescue.eta_seconds) }}
+              </span>
+            </div>
+            <p class="mt-1 text-[12px] leading-relaxed opacity-90">
+              {{
+                rescue.message ||
+                [
+                  rescue.worker_name ? `网格员 ${rescue.worker_name}` : '',
+                  rescue.destination_name ? `前往 ${rescue.destination_name}` : '',
+                  rescue.remaining_m != null ? `剩 ${formatMeters(rescue.remaining_m)}` : ''
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }}
+            </p>
           </div>
-          <p class="mt-1 text-[12px] opacity-90">
-            {{
-              rescue.message ||
-              [
-                rescue.worker_name ? `网格员 ${rescue.worker_name}` : '',
-                rescue.destination_name ? `前往 ${rescue.destination_name}` : '',
-                rescue.remaining_m != null ? `剩 ${formatMeters(rescue.remaining_m)}` : ''
-              ]
-                .filter(Boolean)
-                .join(' · ')
-            }}
-          </p>
         </section>
 
         <!-- Active Alert & Direct Actions -->
         <section
-          class="rounded-2xl border p-4 shadow-sm"
+          class="px-5 py-4"
           :class="
             activeAlert
               ? [ALERT_LEVEL_META[activeAlert.level].panelClass, ALERT_LEVEL_META[activeAlert.level].borderClass, 'border-l-[3px]']
-              : 'border-zinc-200/90 bg-white'
+              : ''
           "
         >
           <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 font-semibold text-zinc-900">
+            <div class="flex items-center gap-2 font-semibold text-[#0F172A]">
               <AlertOctagon v-if="activeAlert?.level === 3" class="h-4 w-4 text-red-600" />
               <AlertTriangle v-else-if="activeAlert" class="h-4 w-4 text-amber-600" />
-              <span v-else class="h-2 w-2 rounded-full bg-emerald-500" />
+              <span v-else class="h-2 w-2 rounded-full bg-[#003F88]" aria-hidden="true" />
               <span>{{ activeAlert ? ALERT_LEVEL_META[activeAlert.level].label : '暂无待处理告警' }}</span>
             </div>
             <button
               type="button"
-              class="text-[11px] font-medium text-blue-600 hover:underline"
+              class="text-[12px] font-medium text-[#003F88] hover:underline"
               @click="store.openModal('alerts')"
             >
-              详情
+              查看详情
             </button>
           </div>
 
-          <ul v-if="activeAlert?.reason?.length" class="mt-2 space-y-0.5 pl-5 text-[12px] text-zinc-800">
+          <ul v-if="activeAlert?.reason?.length" class="mt-2 space-y-0.5 pl-5 text-[12px] text-[#334155]">
             <li v-for="r in activeAlert.reason" :key="r" class="list-disc">{{ formatReason(r) }}</li>
           </ul>
-          <p v-else class="mt-1 text-[12px] text-zinc-500">
+          <p v-else class="mt-1.5 text-[12px] leading-relaxed text-[#64748B]">
             偏离路线、停留过久或触发求助时会第一时间提醒。
           </p>
 
-          <div class="mt-3 flex flex-wrap gap-2">
+          <div v-if="activeAlert || (props.demo && store.simState?.playback_enabled && !rescueActive)" class="mt-3 flex flex-wrap gap-2">
             <ConfirmDialog
               v-if="activeAlert && store.permissions.can_confirm_safe"
               :title="`确认${elder?.name ?? '老人'}已平安？`"
               :description="`确认后将关闭告警 #${activeAlert.alert_id} 并收回网格员临时位置权限。`"
               confirm-text="确认平安"
-              tone="success"
+              tone="primary"
               @confirm="store.confirmSafe(activeAlert.alert_id)"
             >
               <template #trigger>
-                <AppleButton variant="success" size="sm" :pill="false">
+                <AppleButton variant="primary" size="sm" :pill="false" :disabled="actionBusy">
                   <CheckCircle2 class="h-3.5 w-3.5" />
                   <span>确认平安</span>
                 </AppleButton>
@@ -257,10 +395,11 @@ function sendQuickSos() {
 
             <AppleButton
               v-if="activeAlert && store.permissions.can_request_assist && !hasOpenTask"
-              variant="primary"
+              variant="soft"
               size="sm"
               :pill="false"
-              @click="store.requestAssist(activeAlert.alert_id)"
+              :disabled="actionBusy"
+              @click="handleRequestAssist(activeAlert.alert_id)"
             >
               <UserPlus class="h-3.5 w-3.5" />
               <span>申请协助</span>
@@ -269,7 +408,8 @@ function sendQuickSos() {
             <template v-if="props.demo && store.simState?.playback_enabled && !rescueActive">
               <button
                 type="button"
-                class="apple-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[12px] font-medium text-emerald-800 hover:bg-emerald-100"
+                class="apple-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] px-2.5 text-[12px] font-medium text-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
+                :disabled="actionBusy"
                 @click="sendQuickAssist"
               >
                 <HandHelping class="h-3.5 w-3.5" />
@@ -277,7 +417,8 @@ function sendQuickSos() {
               </button>
               <button
                 type="button"
-                class="apple-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[12px] font-medium text-rose-800 hover:bg-rose-100"
+                class="apple-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[12px] font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                :disabled="actionBusy"
                 @click="sendQuickSos"
               >
                 <Siren class="h-3.5 w-3.5" />
@@ -288,18 +429,18 @@ function sendQuickSos() {
         </section>
 
         <!-- Nearby 5km Dynamic Grid Workers -->
-        <section class="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-sm">
+        <section class="px-5 py-4">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <Users class="h-4 w-4 text-teal-600" />
-              <span class="font-semibold text-zinc-900">
+              <Users class="h-4 w-4 text-[#003F88]" />
+              <span class="font-semibold text-[#0F172A]">
                 5km 周边网格员
-                <span class="ml-1 tabular text-teal-700">{{ store.nearbyWorkers.length }}人</span>
+                <span class="ml-1 tabular text-[#003F88]">{{ store.nearbyWorkers.length }} 人</span>
               </span>
             </div>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-50"
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[#64748B] transition-colors hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
               :disabled="store.nearbyLoading"
               @click="store.refreshNearbyWorkers(true)"
             >
@@ -308,104 +449,91 @@ function sendQuickSos() {
             </button>
           </div>
 
-          <ul v-if="topWorkers.length" class="mt-2.5 divide-y divide-zinc-100">
+          <ul v-if="topWorkers.length" class="mt-2.5 divide-y divide-[#F1F5F9]">
             <li
               v-for="w in topWorkers"
               :key="w.user_id"
               class="flex items-center justify-between py-2 text-[12px]"
             >
-              <div class="flex items-center gap-2 min-w-0">
+              <div class="flex min-w-0 items-center gap-2">
                 <span
-                  class="h-2 w-2 rounded-full shrink-0"
-                  :class="w.assigned ? 'bg-amber-500 animate-pulse' : w.on_duty ? 'bg-teal-600' : 'bg-zinc-300'"
+                  class="h-2 w-2 shrink-0 rounded-full"
+                  :class="w.assigned ? 'bg-amber-500 animate-pulse' : w.on_duty ? 'bg-[#003F88]' : 'bg-[#CBD5E1]'"
+                  aria-hidden="true"
                 />
-                <span class="truncate font-medium text-zinc-800">{{ w.name }}</span>
+                <span class="truncate font-medium text-[#334155]">{{ w.name }}</span>
                 <span
                   v-if="w.assigned"
-                  class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                  class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200"
                 >
-                  {{
-                    rescue?.phase === 'arrived_hospital'
-                      ? '已送医'
-                      : rescue?.phase === 'completed_home'
-                        ? '已护送'
-                        : rescue?.phase === 'escorting_home'
-                          ? '护送中'
-                          : rescue?.phase === 'taxi_to_hospital'
-                            ? '送医中'
-                            : '赶往中'
-                  }}
+                  {{ assignedWorkerLabel() }}
                 </span>
               </div>
-              <span class="tabular font-mono text-[11px] text-zinc-500">
+              <span class="tabular shrink-0 text-[11px] text-[#64748B]">
                 {{ formatMeters(w.distance_m) }}
               </span>
             </li>
           </ul>
-          <p v-else class="mt-2 text-[12px] text-zinc-400">正在同步附近在岗人员...</p>
+          <p v-else class="mt-2 text-[12px] text-[#64748B]">正在同步附近在岗人员</p>
         </section>
 
-        <!-- Quick Modal Shortcuts -->
-        <section class="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('health')"
-          >
-            <HeartPulse class="h-4 w-4 text-blue-600" />
-            <span>心率与健康</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('corridors')"
-          >
-            <Route class="h-4 w-4 text-teal-600" />
-            <span>行程与走廊</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('places')"
-          >
-            <MapPin class="h-4 w-4 text-emerald-600" />
-            <span>常去地点</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('compare')"
-          >
-            <Layers class="h-4 w-4 text-amber-600" />
-            <span>围栏对比</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press col-span-2 flex items-center justify-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
-            @click="store.openModal('settings')"
-          >
-            <Settings class="h-3.5 w-3.5 text-zinc-500" />
-            <span>底图与系统设置</span>
-          </button>
+        <!-- Service Workbench Navigation (migrated from top bar) -->
+        <section class="px-5 py-4" aria-label="功能服务入口">
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-[13px] font-semibold text-[#0F172A]">功能服务</h2>
+            <span class="text-[11px] text-[#64748B]">{{ familyServices.length }} 项</span>
+          </div>
+          <nav class="grid grid-cols-2 gap-2" aria-label="家属功能菜单">
+            <button
+              v-for="item in familyServices"
+              :key="item.key"
+              type="button"
+              class="apple-press flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-[12px] font-medium transition-colors"
+              :class="[
+                item.spanFull ? 'col-span-2' : '',
+                store.activeModal === item.key
+                  ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                  : 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#F7F9FC] hover:text-[#003F88]'
+              ]"
+              :aria-pressed="store.activeModal === item.key"
+              @click="store.openModal(item.key)"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <component
+                  :is="item.icon"
+                  class="h-4 w-4 shrink-0"
+                  :class="store.activeModal === item.key ? 'text-[#003F88]' : 'text-[#64748B]'"
+                />
+                <span class="truncate">{{ item.label }}</span>
+              </span>
+              <span
+                v-if="item.badge != null"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular"
+                :class="badgeClass(item.badgeTone, store.activeModal === item.key)"
+              >
+                {{ item.badge }}
+              </span>
+            </button>
+          </nav>
         </section>
       </template>
 
       <!-- ================= ELDER ROLE (large calm self-care view) ================= -->
       <template v-else-if="role === 'elder'">
         <section
-          class="rounded-2xl border p-5 shadow-sm"
+          class="px-5 py-5"
           :class="
             activeAlert || rescueActive
-              ? 'border-amber-200 bg-amber-50/80'
-              : 'border-emerald-200 bg-emerald-50/75'
+              ? 'bg-amber-50/70'
+              : 'bg-[#EEF4FB]'
           "
         >
-          <div class="flex items-center gap-2.5 text-[20px] font-semibold text-zinc-900">
-            <ShieldCheck v-if="!activeAlert && !rescueActive" class="h-7 w-7 text-emerald-600" />
+          <div class="flex items-center gap-2.5 text-[20px] font-semibold text-[#0F172A]">
+            <ShieldCheck v-if="!activeAlert && !rescueActive" class="h-7 w-7 text-[#003F88]" />
             <AlertTriangle v-else class="h-7 w-7 text-amber-600" />
             <span>{{ rescueActive ? rescueMeta.label : activeAlert ? '已发出提醒' : '一切正常' }}</span>
           </div>
-          <p class="mt-2 text-[15px] leading-relaxed text-zinc-700">
+          <p class="mt-2 text-[15px] leading-relaxed text-[#334155]">
             {{
               rescueActive && rescue?.message
                 ? rescue.message
@@ -417,10 +545,11 @@ function sendQuickSos() {
         </section>
 
         <!-- Big Clear Help Buttons -->
-        <section class="grid grid-cols-1 gap-3">
+        <section class="space-y-3 px-5 py-4">
           <button
             type="button"
-            class="apple-press flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-red-600 text-[18px] font-semibold text-white shadow-md hover:bg-red-700"
+            class="apple-press flex h-14 w-full items-center justify-center gap-2.5 rounded-xl bg-red-600 text-[18px] font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+            :disabled="actionBusy"
             @click="sendQuickSos"
           >
             <Siren class="h-6 w-6" />
@@ -428,7 +557,8 @@ function sendQuickSos() {
           </button>
           <button
             type="button"
-            class="apple-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 text-[16px] font-semibold text-emerald-900 hover:bg-emerald-100"
+            class="apple-press flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#C5D7EE] bg-[#EEF4FB] text-[16px] font-semibold text-[#003F88] transition-colors hover:bg-[#E3EDF9] disabled:opacity-50"
+            :disabled="actionBusy"
             @click="sendQuickAssist"
           >
             <HandHelping class="h-5 w-5" />
@@ -437,18 +567,18 @@ function sendQuickSos() {
         </section>
 
         <!-- Device Status -->
-        <section class="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-sm">
-          <div class="grid grid-cols-2 gap-3 text-[15px]">
-            <div class="flex items-center gap-2">
-              <BatteryCharging class="h-5 w-5 text-emerald-600" />
-              <span class="tabular font-semibold text-zinc-900">
+        <section class="px-5 py-4">
+          <div class="grid grid-cols-2 divide-x divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] py-3 text-[15px]">
+            <div class="flex items-center justify-center gap-2 px-3">
+              <BatteryCharging class="h-5 w-5 text-[#003F88]" />
+              <span class="tabular font-semibold text-[#0F172A]">
                 电量 {{ latest?.battery != null ? `${latest.battery}%` : '--' }}
               </span>
             </div>
-            <div class="flex items-center gap-2">
-              <Wifi v-if="!latest?.offline" class="h-5 w-5 text-blue-600" />
-              <WifiOff v-else class="h-5 w-5 text-zinc-400" />
-              <span class="font-semibold text-zinc-900">
+            <div class="flex items-center justify-center gap-2 px-3">
+              <Wifi v-if="!latest?.offline" class="h-5 w-5 text-[#003F88]" />
+              <WifiOff v-else class="h-5 w-5 text-[#64748B]" />
+              <span class="font-semibold text-[#0F172A]">
                 {{ latest?.offline ? '手表离线' : '定位正常' }}
               </span>
             </div>
@@ -456,214 +586,233 @@ function sendQuickSos() {
         </section>
 
         <!-- Who can see my location -->
-        <section class="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-sm space-y-2.5">
+        <section class="px-5 py-4 space-y-2.5">
           <div class="flex items-center justify-between">
-            <h3 class="text-[15px] font-semibold text-zinc-900">谁能看到我的位置</h3>
+            <h3 class="text-[15px] font-semibold text-[#0F172A]">谁能看到我的位置</h3>
             <button
               type="button"
-              class="text-[13px] font-medium text-blue-600 hover:underline"
+              class="text-[13px] font-medium text-[#003F88] hover:underline"
               @click="store.openModal('access')"
             >
-              管理授权
+              管理
             </button>
           </div>
-          <ul v-if="store.accessList.length" class="divide-y divide-zinc-100 text-[14px]">
+          <ul v-if="store.accessList.length" class="divide-y divide-[#F1F5F9] text-[14px]">
             <li
               v-for="item in store.accessList"
               :key="`${item.user_id}-${item.scope}`"
               class="flex items-center justify-between py-2"
             >
-              <span class="font-medium text-zinc-900">{{ item.user_name || `#${item.user_id}` }}</span>
-              <span class="text-zinc-500">{{ formatScope(item.scope) }}</span>
+              <span class="font-medium text-[#0F172A]">{{ item.user_name || `#${item.user_id}` }}</span>
+              <span class="text-[#64748B]">{{ formatScope(item.scope) }}</span>
             </li>
           </ul>
-          <p v-else class="text-[14px] text-zinc-400">当前没有对外授权。</p>
+          <p v-else class="text-[14px] text-[#64748B]">当前没有对外授权。</p>
         </section>
 
-        <section class="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            class="apple-press flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white py-3 text-[15px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('health')"
-          >
-            <HeartPulse class="h-5 w-5 text-blue-600" />
-            <span>我的心率</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white py-3 text-[15px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('settings')"
-          >
-            <Settings class="h-5 w-5 text-zinc-500" />
-            <span>设置</span>
-          </button>
+        <!-- Elder Service Navigation (migrated from top bar) -->
+        <section class="px-5 py-4" aria-label="功能服务入口">
+          <h2 class="mb-3 text-[15px] font-semibold text-[#0F172A]">我的服务</h2>
+          <nav class="grid grid-cols-2 gap-2.5" aria-label="老人功能菜单">
+            <button
+              v-for="item in elderServices"
+              :key="item.key"
+              type="button"
+              class="apple-press flex h-12 items-center justify-center gap-2 rounded-lg border px-3 text-[15px] font-medium transition-colors"
+              :class="[
+                item.spanFull ? 'col-span-2' : '',
+                store.activeModal === item.key
+                  ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                  : 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#F7F9FC] hover:text-[#003F88]'
+              ]"
+              :aria-pressed="store.activeModal === item.key"
+              @click="store.openModal(item.key)"
+            >
+              <component
+                :is="item.icon"
+                class="h-5 w-5 shrink-0"
+                :class="store.activeModal === item.key ? 'text-[#003F88]' : 'text-[#64748B]'"
+              />
+              <span>{{ item.label }}</span>
+            </button>
+          </nav>
         </section>
       </template>
 
       <!-- ================= ADMIN ROLE (global overview & infrastructure) ================= -->
       <template v-else>
         <!-- Infrastructure Summary -->
-        <section class="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-sm space-y-3">
+        <section class="px-5 py-4 space-y-3">
           <div class="flex items-center justify-between">
-            <h3 class="text-[14px] font-semibold text-zinc-900">杭州基础设施</h3>
-            <span class="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600">
+            <h3 class="text-[14px] font-semibold text-[#0F172A]">杭州基础设施</h3>
+            <span class="rounded-md border border-[#E2E8F0] bg-[#F7F9FC] px-2 py-0.5 text-[11px] font-medium text-[#334155]">
               PostGIS
             </span>
           </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="rounded-xl bg-[#f5f6f8] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-zinc-500">
-                <Hospital class="h-3.5 w-3.5 text-rose-500" />
+          <div class="grid grid-cols-2 overflow-hidden rounded-lg border border-[#E2E8F0] bg-white">
+            <div class="border-b border-r border-[#E2E8F0] p-3">
+              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                <Hospital class="h-3.5 w-3.5 text-[#003F88]" />
                 <span>杭州医院</span>
               </div>
-              <div class="tabular mt-1 text-[20px] font-semibold text-zinc-900">
-                {{ store.totalHospitalCount }} <span class="text-[12px] font-normal text-zinc-500">家</span>
+              <div class="tabular mt-1 text-[20px] font-semibold text-[#0F172A]">
+                {{ store.totalHospitalCount }}
+                <span class="text-[12px] font-normal text-[#64748B]">家</span>
               </div>
             </div>
-            <div class="rounded-xl bg-[#f5f6f8] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-zinc-500">
-                <Users class="h-3.5 w-3.5 text-teal-600" />
+            <div class="border-b border-[#E2E8F0] p-3">
+              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                <Users class="h-3.5 w-3.5 text-[#003F88]" />
                 <span>网格员</span>
               </div>
-              <div class="tabular mt-1 text-[20px] font-semibold text-zinc-900">
-                {{ workerStats.onDuty }}<span class="text-[12px] font-normal text-zinc-500"> / {{ workerStats.total }} 在岗</span>
+              <div class="tabular mt-1 text-[20px] font-semibold text-[#0F172A]">
+                {{ workerStats.onDuty }}
+                <span class="text-[12px] font-normal text-[#64748B]">/ {{ workerStats.total }} 在岗</span>
               </div>
             </div>
-            <div class="rounded-xl bg-[#f5f6f8] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-zinc-500">
-                <AlertTriangle class="h-3.5 w-3.5 text-amber-500" />
+            <div class="border-r border-[#E2E8F0] p-3">
+              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                <AlertTriangle class="h-3.5 w-3.5 text-amber-600" />
                 <span>风险区</span>
               </div>
-              <div class="tabular mt-1 text-[18px] font-semibold text-zinc-900">
-                {{ dangerZoneCount }} <span class="text-[12px] font-normal text-zinc-500">处</span>
+              <div class="tabular mt-1 text-[18px] font-semibold text-[#0F172A]">
+                {{ dangerZoneCount }}
+                <span class="text-[12px] font-normal text-[#64748B]">处</span>
               </div>
             </div>
-            <div class="rounded-xl bg-[#f5f6f8] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-zinc-500">
-                <Compass class="h-3.5 w-3.5 text-blue-600" />
+            <div class="p-3">
+              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                <Compass class="h-3.5 w-3.5 text-[#003F88]" />
                 <span>参考步道</span>
               </div>
-              <div class="tabular mt-1 text-[18px] font-semibold text-zinc-900">
-                {{ walkwayCount }} <span class="text-[12px] font-normal text-zinc-500">条</span>
+              <div class="tabular mt-1 text-[18px] font-semibold text-[#0F172A]">
+                {{ walkwayCount }}
+                <span class="text-[12px] font-normal text-[#64748B]">条</span>
               </div>
             </div>
           </div>
-          <div class="flex items-center justify-between border-t border-zinc-100 pt-2.5 text-[12px]">
-            <span class="inline-flex items-center gap-1.5 text-zinc-600">
-              <ClipboardList class="h-3.5 w-3.5 text-zinc-400" />
+          <div class="flex items-center justify-between text-[12px]">
+            <span class="inline-flex items-center gap-1.5 text-[#64748B]">
+              <ClipboardList class="h-3.5 w-3.5 text-[#64748B]" />
               活跃协助工单
             </span>
-            <span class="tabular font-semibold text-zinc-900">{{ openTaskCount }} 单</span>
+            <span class="tabular font-semibold text-[#0F172A]">{{ openTaskCount }} 单</span>
           </div>
         </section>
 
         <!-- All 4 Elders Live Overview -->
-        <section class="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-sm space-y-2.5">
+        <section class="px-5 py-4 space-y-2">
           <div class="flex items-center justify-between">
-            <h3 class="text-[14px] font-semibold text-zinc-900">四位老人运行总览</h3>
+            <h3 class="text-[14px] font-semibold text-[#0F172A]">四位老人运行总览</h3>
             <button
               type="button"
-              class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline"
+              class="inline-flex items-center gap-1 text-[12px] font-medium text-[#003F88] hover:underline"
               @click="store.refreshWalkersSummary()"
             >
               <RefreshCw class="h-3 w-3" />
               刷新
             </button>
           </div>
-          <div class="divide-y divide-zinc-100">
+          <div class="divide-y divide-[#F1F5F9]">
             <button
               v-for="item in adminWalkers"
               :key="item.elder_id"
               type="button"
-              class="flex w-full items-center justify-between gap-2 py-2.5 text-left transition-colors hover:bg-zinc-50 rounded-lg px-1"
+              class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2.5 text-left transition-colors hover:bg-[#EEF4FB]"
               @click="store.focusPerson(item.elder_id)"
             >
               <div class="min-w-0">
-                <div class="font-medium text-zinc-900">{{ item.name }}</div>
-                <div class="text-[11px] text-zinc-500">
-                  {{ item.community }} ·
-                  {{
-                    item.rescue && item.rescue.phase !== 'none'
-                      ? RESCUE_PHASE_META[item.rescue.phase].label
-                      : item.status === 'running'
-                        ? '回放中'
-                        : item.status === 'finished'
-                          ? '已结束'
-                          : '待机'
-                  }}
+                <div class="font-medium text-[#0F172A]">{{ item.name }}</div>
+                <div class="mt-0.5 flex items-center gap-2 text-[11px] text-[#64748B]">
+                  <span>{{ item.community }}</span>
+                  <span>
+                    {{
+                      item.rescue && item.rescue.phase !== 'none'
+                        ? RESCUE_PHASE_META[item.rescue.phase].label
+                        : item.status === 'running'
+                          ? '回放中'
+                          : item.status === 'finished'
+                            ? '已结束'
+                            : '待机'
+                    }}
+                  </span>
                 </div>
               </div>
-              <div class="text-right shrink-0">
+              <div class="shrink-0 text-right">
                 <span
-                  class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
                   :class="
                     item.offline
-                      ? 'bg-zinc-100 text-zinc-600'
+                      ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
                       : item.active_alert_level === 3
-                        ? 'bg-red-100 text-red-700'
+                        ? 'border-red-200 bg-red-50 text-red-700'
                         : item.active_alert_level
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-emerald-50 text-emerald-700'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
                   "
                 >
                   {{ item.offline ? '离线' : item.active_alert_level ? `L${item.active_alert_level}` : '正常' }}
                 </span>
-                <div class="mt-0.5 tabular font-mono text-[10px] text-zinc-400">
-                  {{ Math.round((100 * item.current_index) / Math.max(1, item.total_points - 1)) }}%
+                <div class="mt-0.5 tabular text-[10px] text-[#64748B]">
+                  {{ progressPercent(item.current_index, item.total_points) }}%
                 </div>
               </div>
             </button>
-            <p v-if="!adminWalkers.length" class="py-4 text-center text-[12px] text-zinc-400">
+            <p v-if="!adminWalkers.length" class="py-4 text-center text-[12px] text-[#64748B]">
               暂无运行记录
             </p>
           </div>
         </section>
 
-        <!-- Admin Actions -->
-        <section class="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('spatial')"
-          >
-            <Compass class="h-4 w-4 text-blue-600" />
-            <span>空间绘制</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('devices')"
-          >
-            <Smartphone class="h-4 w-4 text-teal-600" />
-            <span>设备绑定</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('users')"
-          >
-            <UserCog class="h-4 w-4 text-zinc-700" />
-            <span>账号管理</span>
-          </button>
-          <button
-            type="button"
-            class="apple-press flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50"
-            @click="store.openModal('settings')"
-          >
-            <Settings class="h-4 w-4 text-zinc-500" />
-            <span>系统设置</span>
-          </button>
+        <!-- Admin Service Navigation (migrated from top bar) -->
+        <section class="px-5 py-4" aria-label="管理工作台入口">
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-[13px] font-semibold text-[#0F172A]">管理功能</h2>
+            <span class="text-[11px] text-[#64748B]">{{ adminServices.length }} 项</span>
+          </div>
+          <nav class="grid grid-cols-2 gap-2" aria-label="管理员功能菜单">
+            <button
+              v-for="item in adminServices"
+              :key="item.key"
+              type="button"
+              class="apple-press flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-[12px] font-medium transition-colors"
+              :class="[
+                item.spanFull ? 'col-span-2' : '',
+                store.activeModal === item.key
+                  ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                  : 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#F7F9FC] hover:text-[#003F88]'
+              ]"
+              :aria-pressed="store.activeModal === item.key"
+              @click="store.openModal(item.key)"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <component
+                  :is="item.icon"
+                  class="h-4 w-4 shrink-0"
+                  :class="store.activeModal === item.key ? 'text-[#003F88]' : 'text-[#64748B]'"
+                />
+                <span class="truncate">{{ item.label }}</span>
+              </span>
+              <span
+                v-if="item.badge != null"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular"
+                :class="badgeClass(item.badgeTone, store.activeModal === item.key)"
+              >
+                {{ item.badge }}
+              </span>
+            </button>
+          </nav>
         </section>
       </template>
     </div>
 
     <!-- Subtle Status Footer -->
-    <div class="flex shrink-0 items-center justify-between border-t border-zinc-200/80 bg-white px-4 py-2 text-[11px] text-zinc-500">
+    <div class="flex shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-[#F7F9FC] px-5 py-2.5 text-[11px] text-[#64748B]">
       <span class="inline-flex items-center gap-1.5">
-        <Activity class="h-3.5 w-3.5" :class="store.sseState === 'open' ? 'text-emerald-600' : 'text-amber-500'" />
+        <Activity class="h-3.5 w-3.5" :class="store.sseState === 'open' ? 'text-[#003F88]' : 'text-amber-600'" />
         {{ store.sseState === 'open' ? '实时连接正常' : '连接已断开' }}
       </span>
-      <span class="font-mono text-[10px] text-zinc-400">
+      <span class="font-medium text-[#64748B]">
         {{ store.dataMode === 'postgres' ? 'PostGIS' : 'Mock' }}
       </span>
     </div>

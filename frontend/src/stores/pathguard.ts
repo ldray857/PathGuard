@@ -203,14 +203,12 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const activeMapPopover = ref<MapPopoverKey>(null)
   const focusElderSeq = ref(0)
   const fitCoreSeq = ref(0)
-  const basemap = prefs.basemap
-    ? computed<BasemapId>({
-        get: () => prefs.basemap,
-        set: (v) => {
-          prefs.basemap = v
-        }
-      })
-    : ref<BasemapId>('local_light')
+  const basemap = computed<BasemapId>({
+    get: () => prefs.basemap || 'local_light',
+    set: (v) => {
+      prefs.basemap = v
+    }
+  })
   const referenceView = ref<{ point: [number, number] | null } | null>(null)
   const layers = ref<LayerVisibility>({
     road: false,
@@ -261,11 +259,17 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   // SSE management + throttled refresh
   let replayTrip: number | undefined
   let session = 0
+  let switchVersion = 0
   let refreshVersion = 0
 
   function invalidatePrivateData() {
     session++
+    if (refreshTimer !== null) {
+      window.clearTimeout(refreshTimer)
+      refreshTimer = null
+    }
     toast.dismiss()
+    toasts.value = []
     liveAnnouncement.value = ''
     followActiveAlert.value = true
     highlightedCorridor.value = null
@@ -288,11 +292,16 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     accessList.value = []
     permissions.value = { ...EMPTY_PERMISSIONS }
     concurrentDemoResult.value = null
+    tracksDeniedReason.value = null
+    healthDeniedReason.value = null
+    accessDeniedReason.value = null
+    alertsDeniedReason.value = null
     nearbyVersion++
     nearbyWorkers.value = []
     nearbyComputedAt.value = null
     nearbyElderAnchor.value = null
     nearbySecondsLeft.value = 30
+    nearbyLoading.value = false
   }
 
   let refreshTimer: number | null = null
@@ -301,7 +310,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const sseClient = new PathGuardSseClient({
     onEvent: (eventName, payload) => handleSseEvent(eventName, payload),
     onStateChange: (state) => {
-      if (state === 'open' && sseState.value === 'reconnecting') void loadAllForCurrentUser()
+      if (state === 'open' && sseState.value === 'reconnecting' && initialized.value) {
+        void loadAllForCurrentUser()
+      }
       sseState.value = state
     }
   })
@@ -368,7 +379,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     if (!initialized.value && !elders.value.length) return
     if (!elderId || !elders.value.length) return
     if (currentRole.value === 'admin') return
-    if (currentRole.value === 'family' && !overview.value?.permissions?.can_view_location && !force) return
+    if (currentRole.value === 'family' && overview.value !== null && !overview.value.permissions?.can_view_location) {
+      return
+    }
     const version = ++nearbyVersion
     nearbyLoading.value = true
     try {
@@ -383,8 +396,13 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       if (res.elder_lon != null && res.elder_lat != null) {
         nearbyElderAnchor.value = [res.elder_lon, res.elder_lat]
       }
-    } catch {
+    } catch (err) {
       if (version === nearbyVersion) {
+        if (err instanceof ApiError && err.status === 403) {
+          nearbyWorkers.value = []
+          nearbyComputedAt.value = null
+          nearbyElderAnchor.value = null
+        }
         nearbySecondsLeft.value = 30
       }
     } finally {
@@ -430,6 +448,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   useIntervalFn(() => {
     if (!initialized.value || document.hidden) return
     if (!elders.value.length || currentRole.value === 'admin') return
+    if (currentRole.value === 'family' && !permissions.value.can_view_location) return
     if (nearbySecondsLeft.value > 1) {
       nearbySecondsLeft.value -= 1
     } else {
@@ -478,6 +497,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   async function syncScene(state: SimulationState) {
     if (!state.elder_id) return
     invalidatePrivateData()
+    const targetSession = session
     mapLayers.value = null
     pickedCoord.value = null
     pickPlaceMode.value = false
@@ -485,7 +505,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     selectedElderId.value = state.elder_id
     simState.value = state
     await loadAllForCurrentUser()
+    if (session !== targetSession) return
     await refreshWalkers()
+    if (session !== targetSession) return
     fitCoreSeq.value++
   }
 
@@ -506,8 +528,10 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
   async function controlGroup(action: 'start' | 'pause') {
     switchingScene.value = true
+    const actor = session
     try {
       await refreshWalkers()
+      if (actor !== session) return
       const targets = walkers.value.filter((w) =>
         action === 'start'
           ? !w.offline && w.status !== 'running' && w.status !== 'finished'
@@ -523,7 +547,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       const results = await Promise.allSettled(
         targets.map((w) => api.simulationControl({ action, elder_id: w.elder_id }))
       )
+      if (actor !== session) return
       await refreshWalkers()
+      if (actor !== session) return
       if (results.some((r) => r.status === 'rejected'))
         notify('部分行程控制失败，请检查授权和设备状态', 'error')
       if (action === 'start' && currentRole.value === 'family') showAll.value = true
@@ -555,8 +581,10 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     if (progress?.elder_id && progress.elder_id !== selectedElderId.value) return
     if (
       progress?.elder_id &&
-      progress.scenario !== simState.value?.scenario &&
-      simState.value?.playback_enabled
+      progress.scenario !== undefined &&
+      simState.value?.scenario !== undefined &&
+      progress.scenario !== simState.value.scenario &&
+      simState.value.playback_enabled
     ) {
       if (!switchingScene.value) void syncScene(progress)
       return
@@ -590,10 +618,13 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       const p = payload as Record<string, unknown>
       reloadTrack = true
       if (p.reason === 'connectivity' && Array.isArray(p.changes)) {
-        const change = p.changes.find((c) => c.elder_id === selectedElderId.value)
+        const change = p.changes.find(
+          (c): c is { elder_id: number; offline: boolean } =>
+            Boolean(c) && typeof c === 'object' && 'elder_id' in c && c.elder_id === selectedElderId.value
+        )
         const ov = overview.value
         if (change && ov?.latest_state)
-          overview.value = { ...ov, latest_state: { ...ov.latest_state, offline: change.offline } }
+          overview.value = { ...ov, latest_state: { ...ov.latest_state, offline: Boolean(change.offline) } }
         if (currentRole.value === 'worker') scheduleRefresh()
         return
       }
@@ -663,11 +694,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   async function switchUser(userId: number) {
     if (userId === currentUserId.value && initialized.value) return
     cleanup()
-    invalidatePrivateData()
-    mapLayers.value = null
-    elders.value = []
+    const switching = ++switchVersion
     activeMapPopover.value = null
-    const switching = session
     currentUserId.value = userId
     setApiUserId(userId)
     concurrentDemoResult.value = null
@@ -677,12 +705,17 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     if (matched) currentUser.value = matched
 
     loading.value = true
+    backendError.value = null
     try {
       await loadAllForCurrentUser()
-      if (session !== switching) return
+      if (switchVersion !== switching || currentUserId.value !== userId) return
       sseClient.connect(userId)
+    } catch (err) {
+      if (switchVersion === switching) {
+        backendError.value = err instanceof Error ? err.message : '切换账号失败'
+      }
     } finally {
-      if (session === switching) loading.value = false
+      if (switchVersion === switching) loading.value = false
     }
   }
 
@@ -730,9 +763,12 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     replayTrip = dataMode.value === 'postgres' && simRes?.playback_enabled ? 6 : undefined
     if (simRes) {
       simState.value = simRes
+    } else if (!['elder', 'family'].includes(currentRole.value)) {
+      simState.value = null
     }
 
     await refreshDynamicData(true)
+    if (session !== loadingSession) return
     if (currentRole.value === 'admin' && dataMode.value === 'postgres') {
       void refreshWalkersSummary()
     }
@@ -767,7 +803,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
               type: 'Feature',
               geometry: { type: 'LineString', coordinates },
               properties: { trip_id: trip, point_count: coordinates.length }
-            }
+            },
+      summary: tail.summary ?? tracks.value?.summary ?? null
     }
   }
 
@@ -1023,21 +1060,26 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   }
 
   async function requestAssist(alertId: number) {
+    const actor = session
     try {
       await api.requestAssist(alertId)
+      if (actor !== session) return
       notify('已向同社区最近两名值班网格员发起协助邀请', 'success')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '发起协助失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '发起协助失败', 'error')
     }
   }
 
   async function acceptTask(taskId: number) {
+    const actor = session
     try {
       await api.acceptTask(taskId)
+      if (actor !== session) return
       notify('接单成功，已解锁老人最新位置与步道指引', 'success')
       await refreshDynamicData(true)
     } catch (err) {
+      if (actor !== session) return
       if (err instanceof ApiError && err.status === 409) {
         notify('接单冲突：该任务已被其他网格员抢先接单', 'warning')
       } else {
@@ -1048,58 +1090,68 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   }
 
   async function runConcurrentAcceptDemo(taskId: number) {
+    const actor = session
     try {
-      const actor = session
       const res = await api.concurrentAcceptDemo(taskId)
       if (actor !== session) return
       concurrentDemoResult.value = res
       notify('测试完成：同一任务仅允许一人接单成功', 'info')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '同时接单测试失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '同时接单测试失败', 'error')
     }
   }
 
   async function submitTaskFeedback(taskId: number, result: string) {
+    const actor = session
     try {
       await api.submitFeedback(taskId, result)
+      if (actor !== session) return false
       notify('现场反馈已记录至任务与告警时间线', 'success')
       await refreshDynamicData(true)
       return true
     } catch (err) {
+      if (actor !== session) return false
       if (err instanceof ApiError && err.status === 409) await refreshDynamicData(true)
       notify(err instanceof Error ? err.message : '提交反馈失败', 'error')
+      return false
     }
   }
 
   // Elder settings, access & familiar places
   async function toggleAutoAssist(enabled: boolean) {
+    const actor = session
     try {
       await api.updateElderSettings(selectedElderId.value, { auto_assist_enabled: enabled })
+      if (actor !== session) return
       notify(enabled ? '已开启三级告警自动申请社区协助' : '已关闭自动协助', 'success')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '更新设置失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '更新设置失败', 'error')
     }
   }
 
   async function grantAccess(userId: number, scope: string) {
+    const actor = session
     try {
       await api.grantAccess(selectedElderId.value, { user_id: userId, scope })
+      if (actor !== session) return
       notify(`已授予账号 ${userId}「${scope}」权限`, 'success')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '授权失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '授权失败', 'error')
     }
   }
 
   async function revokeAccess(userId: number, scope: string) {
+    const actor = session
     try {
       await api.revokeAccess(selectedElderId.value, userId, scope)
+      if (actor !== session) return
       notify(`已撤销账号 #${userId} 的权限，更改已生效`, 'warning')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '撤销授权失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '撤销授权失败', 'error')
     }
   }
 
@@ -1110,46 +1162,59 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     lat: number
     radius_m: number
   }) {
+    const actor = session
     try {
       await api.addFamiliarPlace(selectedElderId.value, payload)
+      if (actor !== session) return
       pickPlaceMode.value = false
       pickedCoord.value = null
       notify(`已新增常去地点「${payload.name}」`, 'success')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '新增常去地点失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '新增常去地点失败', 'error')
     }
   }
 
   async function removeFamiliarPlace(placeId: number) {
+    const actor = session
     try {
       await api.deleteFamiliarPlace(placeId)
+      if (actor !== session) return
       notify('已删除常去地点', 'info')
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '删除常去地点失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '删除常去地点失败', 'error')
     }
   }
 
   async function triggerElderDeviceEvent(kind: 'sos' | 'fall') {
+    const actor = session
     try {
       if (kind === 'sos') {
         await api.triggerSos(selectedElderId.value)
+        if (actor !== session) return
         notify('已发送 SOS 求救事件', 'warning')
       } else {
         await api.triggerFall(selectedElderId.value)
+        if (actor !== session) return
         notify('已发送疑似跌倒事件', 'warning')
       }
       await refreshDynamicData(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : '事件触发失败', 'error')
+      if (actor === session) notify(err instanceof Error ? err.message : '事件触发失败', 'error')
     }
   }
 
   function cleanup() {
+    switchVersion++
     invalidatePrivateData()
+    walkersSummary.value = []
     mapLayers.value = null
     elders.value = []
+    hospitalAbort?.abort()
+    hospitalAbort = null
+    hospitals.value = []
+    hospitalLoading.value = false
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer)
       refreshTimer = null

@@ -60,9 +60,9 @@ const chartOption = computed(() => ({
   tooltip: {
     trigger: 'axis',
     axisPointer: { type: 'none' },
-    backgroundColor: 'rgba(255,255,255,0.97)',
-    borderColor: '#DCE5F1',
-    textStyle: { color: '#0F1D2F', fontSize: 11 },
+    backgroundColor: '#FFFFFF',
+    borderColor: '#D8E1EC',
+    textStyle: { color: '#0F172A', fontSize: 11 },
     formatter: (params: Array<{ name: string; value: number }>) => {
       const p = params[0]
       return p ? `${p.name}：${formatAreaWan(p.value)}` : ''
@@ -91,8 +91,8 @@ const chartOption = computed(() => ({
         formatter: (p: { value: number }) => formatAreaWan(p.value)
       },
       data: [
-        { value: Math.round(circleAreaM2.value), itemStyle: { color: '#94A3B8', borderRadius: 7 } },
-        { value: Math.round(corridorAreaM2.value), itemStyle: { color: '#0F5C78', borderRadius: 7 } }
+        { value: Math.round(circleAreaM2.value), itemStyle: { color: '#94A3B8', borderRadius: 6 } },
+        { value: Math.round(corridorAreaM2.value), itemStyle: { color: '#003F88', borderRadius: 6 } }
       ]
     }
   ]
@@ -119,32 +119,32 @@ function handleClose() {
 
 <template>
   <section
-    class="w-full rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-sm"
+    class="w-full rounded-xl border border-[#D8E1EC] bg-white p-4 shadow-[0_2px_8px_rgba(15,23,42,0.05)]"
     role="region"
     aria-label="习惯走廊与圆形围栏面积对比"
   >
-    <div class="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+    <div class="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
       <div class="flex items-center gap-2">
-        <div class="flex h-7 w-7 items-center justify-center rounded-xl bg-sky-50 text-[#0F5C78]">
-          <BarChart3 class="h-3.5 w-3.5" aria-hidden="true" />
+        <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
+          <BarChart3 class="h-4 w-4" aria-hidden="true" />
         </div>
         <div>
-          <h3 class="text-xs font-bold text-slate-900">走廊与圆形围栏对比</h3>
-          <p v-if="reducedPct != null" class="text-[10px] text-slate-500">
+          <h3 class="text-xs font-semibold text-[#0F172A]">走廊与圆形围栏对比</h3>
+          <p v-if="reducedPct != null" class="text-[11px] text-[#64748B]">
             监控范围缩减 {{ reducedPct }}%，误报更少
           </p>
         </div>
       </div>
       <div class="flex items-center gap-1.5">
         <span
-          class="tabular rounded-full bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-bold text-[#0F5C78]"
+          class="tabular rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#003F88]"
         >
           {{ areaRatio ? areaRatio.toFixed(1) + 'x' : '--' }}
         </span>
         <button
           v-if="!props.hideClose"
           type="button"
-          class="apple-press flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
           aria-label="关闭走廊对比"
           @click="handleClose"
         >
@@ -159,41 +159,41 @@ function handleClose() {
 
     <div
       v-if="radius"
-      class="mt-1 flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1 text-[11px] text-slate-500"
+      class="mt-1 flex items-center justify-between rounded-lg bg-[#F7F9FC] px-2.5 py-1.5 text-[11px] text-[#64748B]"
     >
       <span>对照圆半径</span>
-      <span class="tabular font-mono font-semibold text-slate-800">{{ formatMeters(radius) }}</span>
+      <span class="tabular font-mono font-semibold text-[#0F172A]">{{ formatMeters(radius) }}</span>
     </div>
 
-    <div v-if="showComparisonValues" class="mt-3 space-y-2 border-t border-slate-200/80 pt-3">
-      <div class="grid grid-cols-3 gap-1.5">
-        <div class="rounded-xl border border-slate-200/70 bg-slate-50/80 px-2.5 py-2">
-          <div class="text-[10px] text-slate-500">距走廊</div>
+    <div v-if="showComparisonValues" class="mt-3 space-y-2 border-t border-[#E2E8F0] pt-3">
+      <div class="grid grid-cols-3 gap-2">
+        <div class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
+          <div class="text-[11px] text-[#64748B]">距走廊</div>
           <div
-            class="tabular mt-0.5 font-mono text-xs font-bold"
-            :class="distanceToCorridor != null && distanceToCorridor > 0 ? 'text-orange-600' : 'text-[#0F5C78]'"
+            class="tabular mt-0.5 font-mono text-xs font-semibold"
+            :class="distanceToCorridor != null && distanceToCorridor > 0 ? 'text-orange-600' : 'text-[#003F88]'"
           >
             {{ formatMeters(distanceToCorridor) }}
           </div>
         </div>
-        <div class="rounded-xl border border-slate-200/70 bg-slate-50/80 px-2.5 py-2">
-          <div class="text-[10px] text-slate-500">距风险区</div>
+        <div class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
+          <div class="text-[11px] text-[#64748B]">距风险区</div>
           <div
-            class="tabular mt-0.5 font-mono text-xs font-bold"
-            :class="distanceToDanger != null && distanceToDanger <= 15 ? 'text-red-600' : 'text-slate-800'"
+            class="tabular mt-0.5 font-mono text-xs font-semibold"
+            :class="distanceToDanger != null && distanceToDanger <= 15 ? 'text-red-600' : 'text-[#0F172A]'"
           >
             {{ formatMeters(distanceToDanger) }}
           </div>
         </div>
-        <div class="rounded-xl border border-slate-200/70 bg-slate-50/80 px-2.5 py-2">
-          <div class="text-[10px] text-slate-500">距家</div>
-          <div class="tabular mt-0.5 font-mono text-xs font-bold text-slate-800">
+        <div class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
+          <div class="text-[11px] text-[#64748B]">距家</div>
+          <div class="tabular mt-0.5 font-mono text-xs font-semibold text-[#0F172A]">
             {{ formatMeters(distanceToHome) }}
           </div>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-200/70 bg-slate-50/80 px-2.5 py-1.5">
+      <div class="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-1.5">
         <StatusPill :tone="inCorridor == null ? 'neutral' : inCorridor ? 'zju' : 'warning'" dot>
           {{
             inCorridor == null
@@ -213,9 +213,9 @@ function handleClose() {
 
     <div
       v-else
-      class="mt-3 flex items-center gap-2 rounded-xl bg-slate-100/90 px-3 py-2 text-[11px] text-slate-600"
+      class="mt-3 flex items-center gap-2 rounded-lg bg-[#F7F9FC] px-3 py-2 text-[11px] text-[#475569]"
     >
-      <Lock class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+      <Lock class="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
       <span>当前账号暂无权查看实时偏离距离</span>
     </div>
   </section>

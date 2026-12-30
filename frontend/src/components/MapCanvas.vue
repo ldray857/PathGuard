@@ -10,7 +10,9 @@ import {
   Footprints,
   LocateFixed,
   Maximize2,
+  Minus,
   Navigation,
+  Plus,
   Siren,
   X
 } from 'lucide-vue-next'
@@ -47,6 +49,10 @@ const mapEl = ref<HTMLElement | null>(null)
 const tileErrorCount = ref(0)
 const waitingForTiles = ref(true)
 const currentZoom = ref(16)
+const minZoom = ref(3)
+const maxZoom = ref(19)
+const canZoomIn = computed(() => currentZoom.value < maxZoom.value)
+const canZoomOut = computed(() => currentZoom.value > minZoom.value)
 const localAvailable = computed(() => props.demo && store.dataMode === 'postgres')
 
 // 杭州拱墅小河直街参考坐标
@@ -142,11 +148,15 @@ function attachBasemap(id: BasemapId) {
   viewTileErrors = 0
   waitingForTiles.value = true
   if (id === 'local_light' && localAvailable.value) {
+    minZoom.value = 10
     map.setMinZoom(10)
     if (map.getZoom() < 10) map.setZoom(10)
+    currentZoom.value = map.getZoom()
     return
   }
+  minZoom.value = 3
   map.setMinZoom(3)
+  currentZoom.value = map.getZoom()
   const cfg = id === 'local_light' ? BASEMAPS.osm : (BASEMAPS[id] ?? BASEMAPS.osm)
   const layer = L.tileLayer(cfg.url, {
     attribution: cfg.attribution,
@@ -235,7 +245,7 @@ const rescueBannerMeta = computed(() => {
       }
     case 'escorting_home':
       return {
-        tone: 'emerald',
+        tone: 'zju',
         title: `${r.worker_name ?? '网格员'}正在护送回家`,
         sub: tail || r.message || '沿路线步行返回'
       }
@@ -247,7 +257,7 @@ const rescueBannerMeta = computed(() => {
       }
     case 'completed_home':
       return {
-        tone: 'emerald',
+        tone: 'zju',
         title: r.message || '已由网格员护送回家',
         sub: r.completed_at ? `抵达时间 ${formatTimeShort(r.completed_at)}` : '行程已结束'
       }
@@ -407,12 +417,12 @@ function syncNearbyRadius() {
 
   L.circle(anchor, {
     radius: radiusM,
-    color: '#0d9488',
+    color: '#4A6FA5',
     weight: 1.6,
     dashArray: '8 7',
-    opacity: 0.62,
-    fillColor: '#14b8a6',
-    fillOpacity: 0.03,
+    opacity: 0.65,
+    fillColor: '#6495CC',
+    fillOpacity: 0.04,
     interactive: false
   }).addTo(groups.nearbyRadius)
 
@@ -425,7 +435,7 @@ function syncNearbyRadius() {
       className: '',
       iconSize: [72, 20],
       iconAnchor: [36, 10],
-      html: `<span style="display:inline-flex;align-items:center;justify-content:center;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.88);border:1px solid rgba(13,148,136,0.35);color:#0f766e;font-size:10px;font-weight:600;white-space:nowrap;">${(radiusM / 1000).toFixed(0)}km 范围</span>`
+      html: `<span style="display:inline-flex;align-items:center;justify-content:center;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.94);border:1px solid rgba(74,111,165,0.42);color:#003F88;font-size:10px;font-weight:600;white-space:nowrap;">${(radiusM / 1000).toFixed(0)}km 范围</span>`
     })
   }).addTo(groups.nearbyRadius)
 }
@@ -460,10 +470,10 @@ function workerBadgeIcon(assigned: boolean, onDuty: boolean, phase?: string): L.
     ? phase === 'taxi_to_hospital'
       ? '#dc2626'
       : phase === 'escorting_home'
-        ? '#059669'
+        ? '#2563A8'
         : '#d97706'
     : onDuty
-      ? '#0f5c78'
+      ? '#2B5B9E'
       : '#94a3b8'
   const size = assigned ? 34 : 24
   const ring = assigned
@@ -684,7 +694,7 @@ function syncRescueRoute() {
       }).addTo(groups.rescue)
     } else if (r.phase === 'escorting_home') {
       const poly = L.polyline(routeLatLngs, {
-        color: '#059669',
+        color: '#2563A8',
         weight: 5,
         opacity: 0.92,
         lineCap: 'round',
@@ -699,7 +709,7 @@ function syncRescueRoute() {
               pixelSize: 10,
               headAngle: 48,
               polygon: false,
-              pathOptions: { color: '#065f46', weight: 2.5, opacity: 0.98 }
+              pathOptions: { color: '#002F6C', weight: 2.5, opacity: 0.98 }
             })
           }
         ]
@@ -770,7 +780,7 @@ function syncRescueRoute() {
     // 医院在 zoom >= 13 且图层开启时已在 hospitals 层有脉冲高亮，此处仅在 zoom < 13 或抵达或回家时补画
     const needDestPin = !isHospital || isDone || currentZoom.value < HOSPITAL_MIN_ZOOM || !store.layers.hospitals
     if (needDestPin) {
-      const bg = isHospital ? '#e11d48' : '#059669'
+      const bg = isHospital ? '#e11d48' : '#003F88'
       const destIcon = L.divIcon({
         className: '',
         iconSize: [34, 34],
@@ -847,15 +857,15 @@ function syncCorridors() {
   if (!fc?.features?.length) return
   L.geoJSON(fc as unknown as GeoJSON.GeoJsonObject, {
     style: (f) => ({
-      color: '#0F5C78',
-      weight: store.highlightedCorridor === f?.properties.corridor_id ? 3 : 1.5,
-      fillColor: '#0F5C78',
-      fillOpacity: store.highlightedCorridor === f?.properties.corridor_id ? 0.32 : 0.12
+      color: '#003F88',
+      weight: store.highlightedCorridor === f?.properties.corridor_id ? 3 : 1.6,
+      fillColor: '#003F88',
+      fillOpacity: store.highlightedCorridor === f?.properties.corridor_id ? 0.24 : 0.1
     }),
     onEachFeature: (feature, layer) => {
       const p = feature.properties ?? {}
       const html = `
-        <div class="font-bold text-[#0F5C78]">${escapeHtml(String(p.route_name ?? '习惯走廊'))}</div>
+        <div class="font-bold text-[#003F88]">${escapeHtml(String(p.route_name ?? '习惯走廊'))}</div>
         <div class="mt-1 text-[11px] text-slate-600">${escapeHtml(String(p.start_time ?? ''))} - ${escapeHtml(String(p.end_time ?? ''))}</div>
         <div class="text-[11px] text-slate-600">${formatAreaWan(Number(p.area_m2))}</div>
       `
@@ -927,17 +937,17 @@ function syncFamiliarPlaces() {
     const p = f.properties
     L.circle(ll, {
       radius: p.radius_m || 25,
-      color: '#059669',
+      color: '#2563A8',
       weight: 1.5,
       dashArray: '4 4',
-      fillColor: '#10B981',
-      fillOpacity: 0.12
+      fillColor: '#4F81BD',
+      fillOpacity: 0.1
     }).addTo(groups.familiarPlaces)
 
     const shortChar = p.place_type === 'home' ? '家' : p.name.slice(0, 1) || '点'
     const icon = L.divIcon({
       className: '',
-      html: `<div style="width:24px;height:24px;border-radius:999px;background:#059669;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(5,150,105,0.32);">${escapeHtml(shortChar)}</div>`,
+      html: `<div style="width:24px;height:24px;border-radius:999px;background:#2563A8;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(37,99,168,0.3);">${escapeHtml(shortChar)}</div>`,
       iconSize: [24, 24],
       iconAnchor: [12, 12]
     })
@@ -949,7 +959,7 @@ function syncFamiliarPlaces() {
         className: 'pg-map-label'
       })
       .bindPopup(
-        `<div class="font-bold text-emerald-900">${escapeHtml(p.name)}</div>
+        `<div class="font-bold text-[#003F88]">${escapeHtml(p.name)}</div>
          <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(formatPlaceType(p.place_type))} · ${p.radius_m}m</div>`
       )
       .addTo(groups.familiarPlaces)
@@ -1109,7 +1119,7 @@ function syncWorkers() {
     if (!ll) continue
     const p = f.properties
     const isMe = p.user_id === store.currentUserId
-    const bg = isMe ? '#0f5c78' : p.on_duty ? '#334155' : '#94a3b8'
+    const bg = isMe ? '#2B5B9E' : p.on_duty ? '#475569' : '#94a3b8'
     const icon = L.divIcon({
       className: '',
       iconSize: [32, 32],
@@ -1140,7 +1150,7 @@ function syncGuidance() {
   const workerLL = workerFeat ? pointToLatLng(workerFeat.geometry) : null
   if (task.guidance.walk_path) {
     const pathLayer = L.geoJSON(task.guidance.walk_path, {
-      style: { color: '#087f68', weight: 5, opacity: 0.9 }
+      style: { color: '#2563A8', weight: 5, opacity: 0.9 }
     })
       .bindTooltip(`道路参考段 ${formatMeters(task.guidance.walk_path_m)}`)
       .addTo(groups.guidance)
@@ -1154,7 +1164,7 @@ function syncGuidance() {
               symbol: L.Symbol.arrowHead({
                 pixelSize: 9,
                 polygon: false,
-                pathOptions: { color: '#065f46', weight: 2.2 }
+                pathOptions: { color: '#002F6C', weight: 2.2 }
               })
             }
           ]
@@ -1168,9 +1178,10 @@ function syncGuidance() {
       weight: 2.8,
       dashArray: '6 5'
     })
-      .bindTooltip(`${formatMeters(task.guidance.distance_m)} · ${task.guidance.direction_zh}`, {
-        sticky: true
-      })
+      .bindTooltip(
+        `${formatMeters(task.guidance.distance_m)} · ${escapeHtml(String(task.guidance.direction_zh ?? ''))}`,
+        { sticky: true }
+      )
       .addTo(groups.guidance)
   }
 
@@ -1246,8 +1257,8 @@ function syncPickedMarker() {
     radius: 7,
     color: '#003F88',
     weight: 2.5,
-    fillColor: '#8EBDF6',
-    fillOpacity: 0.92
+    fillColor: '#DCE8F8',
+    fillOpacity: 0.94
   })
     .bindTooltip('已选点', { permanent: true, direction: 'top', className: 'pg-map-label' })
     .addTo(groups.picked)
@@ -1302,8 +1313,19 @@ function fitPeople() {
   } else map.setView([30.255, 120.16], 12)
 }
 
+function resetRescueAnimationState() {
+  rescueCarMarker = null
+  rescueCarTarget = null
+  lastRescueKey = ''
+  if (rescueCarRaf) {
+    cancelAnimationFrame(rescueCarRaf)
+    rescueCarRaf = 0
+  }
+}
+
 function syncAllLayers() {
   if (store.showAll) {
+    resetRescueAnimationState()
     for (const [key, group] of Object.entries(groups)) {
       if (key === 'others' || key === 'nearbyRadius' || key === 'nearbyWorkers' || key === 'hospitals') {
         continue
@@ -1346,7 +1368,7 @@ function fitCorridorView() {
   }
   const latest = pointToLatLng(store.effectiveLatestState?.geom)
   if (latest) bounds.extend(latest)
-  const me = store.mapLayers?.workers.features.find((w) => w.properties.user_id === store.currentUserId)
+  const me = store.mapLayers?.workers?.features?.find((w) => w.properties.user_id === store.currentUserId)
   if (me) bounds.extend([me.geometry.coordinates[1], me.geometry.coordinates[0]])
   const route = store.acceptedTaskWithGuidance?.guidance?.walk_path
   if (route) bounds.extend(L.geoJSON(route).getBounds())
@@ -1358,7 +1380,7 @@ function fitCorridorView() {
       animate: false
     })
   } else {
-    const worker = pointToLatLng(store.mapLayers?.workers.features[0]?.geometry)
+    const worker = pointToLatLng(store.mapLayers?.workers?.features?.[0]?.geometry)
     if (worker) map.setView(worker, 15)
   }
 }
@@ -1370,12 +1392,27 @@ function focusOnElder() {
   map.flyTo(ll, Math.max(map.getZoom(), 16), { duration: 0.65 })
 }
 
+function zoomIn() {
+  if (!map || !canZoomIn.value) return
+  map.zoomIn()
+}
+
+function zoomOut() {
+  if (!map || !canZoomOut.value) return
+  map.zoomOut()
+}
+
+const hasViewControls = computed(
+  () => store.canSeeElderLocation || (!store.showAll && Boolean(store.overview || store.currentRole === 'worker'))
+)
+
 onMounted(() => {
   if (!mapEl.value) return
   map = L.map(mapEl.value, {
     center: DEFAULT_CENTER,
     zoom: DEFAULT_ZOOM,
-    minZoom: 3,
+    minZoom: minZoom.value,
+    maxZoom: maxZoom.value,
     zoomControl: false
   })
   currentZoom.value = map.getZoom()
@@ -1391,7 +1428,6 @@ onMounted(() => {
     }
     refreshViewportHospitals()
   })
-  L.control.zoom({ position: 'bottomright' }).addTo(map)
   attachBasemap(store.basemap)
   disposeReferences = attachReferences(map, store, () => localAvailable.value && waitingForTiles.value)
 
@@ -1474,7 +1510,7 @@ watch(
   () => store.highlightedCorridor,
   (id) => {
     syncCorridors()
-    const feature = store.overview?.habit_corridors.features.find((f) => f.properties.corridor_id === id)
+    const feature = store.overview?.habit_corridors?.features?.find((f) => f.properties.corridor_id === id)
     if (feature?.geometry && map) {
       const bounds = L.geoJSON(feature.geometry as GeoJSON.Geometry).getBounds()
       if (bounds.isValid()) map.fitBounds(bounds, { padding: [48, 48], maxZoom: 17 })
@@ -1486,13 +1522,13 @@ watch(
   ([points, polygon]) => {
     groups.drawing.clearLayers()
     const vertices: L.LatLngTuple[] = points.map(([lon, lat]) => [lat, lon])
-    const style = { color: '#0f5c78', dashArray: '6 5', interactive: false }
+    const style = { color: '#003F88', dashArray: '6 5', interactive: false }
     if (polygon && vertices.length >= 3) L.polygon(vertices, style).addTo(groups.drawing)
     else if (vertices.length > 1) L.polyline(vertices, style).addTo(groups.drawing)
     for (const point of vertices) {
       L.circleMarker(point, {
         radius: 4,
-        color: '#0f5c78',
+        color: '#003F88',
         weight: 2,
         fillColor: '#fff',
         fillOpacity: 1,
@@ -1617,14 +1653,23 @@ watch(
 )
 
 onUnmounted(() => {
-  if (resizeRaf) cancelAnimationFrame(resizeRaf)
-  if (workerAnimRaf) cancelAnimationFrame(workerAnimRaf)
-  if (rescueCarRaf) cancelAnimationFrame(rescueCarRaf)
+  if (resizeRaf) {
+    cancelAnimationFrame(resizeRaf)
+    resizeRaf = 0
+  }
+  if (workerAnimRaf) {
+    cancelAnimationFrame(workerAnimRaf)
+    workerAnimRaf = 0
+  }
+  resetRescueAnimationState()
+  lastRescueElderId = -1
+  baseTileLayer = null
   disposeReferences?.()
   if (map) {
     Object.values(groups).forEach((g) => g.clearLayers())
     nearbyWorkerMarkers.clear()
     workerAnimTargets.clear()
+    liveMarkers.clear()
     map.remove()
     map = null
   }
@@ -1670,24 +1715,24 @@ onUnmounted(() => {
       <button
         v-if="rescueBannerMeta && !store.showAll"
         type="button"
-        class="apple-press absolute left-1/2 top-4 z-[430] flex max-w-[min(92vw,360px)] -translate-x-1/2 items-center gap-2.5 rounded-2xl border px-3.5 py-2 text-left shadow-lg backdrop-blur-md"
+        class="apple-press absolute left-1/2 top-4 z-[430] flex max-w-[min(92vw,360px)] -translate-x-1/2 items-center gap-2.5 rounded-xl border bg-white px-3.5 py-2 text-left shadow-[0_6px_20px_rgba(15,23,42,0.1)]"
         :class="
           rescueBannerMeta.tone === 'rose'
-            ? 'border-rose-200 bg-white/95 text-rose-950'
-            : rescueBannerMeta.tone === 'emerald'
-              ? 'border-emerald-200 bg-white/95 text-emerald-950'
-              : 'border-amber-200 bg-white/95 text-amber-950'
+            ? 'border-rose-200 text-rose-950'
+            : rescueBannerMeta.tone === 'zju'
+              ? 'border-[#C5D7EE] text-[#002F6C]'
+              : 'border-amber-200 text-amber-950'
         "
         @click="fitRescueBounds"
       >
         <span
-          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
           :class="
             rescueBannerMeta.tone === 'rose'
-              ? 'bg-rose-100 text-rose-600'
-              : rescueBannerMeta.tone === 'emerald'
-                ? 'bg-emerald-100 text-emerald-600'
-                : 'bg-amber-100 text-amber-600'
+              ? 'bg-rose-50 text-rose-600'
+              : rescueBannerMeta.tone === 'zju'
+                ? 'bg-[#EEF4FB] text-[#003F88]'
+                : 'bg-amber-50 text-amber-600'
           "
         >
           <CarFront v-if="activeRescue?.phase === 'taxi_to_hospital'" class="h-4 w-4" aria-hidden="true" />
@@ -1701,69 +1746,150 @@ onUnmounted(() => {
           <Navigation v-else class="h-4 w-4" aria-hidden="true" />
         </span>
         <div class="min-w-0">
-          <div class="truncate text-xs font-bold">{{ rescueBannerMeta.title }}</div>
-          <div class="truncate text-[11px] opacity-80">{{ rescueBannerMeta.sub }}</div>
+          <div class="truncate text-xs font-semibold">{{ rescueBannerMeta.title }}</div>
+          <div class="truncate text-[11px] text-[#475569]">{{ rescueBannerMeta.sub }}</div>
         </div>
       </button>
     </Transition>
 
-    <!-- 右下角精简地图工具栏 -->
-    <div class="absolute bottom-24 right-3.5 z-[440] flex flex-col items-end gap-2">
+    <!-- 右侧统一悬浮控制栏：视图控制 / 地图内容 / 缩放，组内 8px，组间 16px -->
+    <div
+      class="absolute bottom-10 right-5 z-[440] flex flex-col items-end gap-4"
+      role="toolbar"
+      aria-label="地图控制工具栏"
+      aria-orientation="vertical"
+      data-testid="map-control-rail"
+    >
       <div
         v-if="store.layers.hospitals && currentZoom < HOSPITAL_MIN_ZOOM"
-        class="rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 text-[10px] font-medium text-slate-500 shadow-sm backdrop-blur-md"
+        class="rounded-lg border border-[#D8E1EC] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
       >
         Z{{ Math.round(currentZoom) }} · 放大至 13 级显示医院
       </div>
 
-      <TooltipProvider :delay-duration="220">
-        <TooltipRoot v-if="store.canSeeElderLocation">
-          <TooltipTrigger as-child>
-            <button
-              type="button"
-              class="apple-press flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/95 text-slate-700 shadow-sm backdrop-blur-md hover:border-slate-300 hover:bg-sky-50/70 hover:text-[#0F5C78]"
-              aria-label="定位到老人"
-              @click="store.requestFocusElder()"
-            >
-              <LocateFixed class="h-4 w-4" aria-hidden="true" />
-            </button>
-          </TooltipTrigger>
-          <TooltipPortal>
-            <TooltipContent
-              side="left"
-              :side-offset="6"
-              class="z-[1150] rounded-lg bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-white shadow-md"
-            >
-              定位老人
-            </TooltipContent>
-          </TooltipPortal>
-        </TooltipRoot>
+      <TooltipProvider :delay-duration="200">
+        <!-- 视图控制组 -->
+        <div
+          v-if="hasViewControls"
+          class="flex flex-col gap-2"
+          role="group"
+          aria-label="视图控制"
+          data-map-group="view"
+        >
+          <TooltipRoot v-if="store.canSeeElderLocation">
+            <TooltipTrigger as-child>
+              <button
+                type="button"
+                data-testid="map-control-locate"
+                class="apple-press flex h-10 w-10 items-center justify-center rounded-[10px] border border-[#D8E1EC] bg-white text-[#334155] shadow-[0_2px_8px_rgba(15,23,42,0.08)] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:border-[#003F88] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003F88]/25"
+                aria-label="定位到老人"
+                @click="store.requestFocusElder()"
+              >
+                <LocateFixed class="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPortal>
+              <TooltipContent
+                side="left"
+                :side-offset="8"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+              >
+                定位老人
+              </TooltipContent>
+            </TooltipPortal>
+          </TooltipRoot>
 
-        <TooltipRoot v-if="!store.showAll && (store.overview || store.currentRole === 'worker')">
-          <TooltipTrigger as-child>
-            <button
-              type="button"
-              class="apple-press flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/95 text-slate-700 shadow-sm backdrop-blur-md hover:border-slate-300 hover:bg-sky-50/70 hover:text-[#0F5C78]"
-              aria-label="查看全局范围"
-              @click="store.requestFitCore()"
-            >
-              <Maximize2 class="h-4 w-4" aria-hidden="true" />
-            </button>
-          </TooltipTrigger>
-          <TooltipPortal>
-            <TooltipContent
-              side="left"
-              :side-offset="6"
-              class="z-[1150] rounded-lg bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-white shadow-md"
-            >
-              查看全局
-            </TooltipContent>
-          </TooltipPortal>
-        </TooltipRoot>
+          <TooltipRoot v-if="!store.showAll && (store.overview || store.currentRole === 'worker')">
+            <TooltipTrigger as-child>
+              <button
+                type="button"
+                data-testid="map-control-fit"
+                class="apple-press flex h-10 w-10 items-center justify-center rounded-[10px] border border-[#D8E1EC] bg-white text-[#334155] shadow-[0_2px_8px_rgba(15,23,42,0.08)] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:border-[#003F88] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003F88]/25"
+                aria-label="查看全局范围"
+                @click="store.requestFitCore()"
+              >
+                <Maximize2 class="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPortal>
+              <TooltipContent
+                side="left"
+                :side-offset="8"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+              >
+                查看全览
+              </TooltipContent>
+            </TooltipPortal>
+          </TooltipRoot>
+        </div>
+
+        <!-- 地图内容组 -->
+        <div
+          class="flex flex-col gap-2"
+          role="group"
+          aria-label="地图内容"
+          data-map-group="content"
+        >
+          <MapLayersPopover :local-available="localAvailable" @reset="emit('reset')" />
+          <MapLegendPopover />
+        </div>
+
+        <!-- 缩放控制组（双键胶囊，细分割线） -->
+        <div
+          class="flex flex-col overflow-hidden rounded-[10px] border border-[#D8E1EC] bg-white shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
+          role="group"
+          aria-label="地图缩放"
+          data-map-group="zoom"
+        >
+          <TooltipRoot>
+            <TooltipTrigger as-child>
+              <button
+                type="button"
+                data-testid="map-control-zoom-in"
+                class="apple-press flex h-10 w-10 items-center justify-center bg-white text-[#334155] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#003F88]/30 disabled:cursor-not-allowed disabled:text-[#CBD5E1] disabled:hover:bg-white disabled:hover:text-[#CBD5E1]"
+                aria-label="放大地图"
+                :disabled="!canZoomIn"
+                @click="zoomIn"
+              >
+                <Plus class="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPortal>
+              <TooltipContent
+                side="left"
+                :side-offset="8"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+              >
+                放大
+              </TooltipContent>
+            </TooltipPortal>
+          </TooltipRoot>
+
+          <TooltipRoot>
+            <TooltipTrigger as-child>
+              <button
+                type="button"
+                data-testid="map-control-zoom-out"
+                class="apple-press flex h-10 w-10 items-center justify-center border-t border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#003F88]/30 disabled:cursor-not-allowed disabled:text-[#CBD5E1] disabled:hover:bg-white disabled:hover:text-[#CBD5E1]"
+                aria-label="缩小地图"
+                :disabled="!canZoomOut"
+                @click="zoomOut"
+              >
+                <Minus class="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPortal>
+              <TooltipContent
+                side="left"
+                :side-offset="8"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+              >
+                缩小
+              </TooltipContent>
+            </TooltipPortal>
+          </TooltipRoot>
+        </div>
       </TooltipProvider>
-
-      <MapLayersPopover :local-available="localAvailable" @reset="emit('reset')" />
-      <MapLegendPopover />
     </div>
 
     <!-- 选点模式提示条 -->
@@ -1777,13 +1903,13 @@ onUnmounted(() => {
     >
       <div
         v-if="store.pickPlaceMode"
-        class="apple-glass-strong absolute left-1/2 top-4 z-[450] flex -translate-x-1/2 items-center gap-2 rounded-full border-sky-300 px-3.5 py-1.5 text-xs font-semibold text-sky-950"
+        class="absolute left-1/2 top-4 z-[450] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#C5D7EE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#002F6C] shadow-[0_6px_20px_rgba(15,23,42,0.1)]"
       >
-        <Crosshair class="h-3.5 w-3.5 text-[#0F5C78]" aria-hidden="true" />
+        <Crosshair class="h-3.5 w-3.5 text-[#003F88]" aria-hidden="true" />
         <span>点击地图选取坐标</span>
         <button
           type="button"
-          class="apple-press flex h-5 w-5 items-center justify-center rounded-full bg-sky-50 text-[#0F5C78] hover:bg-sky-100"
+          class="apple-press flex h-5 w-5 items-center justify-center rounded-md bg-[#EEF4FB] text-[#003F88] hover:bg-[#E3EDF9]"
           aria-label="取消坐标拾取"
           @click="store.pickPlaceMode = false"
         >
@@ -1792,10 +1918,10 @@ onUnmounted(() => {
       </div>
     </Transition>
 
-    <!-- 离线底图提示 -->
+    <!-- 离线底图提示（置于左上角，避免占用左下角演示按钮位置） -->
     <div
       v-if="tileErrorCount >= 4 && waitingForTiles && !(props.demo && store.dataMode === 'postgres')"
-      class="apple-glass absolute bottom-5 left-4 z-[410] rounded-xl px-3 py-1 text-[11px] font-medium text-amber-900"
+      class="absolute left-5 top-4 z-[410] rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-[11px] font-medium text-amber-900 shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
     >
       底图暂不可用，已切换网格视图
     </div>

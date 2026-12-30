@@ -65,17 +65,17 @@ const CORE_LAYERS: {
   {
     key: 'nearbyWorkers',
     label: '周边网格员',
-    swatchClass: 'bg-[#0f5c78] rounded-full ring-1 ring-sky-200'
+    swatchClass: 'bg-[#2B5B9E] rounded-full ring-1 ring-[#C5D7EE]'
   },
   {
     key: 'nearbyRadius',
     label: '5km 守护范围',
-    swatchClass: 'border border-dashed border-teal-600 bg-teal-500/10 rounded-full'
+    swatchClass: 'border border-dashed border-[#4A6FA5] bg-[#4A6FA5]/10 rounded-full'
   },
   {
     key: 'corridor',
     label: '习惯走廊',
-    swatchClass: 'bg-[#0F5C78]/25 border-2 border-[#0F5C78] rounded-md'
+    swatchClass: 'bg-[#003F88]/15 border-2 border-[#003F88] rounded-sm'
   },
   {
     key: 'circularFence',
@@ -85,7 +85,7 @@ const CORE_LAYERS: {
   {
     key: 'familiarPlaces',
     label: '常去地点',
-    swatchClass: 'bg-emerald-600 rounded-full ring-2 ring-emerald-200'
+    swatchClass: 'bg-[#2563A8] rounded-full ring-2 ring-[#C5D7EE]'
   },
   {
     key: 'dangerZones',
@@ -123,7 +123,7 @@ const REF_LAYERS: {
   { key: 'road', label: '路网叠加', swatchClass: 'bg-amber-700 h-1' },
   { key: 'water', label: '水域范围', swatchClass: 'bg-sky-500/35 border border-sky-600' },
   { key: 'waterway', label: '河道中心线', swatchClass: 'border-b-2 border-dashed border-sky-700' },
-  { key: 'poi', label: '综合 POI', swatchClass: 'bg-emerald-700 rounded-full' }
+  { key: 'poi', label: '综合 POI', swatchClass: 'bg-[#2563A8] rounded-full' }
 ]
 
 const visibleLayers = computed(() =>
@@ -164,21 +164,21 @@ function setCorePreset() {
 <template>
   <section
     v-if="props.inline"
-    class="apple-glass-strong w-[min(90vw,308px)] rounded-2xl p-3.5"
+    class="w-[min(90vw,308px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
     role="dialog"
     aria-label="图层与底图"
   >
-    <div class="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+    <div class="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
       <div class="flex items-center gap-2">
-        <div class="flex h-7 w-7 items-center justify-center rounded-xl bg-sky-50 text-[#0F5C78]">
-          <Layers class="h-3.5 w-3.5" aria-hidden="true" />
+        <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
+          <Layers class="h-4 w-4" aria-hidden="true" />
         </div>
-        <h3 class="text-xs font-bold text-slate-900">底图与图层</h3>
+        <h3 class="text-xs font-semibold text-[#0F172A]">底图与图层</h3>
       </div>
       <div class="flex items-center gap-1">
         <button
           type="button"
-          class="apple-press flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#EEF4FB] hover:text-[#003F88]"
           aria-label="恢复默认图层"
           @click="emit('reset')"
         >
@@ -186,7 +186,7 @@ function setCorePreset() {
         </button>
         <button
           type="button"
-          class="apple-press flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
           aria-label="关闭图层面板"
           @click="store.closeMapPopover()"
         >
@@ -196,16 +196,16 @@ function setCorePreset() {
     </div>
 
     <!-- 底图选择 -->
-    <div class="mt-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
+    <div class="mt-2.5 grid grid-cols-4 gap-1 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-1">
       <button
         v-for="bm in basemapOptions"
         :key="bm.id"
         type="button"
-        class="apple-press rounded-lg py-1 text-[11px] font-semibold transition-colors"
+        class="apple-press rounded-md py-1 text-[11px] font-semibold transition-colors"
         :class="
           store.basemap === bm.id
-            ? 'bg-white text-[#0F5C78] shadow-sm'
-            : 'text-slate-600 hover:text-slate-900'
+            ? 'border border-[#C5D7EE] bg-white text-[#003F88] shadow-[0_1px_2px_rgba(0,63,136,0.08)]'
+            : 'border border-transparent text-[#475569] hover:text-[#0F172A]'
         "
         @click="store.basemap = bm.id"
       >
@@ -213,20 +213,20 @@ function setCorePreset() {
       </button>
     </div>
 
-    <div class="mt-2 flex items-center gap-1.5">
+    <div class="mt-2.5 flex items-center gap-1.5">
       <AppleButton size="xs" variant="soft" class="flex-1" @click="setAll(true)">全开</AppleButton>
       <AppleButton size="xs" variant="secondary" class="flex-1" @click="setCorePreset">常用</AppleButton>
       <AppleButton size="xs" variant="ghost" @click="setAll(false)">清空</AppleButton>
     </div>
 
-    <div v-if="store.dataMode === 'postgres'" class="mt-2 rounded-xl bg-slate-50 px-2.5 py-2">
-      <div class="flex items-center justify-between text-[11px] font-semibold">
-        <button type="button" class="text-[#0F5C78] hover:underline" @click="locate(null)">四区</button>
+    <div v-if="store.dataMode === 'postgres'" class="mt-2.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
+      <div class="flex items-center justify-between text-[11px] font-medium">
+        <button type="button" class="font-semibold text-[#003F88] hover:underline" @click="locate(null)">四区</button>
         <button
           v-for="(point, district) in districtViews"
           :key="district"
           type="button"
-          class="text-slate-600 hover:text-[#0F5C78]"
+          class="text-[#475569] hover:text-[#003F88]"
           @click="locate(point)"
         >
           {{ district.replace('区', '') }}
@@ -234,18 +234,18 @@ function setCorePreset() {
       </div>
     </div>
 
-    <ul class="pg-scroll mt-2 max-h-[min(340px,42vh)] space-y-0.5 overflow-y-auto pr-0.5">
+    <ul class="pg-scroll mt-2.5 max-h-[min(340px,42vh)] space-y-0.5 overflow-y-auto pr-0.5">
       <li
         v-for="item in visibleLayers"
         :key="item.key"
-        class="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition-colors hover:bg-sky-50/60"
+        class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-[#EEF4FB]/70"
       >
         <div class="flex min-w-0 items-center gap-2">
           <span class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
-          <span class="truncate text-xs font-medium text-slate-800">{{ item.label }}</span>
+          <span class="truncate text-xs font-medium text-[#1E293B]">{{ item.label }}</span>
           <span
             v-if="'hint' in item && item.hint"
-            class="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-medium text-slate-500"
+            class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]"
           >
             {{ item.hint }}
           </span>
@@ -260,22 +260,23 @@ function setCorePreset() {
     </ul>
   </section>
 
-  <TooltipProvider v-else :delay-duration="220">
+  <TooltipProvider v-else :delay-duration="200">
     <PopoverRoot v-model:open="isOpen">
       <TooltipRoot>
         <TooltipTrigger as-child>
           <PopoverTrigger
-            class="apple-press flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/95 text-slate-700 shadow-sm backdrop-blur-md hover:border-slate-300 hover:bg-sky-50/70 hover:text-[#0F5C78] data-[state=open]:border-[#0F5C78] data-[state=open]:bg-sky-50 data-[state=open]:text-[#0F5C78]"
+            data-testid="map-control-layers"
+            class="apple-press flex h-10 w-10 items-center justify-center rounded-[10px] border border-[#D8E1EC] bg-white text-[#334155] shadow-[0_2px_8px_rgba(15,23,42,0.08)] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:border-[#003F88] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003F88]/25 data-[state=open]:border-[#003F88] data-[state=open]:bg-[#EEF4FB] data-[state=open]:text-[#003F88] data-[state=open]:ring-2 data-[state=open]:ring-[#003F88]/15"
             aria-label="底图与图层"
           >
-            <Layers class="h-4 w-4" aria-hidden="true" />
+            <Layers class="h-[18px] w-[18px]" aria-hidden="true" />
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipPortal>
           <TooltipContent
             side="left"
-            :side-offset="6"
-            class="z-[1150] rounded-lg bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-white shadow-md backdrop-blur-sm"
+            :side-offset="8"
+            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
           >
             图层
           </TooltipContent>
@@ -286,21 +287,21 @@ function setCorePreset() {
         <PopoverContent
           side="left"
           align="end"
-          :side-offset="10"
-          :collision-padding="12"
-          class="pg-popover-anim apple-glass-strong z-[1100] w-[min(90vw,308px)] rounded-2xl p-3.5 outline-none"
+          :side-offset="12"
+          :collision-padding="16"
+          class="pg-popover-anim z-[1100] w-[min(90vw,308px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)] outline-none"
         >
-          <div class="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+          <div class="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
             <div class="flex items-center gap-2">
-              <div class="flex h-7 w-7 items-center justify-center rounded-xl bg-sky-50 text-[#0F5C78]">
-                <Layers class="h-3.5 w-3.5" aria-hidden="true" />
+              <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
+                <Layers class="h-4 w-4" aria-hidden="true" />
               </div>
-              <h3 class="text-xs font-bold text-slate-900">底图与图层</h3>
+              <h3 class="text-xs font-semibold text-[#0F172A]">底图与图层</h3>
             </div>
             <div class="flex items-center gap-1">
               <button
                 type="button"
-                class="apple-press flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#EEF4FB] hover:text-[#003F88]"
                 title="恢复默认"
                 aria-label="恢复默认图层"
                 @click="emit('reset')"
@@ -308,7 +309,7 @@ function setCorePreset() {
                 <RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <PopoverClose
-                class="apple-press flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
                 aria-label="关闭图层面板"
               >
                 <X class="h-3.5 w-3.5" aria-hidden="true" />
@@ -316,16 +317,16 @@ function setCorePreset() {
             </div>
           </div>
 
-          <div class="mt-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
+          <div class="mt-2.5 grid grid-cols-4 gap-1 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-1">
             <button
               v-for="bm in basemapOptions"
               :key="bm.id"
               type="button"
-              class="apple-press rounded-lg py-1 text-[11px] font-semibold transition-colors"
+              class="apple-press rounded-md py-1 text-[11px] font-semibold transition-colors"
               :class="
                 store.basemap === bm.id
-                  ? 'bg-white text-[#0F5C78] shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'border border-[#C5D7EE] bg-white text-[#003F88] shadow-[0_1px_2px_rgba(0,63,136,0.08)]'
+                  : 'border border-transparent text-[#475569] hover:text-[#0F172A]'
               "
               @click="store.basemap = bm.id"
             >
@@ -333,20 +334,20 @@ function setCorePreset() {
             </button>
           </div>
 
-          <div class="mt-2 flex items-center gap-1.5">
+          <div class="mt-2.5 flex items-center gap-1.5">
             <AppleButton size="xs" variant="soft" class="flex-1" @click="setAll(true)">全开</AppleButton>
             <AppleButton size="xs" variant="secondary" class="flex-1" @click="setCorePreset">常用</AppleButton>
             <AppleButton size="xs" variant="ghost" @click="setAll(false)">清空</AppleButton>
           </div>
 
-          <div v-if="store.dataMode === 'postgres'" class="mt-2 rounded-xl bg-slate-50 px-2.5 py-2">
-            <div class="flex items-center justify-between text-[11px] font-semibold">
-              <button type="button" class="text-[#0F5C78] hover:underline" @click="locate(null)">四区</button>
+          <div v-if="store.dataMode === 'postgres'" class="mt-2.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
+            <div class="flex items-center justify-between text-[11px] font-medium">
+              <button type="button" class="font-semibold text-[#003F88] hover:underline" @click="locate(null)">四区</button>
               <button
                 v-for="(point, district) in districtViews"
                 :key="district"
                 type="button"
-                class="text-slate-600 hover:text-[#0F5C78]"
+                class="text-[#475569] hover:text-[#003F88]"
                 @click="locate(point)"
               >
                 {{ district.replace('区', '') }}
@@ -354,18 +355,18 @@ function setCorePreset() {
             </div>
           </div>
 
-          <ul class="pg-scroll mt-2 max-h-[min(340px,42vh)] space-y-0.5 overflow-y-auto pr-0.5">
+          <ul class="pg-scroll mt-2.5 max-h-[min(340px,42vh)] space-y-0.5 overflow-y-auto pr-0.5">
             <li
               v-for="item in visibleLayers"
               :key="item.key"
-              class="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition-colors hover:bg-sky-50/60"
+              class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-[#EEF4FB]/70"
             >
               <div class="flex min-w-0 items-center gap-2">
                 <span class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
-                <span class="truncate text-xs font-medium text-slate-800">{{ item.label }}</span>
+                <span class="truncate text-xs font-medium text-[#1E293B]">{{ item.label }}</span>
                 <span
                   v-if="'hint' in item && item.hint"
-                  class="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-medium text-slate-500"
+                  class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]"
                 >
                   {{ item.hint }}
                 </span>

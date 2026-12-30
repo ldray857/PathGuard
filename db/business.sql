@@ -83,7 +83,7 @@ BEGIN
  ON CONFLICT DO NOTHING;
  RETURN NEW;
 END $$;
-CREATE TRIGGER record_zone AFTER INSERT OR UPDATE OF geom ON sw.alert
+CREATE TRIGGER record_zone AFTER INSERT OR UPDATE OF geom, reason ON sw.alert
  FOR EACH ROW EXECUTE FUNCTION sw.remember_zones();
 
 -- 设备令牌由 API 验证。绑定行共享锁防止写入期间解绑。
@@ -92,14 +92,15 @@ SET search_path=pg_catalog,sw,pg_temp AS $$
 DECLARE eid bigint;
 BEGIN
  SELECT b.elder_id INTO eid FROM sw.device_binding b JOIN sw.device d USING(device_id)
- WHERE b.binding_id=bid AND b.device_id=current_setting('app.device_id',true)::bigint
+ WHERE b.binding_id=bid AND b.device_id=nullif(current_setting('app.device_id',true),'')::bigint
  AND d.status IN ('online','offline') AND tstzrange(b.bind_time,b.unbind_time,'[)') @> current_timestamp
  FOR SHARE OF b,d;
  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
  PERFORM set_config('app.binding_id',bid::text,true);
  RETURN eid;
 END $$;
-CREATE FUNCTION sw.ingest_id() RETURNS bigint LANGUAGE sql STABLE AS $$
+CREATE FUNCTION sw.ingest_id() RETURNS bigint LANGUAGE sql STABLE
+SET search_path=pg_catalog,sw,pg_temp AS $$
  SELECT nullif(current_setting('app.binding_id',true),'')::bigint
 $$;
 REVOKE ALL ON FUNCTION sw.ingest_binding(bigint),sw.ingest_id() FROM PUBLIC;

@@ -74,7 +74,7 @@ const chartOption = computed(() => {
     return {
       value: val,
       itemStyle: {
-        color: val > 100 ? '#DC2626' : '#2563EB',
+        color: val > 100 ? '#DC2626' : '#003F88',
         borderColor: '#FFFFFF',
         borderWidth: 2
       },
@@ -107,9 +107,9 @@ const chartOption = computed(() => {
     grid: { top: 22, right: 14, bottom: 26, left: 34 },
     tooltip: {
       trigger: 'axis',
-      backgroundColor: 'rgba(255,255,255,0.98)',
-      borderColor: '#E5E7EB',
-      textStyle: { color: '#18181B', fontSize: 12 },
+      backgroundColor: '#FFFFFF',
+      borderColor: '#D8E1EC',
+      textStyle: { color: '#0F172A', fontSize: 12 },
       formatter: (params: Array<{ name: string; value: number }>) => {
         const p = params[0]
         if (!p) return ''
@@ -121,16 +121,16 @@ const chartOption = computed(() => {
       type: 'category',
       boundaryGap: false,
       data: labels,
-      axisLine: { lineStyle: { color: '#E5E7EB' } },
+      axisLine: { lineStyle: { color: '#E2E8F0' } },
       axisTick: { show: false },
-      axisLabel: { color: '#71717A', fontSize: 10, fontFamily: 'SF Mono, monospace' }
+      axisLabel: { color: '#64748B', fontSize: 10, fontFamily: 'SF Mono, monospace' }
     },
     yAxis: {
       type: 'value',
       min: 50,
       max: (val: { max: number }) => Math.max(130, Math.ceil(val.max / 10) * 10),
-      splitLine: { lineStyle: { color: '#F4F4F5', type: 'dashed' } },
-      axisLabel: { color: '#71717A', fontSize: 10, fontFamily: 'SF Mono, monospace' }
+      splitLine: { lineStyle: { color: '#E2E8F0', type: 'dashed' } },
+      axisLabel: { color: '#64748B', fontSize: 10, fontFamily: 'SF Mono, monospace' }
     },
     series: [
       {
@@ -138,7 +138,7 @@ const chartOption = computed(() => {
         type: 'line',
         smooth: 0.22,
         showSymbol: true,
-        lineStyle: { color: '#2563EB', width: 2 },
+        lineStyle: { color: '#003F88', width: 2 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -147,14 +147,14 @@ const chartOption = computed(() => {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(37, 99, 235, 0.14)' },
-              { offset: 1, color: 'rgba(37, 99, 235, 0.01)' }
+              { offset: 0, color: 'rgba(0, 63, 136, 0.10)' },
+              { offset: 1, color: 'rgba(0, 63, 136, 0.01)' }
             ]
           }
         },
         markArea: {
           silent: true,
-          itemStyle: { color: 'rgba(239, 246, 255, 0.7)' },
+          itemStyle: { color: 'rgba(238, 244, 251, 0.85)' },
           data: [[{ yAxis: 60 }, { yAxis: 100 }]]
         },
         markLine:
@@ -177,11 +177,11 @@ const chartOption = computed(() => {
     <!-- Elder Watch SOS / Fall Controls -->
     <section v-if="isElder" class="grid grid-cols-2 gap-3">
       <AppleButton variant="danger" size="lg" :pill="false" block @click="report('sos')">
-        <Siren class="h-4 w-4" />
+        <Siren class="h-4 w-4" aria-hidden="true" />
         <span>SOS 求助</span>
       </AppleButton>
       <AppleButton variant="warning" size="lg" :pill="false" block @click="report('fall')">
-        <Activity class="h-4 w-4" />
+        <Activity class="h-4 w-4" aria-hidden="true" />
         <span>疑似跌倒</span>
       </AppleButton>
     </section>
@@ -189,83 +189,83 @@ const chartOption = computed(() => {
     <!-- Summary Metrics -->
     <section
       v-if="stats"
-      class="pg-group-list grid grid-cols-2 divide-y sm:grid-cols-4 sm:divide-y-0 sm:divide-x divide-zinc-100"
+      class="pg-group-list grid grid-cols-2 divide-y sm:grid-cols-4 sm:divide-y-0 sm:divide-x divide-pg-border"
     >
       <div class="px-4 py-3">
-        <div class="text-[11px] text-zinc-500">最近心率</div>
-        <div class="tabular mt-0.5 font-mono text-[18px] font-semibold text-blue-600">
-          {{ stats.latest }} <span class="text-[11px] font-normal text-zinc-400">bpm</span>
+        <div class="text-[11px] text-pg-ink-muted">最近心率</div>
+        <div class="tabular mt-0.5 font-mono text-[18px] font-semibold text-zju-800">
+          {{ stats.latest }} <span class="text-[11px] font-normal text-pg-ink-muted">bpm</span>
         </div>
       </div>
       <div class="px-4 py-3">
-        <div class="text-[11px] text-zinc-500">平均值</div>
-        <div class="tabular mt-0.5 font-mono text-[18px] font-semibold text-zinc-900">
-          {{ stats.avg }} <span class="text-[11px] font-normal text-zinc-400">bpm</span>
+        <div class="text-[11px] text-pg-ink-muted">平均值</div>
+        <div class="tabular mt-0.5 font-mono text-[18px] font-semibold text-pg-ink">
+          {{ stats.avg }} <span class="text-[11px] font-normal text-pg-ink-muted">bpm</span>
         </div>
       </div>
       <div class="px-4 py-3">
-        <div class="text-[11px] text-zinc-500">范围</div>
-        <div class="tabular mt-1.5 font-mono text-[13px] font-semibold text-zinc-900">
+        <div class="text-[11px] text-pg-ink-muted">范围</div>
+        <div class="tabular mt-1.5 font-mono text-[13px] font-semibold text-pg-ink">
           {{ stats.min }}–{{ stats.max }} bpm
         </div>
       </div>
       <div class="px-4 py-3">
-        <div class="text-[11px] text-zinc-500">异常事件</div>
-        <div class="tabular mt-0.5 text-[18px] font-semibold text-zinc-900">{{ urgentEvents.length }} 次</div>
+        <div class="text-[11px] text-pg-ink-muted">异常事件</div>
+        <div class="tabular mt-0.5 text-[18px] font-semibold text-pg-ink">{{ urgentEvents.length }} 次</div>
       </div>
     </section>
 
     <!-- Heart Rate Trend Chart -->
     <section class="space-y-2">
       <div class="flex items-center justify-between">
-        <h3 class="text-[13px] font-semibold text-zinc-900">心率趋势</h3>
-        <span class="text-[12px] text-zinc-500">常规区间 60–100 bpm</span>
+        <h3 class="text-[13px] font-semibold text-pg-ink">心率趋势</h3>
+        <span class="text-[12px] text-pg-ink-muted">常规区间 60–100 bpm</span>
       </div>
       <div
         v-if="!heartRateEvents.length"
-        class="pg-group-list px-4 py-8 text-center text-[12px] text-zinc-400"
+        class="pg-group-list px-4 py-8 text-center text-[12px] text-pg-ink-muted"
       >
         {{ store.healthDeniedReason || '暂无心率记录' }}
       </div>
-      <div v-else class="h-[260px] w-full rounded-xl border border-[#eceef1] bg-white p-2">
+      <div v-else class="h-[260px] w-full rounded-xl border border-pg-border bg-white p-2">
         <VChart :option="chartOption" autoresize class="h-full w-full" />
       </div>
     </section>
 
     <!-- Events List -->
     <CollapsibleRoot v-model:open="eventsOpen" class="space-y-2">
-      <CollapsibleTrigger class="flex w-full items-center justify-between text-[13px] font-semibold text-zinc-900">
-        <span>记录明细 <span class="ml-1 tabular font-normal text-zinc-400">{{ details.length }}</span></span>
-        <ChevronDown class="h-4 w-4 text-zinc-400 transition-transform" :class="eventsOpen ? 'rotate-180' : ''" />
+      <CollapsibleTrigger class="flex w-full items-center justify-between text-[13px] font-semibold text-pg-ink">
+        <span>记录明细 <span class="ml-1 tabular font-normal text-pg-ink-muted">{{ details.length }}</span></span>
+        <ChevronDown class="h-4 w-4 text-pg-ink-muted transition-transform" :class="eventsOpen ? 'rotate-180' : ''" aria-hidden="true" />
       </CollapsibleTrigger>
-      <CollapsibleContent class="rounded-xl border border-[#eceef1] bg-white p-3">
+      <CollapsibleContent class="rounded-xl border border-pg-border bg-white p-3">
         <div class="mb-2.5 flex justify-end">
           <select v-model="filter" class="apple-input h-8" aria-label="筛选记录类型">
             <option value="">全部类型</option>
             <option v-for="(label, id) in types" :key="id" :value="id">{{ label }}</option>
           </select>
         </div>
-        <p v-if="!details.length" class="py-4 text-center text-[12px] text-zinc-400">暂无匹配记录</p>
+        <p v-if="!details.length" class="py-4 text-center text-[12px] text-pg-ink-muted">暂无匹配记录</p>
         <table v-else class="w-full border-collapse text-left text-[12px]">
           <thead>
-            <tr class="border-b border-zinc-100 text-[11px] text-zinc-500">
+            <tr class="border-b border-pg-border text-[11px] text-pg-ink-muted">
               <th class="py-1.5 font-medium">时间</th>
               <th class="py-1.5 font-medium">类型</th>
               <th class="py-1.5 font-medium">数值 / 说明</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="ev in details" :key="ev.event_id" class="border-b border-zinc-100 last:border-b-0">
-              <td class="tabular py-2 font-mono text-[11px] text-zinc-600">
+            <tr v-for="ev in details" :key="ev.event_id" class="border-b border-pg-border/70 last:border-b-0">
+              <td class="tabular py-2 font-mono text-[11px] text-pg-ink-secondary">
                 {{ formatDateTimeCompact(ev.recorded_at) }}
               </td>
               <td class="py-2">
-                <span v-if="ev.event_type === 'heart_rate'" class="text-zinc-700">心率</span>
+                <span v-if="ev.event_type === 'heart_rate'" class="text-pg-ink-secondary">心率</span>
                 <StatusPill v-else :tone="ev.event_type === 'sos' ? 'danger' : 'orange'">
                   {{ ev.event_type === 'sos' ? 'SOS 求助' : '疑似跌倒' }}
                 </StatusPill>
               </td>
-              <td class="py-2 text-[11px] text-zinc-500">
+              <td class="py-2 text-[11px] text-pg-ink-muted">
                 {{ ev.event_type === 'heart_rate' && ev.value != null ? ev.value + ' bpm' : ev.note || '—' }}
               </td>
             </tr>

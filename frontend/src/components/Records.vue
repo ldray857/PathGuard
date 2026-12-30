@@ -99,10 +99,19 @@ function save() {
         })
   }
   if (props.mode === 'bindings') {
-    const t = time.value + ':00+08:00'
+    const raw = time.value.trim()
+    if (!raw) {
+      error.value = '请选择时间'
+      return
+    }
+    const t = raw.length === 16 ? raw + ':00+08:00' : /[zZ]|[+-]\d{2}:\d{2}$/.test(raw) ? raw : raw + '+08:00'
     return id
       ? write('/api/manage/bindings/' + id, 'PATCH', { unbind_time: t })
       : write('/api/manage/bindings', 'POST', { device_id: device.value, elder_id: eid.value, bind_time: t })
+  }
+  if (start.value && end.value && start.value >= end.value) {
+    error.value = '结束时间必须晚于开始时间'
+    return
   }
   return write(id ? path + '/' + id : path, id ? 'PATCH' : 'POST', {
     route_name: name.value,
@@ -195,11 +204,12 @@ const visible = computed(() => users.value.filter((u) => !filter.value || u.role
           class="tool"
           @click="
             () => {
+              error = ''
               editing = uid = u.user_id
               role = u.role
               name = u.name
               community = u.community || ''
-              $el.scrollIntoView()
+              $el.scrollIntoView({ block: 'start' })
             }
           "
         >
@@ -222,9 +232,10 @@ const visible = computed(() => users.value.filter((u) => !filter.value || u.role
           class="tool"
           @click="
             () => {
+              error = ''
               editing = b.binding_id
               time = ''
-              $el.scrollIntoView()
+              $el.scrollIntoView({ block: 'start' })
             }
           "
         >
@@ -257,12 +268,13 @@ const visible = computed(() => users.value.filter((u) => !filter.value || u.role
             class="tool"
             @click="
               () => {
+                error = ''
                 editing = c.corridor_id
                 name = c.route_name
-                start = c.start_time
-                end = c.end_time
+                start = c.start_time.slice(0, 5)
+                end = c.end_time.slice(0, 5)
                 day = c.day_type
-                $el.scrollIntoView()
+                $el.scrollIntoView({ block: 'start' })
               }
             "
           >

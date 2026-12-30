@@ -77,11 +77,14 @@ async def verified(request: Request, token: str) -> DemoUserOut:
         if not hmac.compare_digest(signature.encode(), expected.encode()):
             raise ValueError
         uid, expires, nonce = body.split(".")
-        if int(expires) <= time.time() or nonce in _REVOKED:
+        if not (uid.isascii() and uid.isdigit() and expires.isascii() and expires.isdigit() and nonce):
+            raise ValueError
+        expires_int = int(expires)
+        if expires_int <= time.time() or nonce in _REVOKED:
             raise ValueError
     except ValueError as exc:
         raise HTTPException(401, "请重新登录") from exc
-    request.state.expires = int(expires)
+    request.state.expires = expires_int
     request.state.session_id = nonce
     return await lookup(request, int(uid))
 
@@ -97,11 +100,12 @@ async def resolve_current_user(request: Request) -> DemoUserOut:
 async def stream_cookie(
     request: Request, response: Response, user: Annotated[DemoUserOut, Depends(resolve_current_user)]
 ) -> dict[str, bool]:
+    remaining = max(1, int(request.state.expires - time.time()))
     response.set_cookie(
         f"pg_stream_{user.user_id}",
         request.headers["authorization"][7:],
         path="/api/stream",
-        max_age=_TTL,
+        max_age=remaining,
         httponly=True,
         samesite="strict",
         secure=request.url.scheme == "https",

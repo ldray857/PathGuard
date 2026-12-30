@@ -47,6 +47,7 @@ def operations(
             raise HTTPException(403, "当前账号无此操作权限")
 
     async def changed(geometry: bool = False, elder_id: int | None = None) -> dict[str, bool]:
+        repo.invalidate_nearby_cache(elder_id)
         if geometry:
             for person, simulator in simulators.items():
                 if elder_id is None or person == elder_id:
@@ -76,7 +77,7 @@ def operations(
         async with repo.scoped_cursor(actor) as cur:
             await cur.execute("""
                 SELECT e.elder_id, ST_AsGeoJSON(ST_Transform(l.geom,4326))::json AS point,
-                       a.level, (sw.elder_time(e.elder_id)-l.last_reported_at)>interval '2 minutes' AS offline
+                       a.level, COALESCE((sw.elder_time(e.elder_id)-l.last_reported_at)>interval '2 minutes', false) AS offline
                 FROM sw.elder e
                 LEFT JOIN sw.v_elder_latest_state l USING(elder_id)
                 LEFT JOIN sw.alert a ON a.elder_id=e.elder_id AND a.status='open'

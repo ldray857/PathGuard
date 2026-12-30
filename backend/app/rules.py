@@ -341,7 +341,7 @@ def compute_alert_level(reasons: Sequence[str]) -> int | None:
         or ("deviation" in reason_set and "near_danger" in reason_set)
     ):
         return 3
-    if "loitering" in reason_set or "wandering" in reason_set or "near_danger" in reason_set:
+    if "loitering" in reason_set or "wandering" in reason_set or "near_danger" in reason_set or "assist" in reason_set:
         return 2
     if "deviation" in reason_set:
         return 1

@@ -72,6 +72,12 @@ watch(
 
 onUnmounted(() => {
   s.drawPolygon = false
+  s.drawing = []
+  s.pickedCoord = null
+  if (s.pickPlaceMode) {
+    s.pickPlaceMode = false
+    emit('pick-end')
+  }
 })
 
 watch(
@@ -115,6 +121,7 @@ function editItem(key: number, title: string, points: number[][], restricted = f
 }
 
 function askDelete(zoneId: number, zoneName: string) {
+  error.value = ''
   pendingDeleteZone.value = { id: zoneId, name: zoneName }
 }
 
@@ -123,13 +130,23 @@ async function save(removeId?: number) {
   const pts = s.drawing
   const key = removeId ?? id.value
   const url = (isLine.value ? 'walkways' : 'zones') + (key ? '/' + key : '')
+  if (!removeId && !name.value.trim()) {
+    error.value = '请填写名称'
+    return
+  }
   if (!removeId && pts.length < minPoints.value) {
     error.value = `请先在地图上选取至少 ${minPoints.value} 个点`
     return
   }
+  const first = pts[0]
+  const last = pts[pts.length - 1]
+  const closedPts =
+    first && last && Math.abs(first[0] - last[0]) < 1e-9 && Math.abs(first[1] - last[1]) < 1e-9
+      ? pts
+      : [...pts, first]
   const geometry = isLine.value
     ? { type: 'LineString', coordinates: pts }
-    : { type: 'Polygon', coordinates: [[...pts, pts[0]]] }
+    : { type: 'Polygon', coordinates: [closedPts] }
   const payload = removeId
     ? undefined
     : {
@@ -165,16 +182,16 @@ const tabs: { key: EditorTab; label: string }[] = [
 <template>
   <div class="space-y-4">
     <!-- 分段切换 -->
-    <div class="inline-flex w-full rounded-xl bg-slate-100 p-1">
+    <div class="inline-flex w-full rounded-lg border border-pg-border bg-pg-muted p-0.5">
       <button
         v-for="tab in tabs"
         :key="tab.key"
         type="button"
-        class="apple-press flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors"
+        class="apple-press flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors"
         :class="
           mode === tab.key
-            ? 'bg-white text-[#0F5C78] shadow-sm'
-            : 'text-slate-600 hover:text-slate-900'
+            ? 'bg-white text-zju-800 shadow-apple-sm ring-1 ring-zju-200'
+            : 'text-pg-ink-secondary hover:text-pg-ink'
         "
         :aria-pressed="mode === tab.key"
         @click="mode = tab.key"
@@ -188,11 +205,11 @@ const tabs: { key: EditorTab; label: string }[] = [
 
     <template v-if="mode !== '值班人员'">
       <form
-        class="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5"
+        class="space-y-3 rounded-xl border border-pg-border bg-pg-subtle p-3.5"
         @submit.prevent="save()"
       >
         <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <label class="space-y-1 text-xs font-medium text-slate-700" :class="isLine ? 'sm:col-span-2' : ''">
+          <label class="space-y-1 text-xs font-medium text-pg-ink-secondary" :class="isLine ? 'sm:col-span-2' : ''">
             <span>名称</span>
             <input
               v-model.trim="name"
@@ -203,7 +220,7 @@ const tabs: { key: EditorTab; label: string }[] = [
             />
           </label>
 
-          <label v-if="!isLine" class="space-y-1 text-xs font-medium text-slate-700">
+          <label v-if="!isLine" class="space-y-1 text-xs font-medium text-pg-ink-secondary">
             <span>范围形状</span>
             <div class="flex gap-1.5">
               <button
@@ -211,8 +228,8 @@ const tabs: { key: EditorTab; label: string }[] = [
                 class="apple-press flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium"
                 :class="
                   shape === '圆形'
-                    ? 'border-[#0F5C78] bg-sky-50 text-[#0F5C78]'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    ? 'border-zju-800 bg-zju-50 text-zju-800 font-semibold'
+                    : 'border-pg-border-strong bg-white text-pg-ink-secondary hover:bg-pg-muted'
                 "
                 @click="
                   () => {
@@ -230,8 +247,8 @@ const tabs: { key: EditorTab; label: string }[] = [
                 class="apple-press flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium"
                 :class="
                   shape === '多边形'
-                    ? 'border-[#0F5C78] bg-sky-50 text-[#0F5C78]'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    ? 'border-zju-800 bg-zju-50 text-zju-800 font-semibold'
+                    : 'border-pg-border-strong bg-white text-pg-ink-secondary hover:bg-pg-muted'
                 "
                 @click="
                   () => {
@@ -247,7 +264,7 @@ const tabs: { key: EditorTab; label: string }[] = [
             </div>
           </label>
 
-          <label v-if="isCircle" class="space-y-1 text-xs font-medium text-slate-700">
+          <label v-if="isCircle" class="space-y-1 text-xs font-medium text-pg-ink-secondary">
             <span>半径（米）</span>
             <input
               v-model.number="radius"
@@ -261,7 +278,7 @@ const tabs: { key: EditorTab; label: string }[] = [
 
           <label
             v-if="!isLine"
-            class="flex items-center gap-2 self-end rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            class="flex items-center gap-2 self-end rounded-lg border border-pg-border-strong bg-white px-3 py-2 text-xs font-medium text-pg-ink-secondary"
           >
             <input v-model="forbidden" type="checkbox" class="h-4 w-4 accent-red-600" />
             <span>设为禁入区（进入即 L3 告警）</span>
@@ -274,22 +291,25 @@ const tabs: { key: EditorTab; label: string }[] = [
             class="apple-press inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold"
             :class="
               s.pickPlaceMode
-                ? 'border-[#0F5C78] bg-[#0F5C78] text-white'
-                : 'border-sky-200 bg-sky-50 text-[#0F5C78] hover:bg-sky-100'
+                ? 'border-zju-800 bg-zju-800 text-white'
+                : 'border-zju-200 bg-zju-50 text-zju-800 hover:bg-zju-100'
             "
             :aria-pressed="s.pickPlaceMode"
             @click="togglePick"
           >
             <Crosshair class="h-3.5 w-3.5" aria-hidden="true" />
             {{ s.pickPlaceMode ? '结束选点' : '地图选点' }}
-            <span class="tabular rounded bg-black/10 px-1.5 py-0.2 font-mono text-[10px]">
+            <span
+              class="tabular rounded px-1.5 py-0.5 font-mono text-[10px]"
+              :class="s.pickPlaceMode ? 'bg-white/20 text-white' : 'bg-zju-100 text-zju-800'"
+            >
               {{ s.drawing.length }}/{{ minPoints }}+
             </span>
           </button>
 
           <button
             type="button"
-            class="apple-press inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
+            class="apple-press inline-flex h-8 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted disabled:opacity-45"
             :disabled="s.drawing.length === 0"
             @click="undoPoint"
           >
@@ -301,14 +321,14 @@ const tabs: { key: EditorTab; label: string }[] = [
             <button
               v-if="id || s.drawing.length > 0"
               type="button"
-              class="apple-press h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              class="apple-press h-8 rounded-lg border border-pg-border-strong bg-white px-3 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted"
               @click="reset()"
             >
               取消
             </button>
             <button
               type="submit"
-              class="apple-press inline-flex h-8 items-center gap-1 rounded-lg bg-[#0F5C78] px-3.5 text-xs font-semibold text-white hover:bg-[#0b4a61] disabled:opacity-50"
+              class="apple-press inline-flex h-8 items-center gap-1 rounded-lg bg-zju-800 px-3.5 text-xs font-semibold text-white hover:bg-zju-hover disabled:opacity-50"
               :disabled="busy"
             >
               <Plus v-if="!id" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -321,7 +341,7 @@ const tabs: { key: EditorTab; label: string }[] = [
       <p
         v-if="error"
         role="alert"
-        class="rounded-xl border border-orange-200 bg-orange-50 px-3 py-2 text-xs text-orange-800"
+        class="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs text-orange-800"
       >
         {{ error }}
       </p>
@@ -332,12 +352,12 @@ const tabs: { key: EditorTab; label: string }[] = [
           <div
             v-for="w in s.mapLayers?.walkways.features ?? []"
             :key="w.properties.path_id"
-            class="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 text-xs"
+            class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-xs"
           >
-            <span class="min-w-0 truncate font-medium text-slate-800">{{ w.properties.name }}</span>
+            <span class="min-w-0 truncate font-medium text-pg-ink">{{ w.properties.name }}</span>
             <button
               type="button"
-              class="apple-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-sky-200 hover:bg-sky-50 hover:text-[#0F5C78]"
+              class="apple-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 py-1 text-[11px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
               @click="editItem(w.properties.path_id, w.properties.name, w.geometry.coordinates)"
             >
               <Pencil class="h-3 w-3" aria-hidden="true" />
@@ -346,7 +366,7 @@ const tabs: { key: EditorTab; label: string }[] = [
           </div>
           <p
             v-if="!(s.mapLayers?.walkways.features?.length)"
-            class="py-6 text-center text-xs text-slate-400"
+            class="py-6 text-center text-xs text-pg-ink-muted"
           >
             暂无参考步道记录
           </p>
@@ -356,7 +376,7 @@ const tabs: { key: EditorTab; label: string }[] = [
           <div
             v-for="z in s.mapLayers?.danger_zones.features ?? []"
             :key="z.properties.zone_id"
-            class="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 text-xs"
+            class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-xs"
           >
             <div class="flex min-w-0 items-center gap-2">
               <span
@@ -364,9 +384,9 @@ const tabs: { key: EditorTab; label: string }[] = [
                 :class="z.properties.is_forbidden ? 'bg-red-600' : 'bg-orange-500'"
                 aria-hidden="true"
               />
-              <span class="truncate font-medium text-slate-800">{{ z.properties.name || '未命名区域' }}</span>
+              <span class="truncate font-medium text-pg-ink">{{ z.properties.name || '未命名区域' }}</span>
               <span
-                class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
                 :class="
                   z.properties.is_forbidden
                     ? 'bg-red-50 text-red-700'
@@ -381,7 +401,7 @@ const tabs: { key: EditorTab; label: string }[] = [
               <button
                 v-if="z.geometry.type === 'Polygon' && z.geometry.coordinates.length === 1"
                 type="button"
-                class="apple-press inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-sky-200 hover:bg-sky-50 hover:text-[#0F5C78]"
+                class="apple-press inline-flex items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 py-1 text-[11px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
                 @click="
                   editItem(
                     z.properties.zone_id,
@@ -406,7 +426,7 @@ const tabs: { key: EditorTab; label: string }[] = [
           </div>
           <p
             v-if="!(s.mapLayers?.danger_zones.features?.length)"
-            class="py-6 text-center text-xs text-slate-400"
+            class="py-6 text-center text-xs text-pg-ink-muted"
           >
             暂无风险区记录
           </p>
@@ -419,18 +439,18 @@ const tabs: { key: EditorTab; label: string }[] = [
         <div
           v-for="w in s.mapLayers?.workers.features ?? []"
           :key="w.properties.user_id"
-          class="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 text-xs"
+          class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-xs"
         >
           <div class="flex min-w-0 items-center gap-2">
-            <span class="truncate font-semibold text-slate-800">{{ w.properties.name }}</span>
-            <span class="text-slate-400">{{ w.properties.community || '社区未知' }}</span>
+            <span class="truncate font-semibold text-pg-ink">{{ w.properties.name }}</span>
+            <span class="text-pg-ink-muted">{{ w.properties.community || '社区未知' }}</span>
           </div>
           <span
-            class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+            class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
             :class="
               w.properties.on_duty
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-slate-100 text-slate-500'
+                ? 'border-zju-200 bg-zju-50 text-zju-800'
+                : 'border-pg-border bg-pg-muted text-pg-ink-muted'
             "
           >
             {{ w.properties.on_duty ? '在岗' : '离岗' }}
@@ -438,7 +458,7 @@ const tabs: { key: EditorTab; label: string }[] = [
         </div>
         <p
           v-if="!(s.mapLayers?.workers.features?.length)"
-          class="py-6 text-center text-xs text-slate-400"
+          class="py-6 text-center text-xs text-pg-ink-muted"
         >
           暂无网格员数据
         </p>
@@ -452,20 +472,20 @@ const tabs: { key: EditorTab; label: string }[] = [
     >
       <AlertDialogPortal>
         <AlertDialogOverlay
-          class="pg-overlay-anim fixed inset-0 z-[1300] bg-slate-900/35 backdrop-blur-sm"
+          class="pg-overlay-anim fixed inset-0 z-[1300] bg-pg-ink/30 backdrop-blur-[2px]"
         />
         <AlertDialogContent
-          class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1310] w-[min(92vw,360px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl outline-none"
+          class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1310] w-[min(92vw,360px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-pg-border-strong bg-white p-5 shadow-apple-lg outline-none"
         >
-          <AlertDialogTitle class="text-sm font-bold text-slate-900">
+          <AlertDialogTitle class="text-sm font-semibold text-pg-ink">
             确认删除风险区
           </AlertDialogTitle>
-          <AlertDialogDescription class="mt-2 text-xs leading-relaxed text-slate-600">
+          <AlertDialogDescription class="mt-2 text-xs leading-relaxed text-pg-ink-muted">
             将删除「{{ pendingDeleteZone?.name }}」，删除后不再参与偏离与禁入判定。
           </AlertDialogDescription>
           <div class="mt-4 flex justify-end gap-2">
             <AlertDialogCancel
-              class="apple-press rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              class="apple-press rounded-lg border border-pg-border-strong bg-white px-3 py-1.5 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted"
             >
               取消
             </AlertDialogCancel>

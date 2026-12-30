@@ -7,6 +7,7 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime
 from typing import Literal
@@ -21,7 +22,7 @@ from app.constants import (
     SIM_TOTAL_POINTS,
 )
 from app.repositories.mock_repo import MockPathGuardRepository
-from app.schemas import SimulationControlRequest, SimulationInjectRequest, SimulationStateOut
+from app.schemas import RescueStateOut, SimulationControlRequest, SimulationInjectRequest, SimulationStateOut
 from app.services.replay import PostgresReplay
 from app.services.rescue import RescueStateMachine
 from app.sse import SSEBroadcaster
@@ -43,11 +44,13 @@ class TrajectorySimulator:
         repo: MockPathGuardRepository | PostgresReplay,
         broadcaster: SSEBroadcaster,
         default_speed: float = SIM_DEFAULT_SPEED,
+        can_view_rescue: Callable[[int, int], Awaitable[bool]] | None = None,
     ) -> None:
         """初始化仿真控制器。"""
         self._repo = repo
         self._broadcaster = broadcaster
         self._speed = default_speed
+        self._can_view_rescue = can_view_rescue
         self._status = "idle"
         self._current_index = -1
         self._task: asyncio.Task[None] | None = None
@@ -57,8 +60,8 @@ class TrajectorySimulator:
     @property
     def total(self) -> int:
         if isinstance(self._repo, PostgresReplay):
-            return int(self._repo.snapshot["total_points"])
-        return SIM_TOTAL_POINTS
+            return int(self._repo.snapshot.get("total_points", SIM_TOTAL_POINTS))
+        return len(self._repo.trajectory)
 
     async def initialize(self) -> None:
         if isinstance(self._repo, PostgresReplay):
@@ -118,14 +121,45 @@ class TrajectorySimulator:
                 await self._broadcaster.publish_per_user("task", lambda uid: repo.build_sse_task_payload(uid, task_id))
 
     async def _broadcast_status(self, event: str = "status") -> None:
-        snap = self.public_progress()
-        await self._broadcaster.publish_per_user(event, lambda uid: {"user_id": uid, "simulation": snap})
-
-    def public_progress(self) -> dict[str, object]:
-        return self.get_state().model_dump(
+        state = self.get_state()
+        base_snap = state.model_dump(
             mode="json",
-            include={"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time", "rescue"},
+            include={"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time"},
         )
+        base_snap["rescue"] = RescueStateOut().model_dump(mode="json")
+        full_snap = {**base_snap, "rescue": state.rescue.model_dump(mode="json")}
+
+        async def _for_user(uid: int) -> dict[str, object]:
+            allowed = await self._is_rescue_visible(uid, state.elder_id)
+            return {"user_id": uid, "simulation": full_snap if allowed else base_snap}
+
+        await self._broadcaster.publish_per_user(event, _for_user)
+
+    async def _is_rescue_visible(self, user_id: int, elder_id: int) -> bool:
+        if self._can_view_rescue is not None:
+            return await self._can_view_rescue(user_id, elder_id)
+        if isinstance(self._repo, MockPathGuardRepository):
+            user = self._repo._user_map.get(user_id)
+            if user is None:
+                return False
+            return self._repo._can_view_elder_latest(user, elder_id)
+        return False
+
+    def public_progress(self, *, include_rescue: bool = False) -> dict[str, object]:
+        fields = {"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time"}
+        if include_rescue:
+            fields.add("rescue")
+        return self.get_state().model_dump(mode="json", include=fields)
+
+    async def progress_for_user(self, user_id: int) -> dict[str, object]:
+        state = self.get_state()
+        allowed = await self._is_rescue_visible(user_id, state.elder_id)
+        snap = state.model_dump(
+            mode="json",
+            include={"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time"},
+        )
+        snap["rescue"] = state.rescue.model_dump(mode="json") if allowed else RescueStateOut().model_dump(mode="json")
+        return snap
 
     async def _tick_ambient_workers(self) -> None:
         skip = [self.rescue.worker_id] if self.rescue.worker_id is not None else []
@@ -159,15 +193,22 @@ class TrajectorySimulator:
             else self._repo.get_simulation_snapshot(self._status, self._speed, self._current_index).get("sim_time")
         )
         elder_xy, worker_xy, _changed = self.rescue.advance(SIM_INTERVAL_SECONDS, now_sim)
+        new_ts: datetime | None = None
         if isinstance(self._repo, PostgresReplay):
             target_elder_xy = elder_xy if elder_xy is not None else self.rescue.elder_xy
             if target_elder_xy is not None:
-                await self._repo.set_elder_pos(target_elder_xy[0], target_elder_xy[1], SIM_INTERVAL_SECONDS)
+                raw_ts = await self._repo.set_elder_pos(target_elder_xy[0], target_elder_xy[1], SIM_INTERVAL_SECONDS)
+                if raw_ts is not None:
+                    new_ts = _parse_sim_time(raw_ts)
             if self.rescue.worker_id is not None and worker_xy is not None:
                 await self._repo.set_worker_pos(self.rescue.worker_id, worker_xy[0], worker_xy[1])
         else:
             target_elder_xy = elder_xy if elder_xy is not None else self.rescue.elder_xy
-            self._repo.set_elder_and_worker_pos(target_elder_xy, self.rescue.worker_id, worker_xy, SIM_INTERVAL_SECONDS)
+            new_ts = self._repo.set_elder_and_worker_pos(
+                target_elder_xy, self.rescue.worker_id, worker_xy, SIM_INTERVAL_SECONDS
+            )
+        if self.rescue.completed_at is not None and new_ts is not None:
+            self.rescue.completed_at = new_ts
         await self._broadcast_tick()
         return self.rescue.moving
 
@@ -196,6 +237,15 @@ class TrajectorySimulator:
             transport_route=ctx.get("transport_route"),
         )
         return True
+
+    async def stop_rescue(self) -> None:
+        """确认平安后终止进行中的动态救援并清空救援状态。"""
+        async with self._lock:
+            if not self.rescue.active:
+                return
+            await self._stop_task()
+            self.rescue.reset()
+            await self._broadcast_status()
 
     async def start_rescue(
         self,
@@ -425,16 +475,22 @@ class TrajectorySimulator:
                 return "已发起普通求助，网格员赶往汇合后护送回家", self.get_state()
 
             if req.type == "drift":
+                if self._current_index < 0:
+                    await self._ingest_index(0)
                 outcome = await self._repo.inject_drift_burst()
                 await self._broadcast_tick(outcome.alert_changed_id, outcome.task_changed_id)
                 return "已注入单点 GPS 漂移跳变并回落", self.get_state()
 
             if req.type == "disconnect":
+                if self._repo.disconnected:
+                    raise HTTPException(status_code=409, detail="手表已离线，请先恢复连接")
                 await self._repo.set_disconnected(True)
                 await self._broadcast_status()
                 return "已模拟手表断联（超过 2 分钟无上报）", self.get_state()
 
             if req.type == "reconnect":
+                if not self._repo.disconnected:
+                    raise HTTPException(status_code=409, detail="手表已在线")
                 await self._repo.set_disconnected(False)
                 await self._broadcast_status()
                 return "已恢复手表连接", self.get_state()

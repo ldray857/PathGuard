@@ -51,9 +51,14 @@ function showError(e: unknown) {
 
 async function load() {
   if (actor !== store.currentUserId) return
-  if (admin.value) devices.value = await api.devices()
+  if (admin.value) {
+    const rows = await api.devices()
+    if (actor !== store.currentUserId) return
+    devices.value = rows
+  }
   if (canReview.value) {
     const rows = await api.samples(store.selectedElderId)
+    if (actor !== store.currentUserId) return
     if (canReview.value) trips.value = rows
   } else trips.value = []
 }
@@ -125,13 +130,13 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
     <section v-if="family" class="space-y-3">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h3 class="font-semibold text-slate-900">日常路线样本</h3>
-          <p class="mt-0.5 text-[11px] text-slate-500">
+          <h3 class="font-semibold text-pg-ink">日常路线样本</h3>
+          <p class="mt-0.5 text-[11px] text-pg-ink-muted">
             确认常走的历史行程后，系统会据此更新日常活动走廊范围
           </p>
         </div>
         <span
-          class="tabular shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-zju-800"
+          class="tabular shrink-0 rounded-md border border-zju-200 bg-zju-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-zju-800"
         >
           {{ Math.round(area).toLocaleString() }} m²
         </span>
@@ -139,13 +144,13 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
 
       <p
         v-if="!canReview"
-        class="rounded-xl border border-dashed border-slate-200 px-3 py-5 text-center text-[11px] text-slate-400"
+        class="rounded-lg border border-dashed border-pg-border-strong px-3 py-5 text-center text-[11px] text-pg-ink-muted"
       >
         当前未获得定位授权，无法查看历史行程
       </p>
 
       <template v-else>
-        <div v-if="trips.length" class="divide-y divide-slate-100 border-y border-slate-200/80">
+        <div v-if="trips.length" class="divide-y divide-pg-border border-y border-pg-border">
           <div
             v-for="t in trips"
             :key="t.binding_id + '-' + t.trip_id"
@@ -153,18 +158,18 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
           >
             <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <span class="truncate font-semibold text-slate-900">
+                <span class="truncate font-semibold text-pg-ink">
                   {{ t.route_name }} #{{ t.trip_id }}
                 </span>
                 <button
                   type="button"
-                  class="shrink-0 text-[11px] font-medium text-violet-700 hover:underline"
+                  class="shrink-0 text-[11px] font-medium text-zju-800 hover:text-zju-hover hover:underline"
                   @click="togglePreview(t)"
                 >
                   {{ preview === t.binding_id + '-' + t.trip_id ? '隐藏轨迹' : '地图预览' }}
                 </button>
               </div>
-              <div class="tabular mt-0.5 text-[11px] text-slate-500">
+              <div class="tabular mt-0.5 text-[11px] text-pg-ink-muted">
                 {{ formatDateTimeCompact(t.started_at) }}，{{ t.points }} 个点，{{ t.meters }} m
               </div>
             </div>
@@ -193,8 +198,8 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
       <section v-if="!devicesOnly" class="space-y-3">
         <div class="flex items-center justify-between">
           <div>
-            <h3 class="font-semibold text-slate-900">值班状态与位置</h3>
-            <p class="mt-0.5 text-[11px] text-slate-500">更新当前位置后，派单将按新位置就近计算</p>
+            <h3 class="font-semibold text-pg-ink">值班状态与位置</h3>
+            <p class="mt-0.5 text-[11px] text-pg-ink-muted">更新当前位置后，派单将按新位置就近计算</p>
           </div>
           <AppleButton
             size="xs"
@@ -208,16 +213,16 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
         </div>
 
         <div
-          class="tabular rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-600"
+          class="tabular rounded-lg border border-pg-border bg-pg-subtle px-3 py-2 font-mono text-[11px] text-pg-ink-secondary"
         >
           坐标：{{ coords ? formatCoord(coords.lon, coords.lat) : '请先在地图上点击位置' }}
         </div>
 
-        <div class="flex items-center justify-between border-t border-slate-100 pt-2.5">
-          <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-900">
+        <div class="flex items-center justify-between border-t border-pg-border pt-2.5">
+          <div class="inline-flex items-center gap-2 text-xs font-medium text-pg-ink">
             <AppleSwitch v-model="onDuty" size="sm" label="在岗接单" />
             <span>{{ onDuty ? '在岗可接单' : '暂离岗' }}</span>
-          </label>
+          </div>
           <AppleButton
             variant="primary"
             size="sm"
@@ -230,9 +235,9 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
         </div>
       </section>
 
-      <section v-if="admin" class="space-y-2.5 border-t border-slate-200 pt-4">
-        <h3 class="flex items-center gap-1.5 font-semibold text-slate-900">
-          <Watch class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+      <section v-if="admin" class="space-y-2.5 border-t border-pg-border pt-4">
+        <h3 class="flex items-center gap-1.5 font-semibold text-pg-ink">
+          <Watch class="h-3.5 w-3.5 text-pg-ink-muted" aria-hidden="true" />
           <span>手表设备台账</span>
         </h3>
         <div class="flex flex-wrap gap-1.5">
@@ -240,7 +245,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             v-for="d in devices"
             :key="d.device_id"
             type="button"
-            class="apple-press rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] font-medium text-slate-800 hover:border-zju-300 hover:bg-zju-50/50"
+            class="apple-press rounded-lg border border-pg-border bg-pg-subtle px-2 py-1 font-mono text-[11px] font-medium text-pg-ink hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
             @click="
               () => {
                 deviceId = d.device_id
@@ -251,7 +256,10 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             #{{ d.device_id }} {{ states[d.status] }}
           </button>
         </div>
-        <form class="flex gap-1.5" @submit.prevent="save('devices/' + deviceId, 'PUT', { status })">
+        <form
+          class="flex gap-1.5"
+          @submit.prevent="deviceId ? save('devices/' + deviceId, 'PUT', { status }) : undefined"
+        >
           <input
             v-model.number="deviceId"
             type="number"

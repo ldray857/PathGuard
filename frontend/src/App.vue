@@ -129,17 +129,17 @@ const navItems = computed<ModalNavItem[]>(() => {
       ? [
           { key: 'devices', group: '管理', label: '设备绑定', icon: Smartphone },
           { key: 'users', group: '管理', label: '账号管理', icon: UserCog },
-          { key: 'fleet', group: '监控', label: '多人总览', icon: Users, badge: s.walkersSummary.length || 4 }
+          {
+            key: 'fleet',
+            group: '监控',
+            label: '多人总览',
+            icon: Users,
+            badge: s.walkersSummary.length || s.elders.length || null
+          }
         ]
       : []),
     { key: 'settings', group: '系统', label: '系统设置', icon: Settings }
   ]
-})
-
-const topNavButtons = computed(() => {
-  if (family.value) return navItems.value.filter((i) => ['health', 'corridors', 'places', 'compare', 'settings'].includes(i.key))
-  if (elder.value) return navItems.value.filter((i) => ['health', 'access', 'settings'].includes(i.key))
-  return navItems.value.filter((i) => ['spatial', 'devices', 'users', 'settings'].includes(i.key))
 })
 
 const modalMeta = computed(() => {
@@ -228,12 +228,18 @@ function resetLayers() {
   s.modalPickingHint = ''
 }
 
+function progressPercent(index: number, total: number) {
+  const denom = Math.max(1, total - 1)
+  return Math.min(100, Math.max(0, Math.round((100 * index) / denom)))
+}
+
 watch(
   () => s.currentUserId,
   () => {
     s.closeModal()
     s.demoPanelOpen = false
     mobilePanelOpen.value = false
+    cancelMapPick()
   }
 )
 watch([role, () => s.selectedElderId], resetLayers, { immediate: true })
@@ -242,6 +248,7 @@ watch(
   (v, old) => {
     if (v === 'compare' || old === 'compare') s.layers.circularFence = v === 'compare'
     if (v === 'places') s.layers.familiarPlaces = true
+    if (v !== null) mobilePanelOpen.value = false
   }
 )
 
@@ -255,6 +262,8 @@ watch(
       pending = true
       try {
         await s.refreshWalkers()
+      } catch {
+        // Ignore transient poll errors; next tick will retry
       } finally {
         pending = false
       }
@@ -272,7 +281,10 @@ function cancelMapPick() {
   s.modalPickingHint = ''
 }
 
+let entering = false
 async function enter() {
+  if (entering) return
+  entering = true
   loading.value = true
   error.value = ''
   try {
@@ -291,17 +303,24 @@ async function enter() {
   } finally {
     credential.value = ''
     loading.value = false
+    entering = false
   }
 }
 
 function expire() {
   s.cleanup()
+  s.demoPanelOpen = false
+  mobilePanelOpen.value = false
+  cancelMapPick()
   ready.value = false
   error.value = '登录已过期，请重新登录'
 }
 
 async function leave() {
   s.cleanup()
+  s.demoPanelOpen = false
+  mobilePanelOpen.value = false
+  cancelMapPick()
   try {
     await logout()
   } finally {
@@ -309,78 +328,121 @@ async function leave() {
   }
 }
 
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && mobilePanelOpen.value && s.activeModal === null) {
+    mobilePanelOpen.value = false
+  }
+}
+
 onMounted(() => {
   window.addEventListener('pg-expired', expire)
+  window.addEventListener('keydown', handleKeydown)
   void enter()
 })
 
 onUnmounted(() => {
   window.removeEventListener('pg-expired', expire)
+  window.removeEventListener('keydown', handleKeydown)
   s.cleanup()
 })
 </script>
 
 <template>
-  <div class="work flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#edf2f6]">
+  <div class="work flex h-[100dvh] w-screen flex-col overflow-hidden bg-white text-[#0F172A]">
     <!-- Login View -->
-    <div v-if="!ready" class="flex h-full w-full items-center justify-center bg-[#edf2f6] p-4">
-      <form class="sheet login" @submit.prevent="enter">
-        <div class="flex items-center gap-2.5">
-          <ShieldCheck :size="28" class="text-blue-600" />
-          <h1 class="text-[20px] font-semibold text-zinc-900">知归 · {{ loading ? '连接中' : '登录' }}</h1>
+    <div v-if="!ready" class="flex h-full w-full items-center justify-center bg-[#F7F9FC] p-4">
+      <form
+        class="sheet login !m-0 !grid !w-[min(368px,92%)] !gap-4 !rounded-xl !border !border-[#E2E8F0] !bg-white !p-7 !shadow-[0_12px_32px_rgba(0,47,104,0.08)]"
+        @submit.prevent="enter"
+      >
+        <div class="flex items-center gap-3">
+          <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#003F88] text-white">
+            <ShieldCheck :size="22" />
+          </div>
+          <div>
+            <h1 class="text-[19px] font-semibold tracking-tight text-[#0F172A]">知归 PathGuard</h1>
+            <p class="mt-0.5 text-[12px] text-[#64748B]">
+              {{ loading ? '正在连接守护服务' : demo ? '演示环境连接' : '请输入账号信息登录' }}
+            </p>
+          </div>
         </div>
         <template v-if="!demo && !loading">
-          <label>
+          <label class="text-[12px] font-medium text-[#334155]">
             账号编号
-            <input v-model.number="uid" type="number" min="1" required />
+            <input
+              v-model.number="uid"
+              type="number"
+              min="1"
+              required
+              class="mt-1.5 block w-full rounded-lg border border-[#D8E1EC] bg-white px-3 py-2 text-[13px] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+            />
           </label>
-          <label>
+          <label class="text-[12px] font-medium text-[#334155]">
             登录凭据
-            <input v-model="credential" type="password" autocomplete="current-password" required />
+            <input
+              v-model="credential"
+              type="password"
+              autocomplete="current-password"
+              required
+              class="mt-1.5 block w-full rounded-lg border border-[#D8E1EC] bg-white px-3 py-2 text-[13px] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+            />
           </label>
         </template>
-        <p v-if="error" role="alert">{{ error }}</p>
-        <button v-if="!loading" class="primary">{{ demo ? '重新连接' : '登录' }}</button>
+        <p v-if="error" role="alert" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+          {{ error }}
+        </p>
+        <button
+          v-if="!loading"
+          type="submit"
+          :disabled="loading"
+          class="inline-flex h-10 w-full items-center justify-center rounded-lg bg-[#003F88] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[#003371] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88] disabled:opacity-60"
+        >
+          {{ demo ? '重新连接' : '登录' }}
+        </button>
       </form>
     </div>
 
     <!-- Persistent Top Bar + Left Map + Persistent Right Panel -->
     <template v-else>
       <header
-        class="z-[520] flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-zinc-200/90 bg-white px-3.5 md:px-5"
+        class="z-[520] flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-[#E2E8F0] bg-white px-4 md:px-5"
       >
-        <!-- Left: Brand + Role Context -->
-        <div class="flex items-center gap-2.5 min-w-0">
-          <div class="flex items-center gap-1.5 text-[16px] font-semibold text-zinc-900 shrink-0">
-            <ShieldCheck :size="20" class="text-blue-600" />
-            <span>知归</span>
+        <!-- Left: ZJU Blue Brand + Minimal Role Context -->
+        <div class="flex min-w-0 items-center gap-3">
+          <div class="flex shrink-0 items-center gap-2 text-[#0F172A]">
+            <span class="flex h-7 w-7 items-center justify-center rounded-md bg-[#003F88] text-white">
+              <ShieldCheck :size="16" />
+            </span>
+            <span class="text-[15px] font-semibold tracking-tight">知归</span>
+            <span class="hidden text-[12px] font-normal text-[#64748B] sm:inline">PathGuard</span>
           </div>
 
-          <span class="hidden h-4 w-px bg-zinc-200 sm:inline-block" />
+          <span class="hidden h-4 w-px bg-[#E2E8F0] sm:inline-block" aria-hidden="true" />
 
-          <!-- Admin badge -->
+          <!-- Admin context badge -->
           <span
             v-if="admin"
-            class="rounded-full bg-zinc-900 px-2.5 py-0.5 text-[11px] font-medium text-white shrink-0"
+            class="shrink-0 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-2 py-0.5 text-[11px] font-medium text-[#003F88]"
           >
             管理后台
           </span>
 
-          <!-- Family / Elder strictly 1 own elder pill -->
-          <div v-else-if="activeElder" class="flex items-center gap-1.5 min-w-0 text-[13px]">
-            <span class="truncate font-medium text-zinc-900">{{ activeElder.name }}</span>
-            <span class="hidden text-zinc-400 sm:inline">·</span>
-            <span class="hidden text-[12px] text-zinc-500 sm:inline">{{ activeElder.community }}</span>
+          <!-- Family / Elder active elder status -->
+          <div v-else-if="activeElder" class="flex min-w-0 items-center gap-2 text-[13px]">
+            <span class="truncate font-medium text-[#0F172A]">{{ activeElder.name }}</span>
+            <span class="hidden truncate text-[12px] text-[#64748B] sm:inline">{{ activeElder.community }}</span>
             <span
-              class="ml-1 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+              class="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium"
               :class="
                 s.rescue && s.rescue.phase !== 'none'
-                  ? 'bg-rose-50 text-rose-700'
+                  ? 'border-rose-200 bg-rose-50 text-rose-700'
                   : s.activeAlert
-                    ? 'bg-amber-50 text-amber-800'
+                    ? s.activeAlert.level === 3
+                      ? 'border-red-200 bg-red-50 text-red-700'
+                      : 'border-amber-200 bg-amber-50 text-amber-800'
                     : s.effectiveLatestState?.offline
-                      ? 'bg-zinc-100 text-zinc-600'
-                      : 'bg-emerald-50 text-emerald-700'
+                      ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
+                      : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
               "
             >
               {{ topStatusText }}
@@ -388,31 +450,12 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Center: Concise Modal Triggers (tailored per role) -->
-        <nav class="hidden items-center gap-1 lg:flex" aria-label="功能弹窗导航">
-          <button
-            v-for="item in topNavButtons"
-            :key="item.key"
-            type="button"
-            class="apple-press flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors"
-            :class="
-              s.activeModal === item.key
-                ? 'bg-zinc-100 text-zinc-900'
-                : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
-            "
-            @click="s.openModal(item.key as Exclude<ModalKey, null>)"
-          >
-            <component :is="item.icon" class="h-3.5 w-3.5" />
-            <span>{{ item.label }}</span>
-          </button>
-        </nav>
-
         <!-- Right: Reconnect + Mobile Panel Toggle + AccountSwitcher -->
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex shrink-0 items-center gap-2">
           <button
             v-if="s.sseState !== 'open'"
             type="button"
-            class="inline-flex h-8 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 text-[12px] font-medium text-amber-800"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-[12px] font-medium text-amber-800 transition-colors hover:bg-amber-100"
             @click="s.bootstrap()"
           >
             <RefreshCw class="h-3.5 w-3.5" />
@@ -421,38 +464,38 @@ onUnmounted(() => {
 
           <button
             type="button"
-            class="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 md:hidden"
+            class="flex h-8 items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-medium text-[#334155] transition-colors hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] md:hidden"
             :aria-pressed="mobilePanelOpen"
             @click="mobilePanelOpen = !mobilePanelOpen"
           >
             <PanelRightClose v-if="mobilePanelOpen" class="h-4 w-4" />
             <PanelRightOpen v-else class="h-4 w-4" />
-            <span>{{ mobilePanelOpen ? '收起' : '面板' }}</span>
+            <span>{{ mobilePanelOpen ? '收起' : '工作台' }}</span>
           </button>
 
           <AccountSwitcher :demo="demo" side="bottom" @logout="leave" />
         </div>
       </header>
 
-      <!-- Main Body: Live Map (Left Flex-1) + Persistent Right Panel (356px) -->
+      <!-- Main Body: Live Map (Left Flex-1) + Persistent Right Panel -->
       <div class="relative flex min-h-0 flex-1 overflow-hidden">
-        <!-- Map Container (NO right-panel overlap) -->
-        <main class="relative min-w-0 flex-1 h-full" :class="{ picking: isPickingOnMap }">
+        <!-- Map Container: isolated relative context so DemoBar anchors bottom-left inside map -->
+        <main class="relative h-full min-w-0 flex-1" :class="{ picking: isPickingOnMap }">
           <MapCanvas :demo="demo" :key="`${role}-${s.selectedElderId}`" @reset="resetLayers" />
 
-          <!-- Left-side Demo Trigger Button -->
+          <!-- Bottom-left Demo Trigger & Draggable Panel -->
           <DemoBar v-if="canPlay" />
 
           <!-- Compact Top Banner While Minimized for Map Picking / Drawing -->
           <div
             v-if="isPickingOnMap"
-            class="pg-float-pill absolute left-1/2 top-4 z-[600] flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-[12px] font-medium text-zinc-900"
+            class="absolute left-1/2 top-4 z-[600] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-[#C5D7EE] bg-white px-4 py-2 text-[12px] font-medium text-[#0F172A] shadow-[0_6px_20px_rgba(0,47,104,0.12)]"
           >
-            <Crosshair class="h-4 w-4 text-blue-600" />
+            <Crosshair class="h-4 w-4 text-[#003F88]" />
             <span>{{ s.modalPickingHint || (s.drawPolygon ? '请在地图上绘制区域边界' : '请在地图上点击目标位置') }}</span>
             <button
               type="button"
-              class="rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white hover:bg-zinc-800"
+              class="rounded-md bg-[#003F88] px-3 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#003371]"
               @click="cancelMapPick"
             >
               返回窗口
@@ -461,15 +504,15 @@ onUnmounted(() => {
         </main>
 
         <!-- Persistent Right Side Panel (Always visible on desktop >= 768px) -->
-        <div
-          class="hidden h-full md:flex"
-        >
+        <div class="hidden h-full md:flex">
           <RightPanel :demo="demo" />
         </div>
 
         <!-- Mobile Slide-up Drawer for Right Panel -->
         <div
           v-if="mobilePanelOpen"
+          role="dialog"
+          aria-label="实时守护工作台抽屉"
           class="fixed inset-x-0 bottom-0 top-[52px] z-[560] flex bg-white md:hidden"
         >
           <RightPanel :demo="demo" />
@@ -526,7 +569,7 @@ onUnmounted(() => {
             "
             @pick-end="cancelMapPick"
           />
-          <p v-else class="rounded-xl border border-zinc-200 p-5 text-[13px] text-zinc-500">
+          <p v-else class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-5 text-[13px] text-[#64748B]">
             模拟模式仅展示公共地图，编辑空间设施需要连接 PostgreSQL。
           </p>
         </template>
@@ -539,15 +582,15 @@ onUnmounted(() => {
         </template>
         <template v-else-if="s.activeModal === 'fleet'">
           <div class="space-y-3">
-            <div class="flex items-center justify-between text-[12px] text-zinc-500">
+            <div class="flex items-center justify-between text-[12px] text-[#64748B]">
               <span>点击任意老人可切换视角并回到地图</span>
             </div>
-            <div class="pg-group-list overflow-hidden">
+            <div class="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white divide-y divide-[#E2E8F0]">
               <button
                 v-for="w in s.walkersSummary"
                 :key="w.elder_id"
                 type="button"
-                class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] hover:bg-zinc-50"
+                class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] transition-colors hover:bg-[#EEF4FB]"
                 @click="
                   () => {
                     s.showAll = false
@@ -557,41 +600,43 @@ onUnmounted(() => {
                 "
               >
                 <div>
-                  <div class="font-medium text-zinc-900">{{ w.name }}</div>
-                  <div class="text-[12px] text-zinc-500">
-                    {{ w.community }} ·
-                    {{
-                      w.offline
-                        ? '离线'
-                        : w.status === 'running'
-                          ? '运行中'
-                          : w.status === 'finished'
-                            ? '已结束'
-                            : '已暂停'
-                    }}
+                  <div class="font-medium text-[#0F172A]">{{ w.name }}</div>
+                  <div class="mt-0.5 text-[12px] text-[#64748B]">
+                    {{ w.community }}
+                    <span class="ml-2">
+                      {{
+                        w.offline
+                          ? '离线'
+                          : w.status === 'running'
+                            ? '运行中'
+                            : w.status === 'finished'
+                              ? '已结束'
+                              : '已暂停'
+                      }}
+                    </span>
                   </div>
                 </div>
                 <div class="text-right">
                   <span
-                    class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    class="rounded-md border px-2 py-0.5 text-[11px] font-medium"
                     :class="
                       w.offline
-                        ? 'bg-zinc-100 text-zinc-600'
+                        ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
                         : w.active_alert_level === 3
-                          ? 'bg-red-100 text-red-700'
+                          ? 'border-red-200 bg-red-50 text-red-700'
                           : w.active_alert_level
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-50 text-emerald-700'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
                     "
                   >
                     {{ w.offline ? '离线' : w.active_alert_level ? `L${w.active_alert_level}` : '正常' }}
                   </span>
-                  <div class="mt-0.5 tabular font-mono text-[11px] text-zinc-400">
-                    {{ Math.round((100 * w.current_index) / Math.max(1, w.total_points - 1)) }}%
+                  <div class="mt-0.5 tabular text-[11px] text-[#64748B]">
+                    {{ progressPercent(w.current_index, w.total_points) }}%
                   </div>
                 </div>
               </button>
-              <p v-if="!s.walkersSummary.length" class="px-4 py-6 text-center text-[12px] text-zinc-400">
+              <p v-if="!s.walkersSummary.length" class="px-4 py-6 text-center text-[12px] text-[#64748B]">
                 暂无并发行程数据。
               </p>
             </div>

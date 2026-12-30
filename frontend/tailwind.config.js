@@ -8,31 +8,41 @@ export default {
     extend: {
       colors: {
         zju: {
-          50: '#F2F7FE',
-          100: '#E2EEFD',
-          200: '#C2DCFA',
-          300: '#8EBDF6',
-          400: '#4F98EE',
-          500: '#1A73E8',
-          600: '#0A58B8',
-          700: '#004699',
-          800: '#003F88', // 浙大求是蓝主色
-          900: '#002F68',
-          950: '#001E44'
+          50: '#EEF4FB',   // 浅蓝选中背景
+          100: '#E3EDF9',  // 浅蓝 hover / 次级底色
+          200: '#C5D7EE',  // 淡蓝细边框
+          300: '#9BBCE2',
+          400: '#5B8FC9',
+          500: '#2967B0',
+          600: '#14509B',
+          700: '#074590',
+          800: '#003F88',  // 浙大求是蓝主色
+          hover: '#003371',
+          900: '#002F6C',  // 深阶
+          950: '#002454',  // 最深阶
+          soft: '#EEF4FB',
+          tint: '#E3EDF9',
+          border: '#C5D7EE'
         },
         pg: {
-          canvas: '#F4F7FB',
+          canvas: '#F7F9FC',
           surface: '#FFFFFF',
-          muted: '#EDF2F8',
-          border: '#DCE5F1',
-          'border-strong': '#C2D2E6',
-          ink: '#0F1D2F',
-          'ink-muted': '#4A5D75',
-          'ink-subtle': '#72859E',
+          subtle: '#F7F9FC',
+          muted: '#F0F4F9',
+          border: '#E2E8F0',
+          'border-strong': '#D8E1EC',
+          ink: '#0F172A',
+          'ink-secondary': '#334155',
+          'ink-muted': '#64748B',
+          'ink-subtle': '#64748B',
           primary: '#003F88',
-          'primary-hover': '#00326E',
-          'primary-soft': '#EBF3FD',
-          accent: '#0A66C2',
+          'primary-hover': '#003371',
+          'primary-deep': '#002F6C',
+          'primary-darker': '#002454',
+          'primary-soft': '#EEF4FB',
+          'primary-tint': '#E3EDF9',
+          'primary-border': '#C5D7EE',
+          accent: '#14509B',
           l1: '#B45309',
           'l1-bg': '#FFFBEB',
           'l1-border': '#F59E0B',
@@ -42,22 +52,22 @@ export default {
           l3: '#B91C1C',
           'l3-bg': '#FEF2F2',
           'l3-border': '#DC2626',
-          safe: '#059669',
-          'safe-bg': '#ECFDF5',
-          walkway: '#0284C7',
-          drift: '#7C3AED'
+          safe: '#003F88',
+          'safe-bg': '#EEF4FB',
+          'safe-border': '#C5D7EE',
+          walkway: '#14509B',
+          drift: '#475569'
         }
       },
       fontFamily: {
         sans: [
           '-apple-system',
           'BlinkMacSystemFont',
-          '"SF Pro Display"',
-          '"Plus Jakarta Sans"',
-          '"Noto Sans SC"',
           '"PingFang SC"',
+          '"Noto Sans SC"',
           '"Hiragino Sans GB"',
           '"Microsoft YaHei"',
+          '"Segoe UI"',
           'system-ui',
           'sans-serif'
         ],
@@ -71,17 +81,17 @@ export default {
         ]
       },
       borderRadius: {
-        '2xl': '1rem',
-        '3xl': '1.375rem',
-        '4xl': '1.75rem'
+        '2xl': '0.875rem',
+        '3xl': '1.125rem',
+        '4xl': '1.375rem'
       },
       boxShadow: {
-        'apple-sm': '0 2px 8px rgba(0, 47, 104, 0.06), 0 1px 2px rgba(15, 29, 47, 0.04)',
-        'apple-md': '0 10px 28px rgba(0, 47, 104, 0.09), 0 2px 6px rgba(15, 29, 47, 0.05)',
-        'apple-lg': '0 18px 46px rgba(0, 47, 104, 0.13), 0 4px 12px rgba(15, 29, 47, 0.06)',
-        'apple-pill': '0 4px 14px rgba(0, 63, 136, 0.18)',
-        panel: '0 8px 26px rgba(0, 47, 104, 0.09), 0 1px 3px rgba(15, 29, 47, 0.04)',
-        popover: '0 18px 46px rgba(0, 47, 104, 0.14), 0 4px 12px rgba(15, 29, 47, 0.06)'
+        'apple-sm': '0 1px 2px rgba(15, 23, 42, 0.05)',
+        'apple-md': '0 4px 14px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04)',
+        'apple-lg': '0 12px 32px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.05)',
+        'apple-pill': '0 1px 3px rgba(0, 47, 108, 0.16)',
+        panel: '0 6px 20px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04)',
+        popover: '0 10px 28px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.04)'
       },
       transitionTimingFunction: {
         apple: 'cubic-bezier(0.22, 1, 0.36, 1)'

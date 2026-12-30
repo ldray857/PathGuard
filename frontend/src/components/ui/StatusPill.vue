@@ -19,27 +19,27 @@ const props = withDefaults(
 const toneClasses = computed(() => {
   const map: Record<PillTone, { wrap: string; dot: string }> = {
     neutral: {
-      wrap: 'bg-pg-muted/90 text-pg-ink border-pg-border/80',
+      wrap: 'bg-pg-muted text-pg-ink-secondary border-pg-border',
       dot: 'bg-slate-400'
     },
     zju: {
-      wrap: 'bg-zju-50 text-zju-800 border-zju-200/80',
-      dot: 'bg-zju-600'
+      wrap: 'bg-zju-50 text-zju-800 border-zju-200',
+      dot: 'bg-zju-800'
     },
     safe: {
-      wrap: 'bg-emerald-50 text-emerald-800 border-emerald-200/80',
-      dot: 'bg-emerald-500'
+      wrap: 'bg-zju-50 text-zju-800 border-zju-200',
+      dot: 'bg-zju-800'
     },
     warning: {
-      wrap: 'bg-amber-50 text-amber-800 border-amber-200/80',
+      wrap: 'bg-amber-50 text-amber-800 border-amber-200',
       dot: 'bg-amber-500'
     },
     orange: {
-      wrap: 'bg-orange-50 text-orange-800 border-orange-200/80',
+      wrap: 'bg-orange-50 text-orange-800 border-orange-200',
       dot: 'bg-orange-500'
     },
     danger: {
-      wrap: 'bg-red-50 text-red-700 border-red-200/90',
+      wrap: 'bg-red-50 text-red-700 border-red-200',
       dot: 'bg-red-500'
     }
   }

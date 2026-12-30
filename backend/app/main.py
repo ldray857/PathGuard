@@ -70,7 +70,10 @@ class AppContainer:
             if self.settings.demo_replay:
                 for person in range(2, 6):
                     self.simulators[person] = TrajectorySimulator(
-                        PostgresReplay(postgres.pool, person), self.broadcaster, self.settings.simulation_default_speed
+                        PostgresReplay(postgres.pool, person),
+                        self.broadcaster,
+                        self.settings.simulation_default_speed,
+                        can_view_rescue=self._can_view_rescue,
                     )
         else:
             mock_repo = MockPathGuardRepository()
@@ -80,7 +83,26 @@ class AppContainer:
                 repo=mock_repo,
                 broadcaster=self.broadcaster,
                 default_speed=self.settings.simulation_default_speed,
+                can_view_rescue=self._can_view_rescue,
             )
+
+    async def _can_view_rescue(self, user_id: int, elder_id: int) -> bool:
+        if isinstance(self.repo, PostgresPathGuardRepository):
+            user = await self.repo.lookup_user(user_id)
+            if user is None:
+                return False
+            if user.role in ("elder", "family"):
+                scopes = await self.repo.get_user_effective_permissions(user, elder_id)
+                return "location" in scopes
+            if user.role == "worker":
+                scopes = await self.repo.get_user_effective_permissions(user, elder_id)
+                return "view_assigned_latest_location" in scopes
+            return False
+        assert isinstance(self.repo, MockPathGuardRepository)
+        user = self.repo._user_map.get(user_id)
+        if user is None:
+            return False
+        return self.repo._can_view_elder_latest(user, elder_id)
 
     @property
     def simulator(self) -> TrajectorySimulator | None:
@@ -348,6 +370,8 @@ def create_app() -> FastAPI:
     ) -> CareAccessOut:
         """授予或更新照护权限（仅老人本人）。"""
         result = await repo.grant_care_access(user, elder_id, payload)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(elder_id)
         await container.broadcaster.publish_per_user(
             "status",
             lambda uid: {"user_id": uid, "reason": "access_changed"},
@@ -368,6 +392,8 @@ def create_app() -> FastAPI:
     ) -> ActionMessageResponse:
         """撤销照护权限（仅老人本人，立即生效）。"""
         await repo.revoke_care_access(user, elder_id, target_user_id, scope)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(elder_id)
         await container.broadcaster.publish_per_user(
             "status",
             lambda uid: {"user_id": uid, "reason": "access_revoked"},
@@ -396,6 +422,11 @@ def create_app() -> FastAPI:
     async def confirm_safe(alert_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
         """确认平安并同步关闭关联任务，立即收回网格员位置可见性。"""
         alert = await repo.confirm_safe(user, alert_id)
+        sim = container.simulators.get(alert.elder_id)
+        if sim is not None:
+            await sim.stop_rescue()
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(alert.elder_id)
         tasks = await repo.list_tasks(user, alert_id=alert_id)
         linked_task_id = tasks[0].task_id if tasks else alert.task_id
         await broadcast_alert_and_task(alert.alert_id, linked_task_id)
@@ -488,6 +519,14 @@ def create_app() -> FastAPI:
         if task.end_time or task.assignee_id:
             raise HTTPException(409, "没有可操作的待接单任务")
         result = await repo.concurrent_accept_demo(task_id)
+        sim = container.simulators.get(task.elder_id)
+        if sim is not None and result.winner_id is not None:
+            assist_kind: Literal["normal", "sos"] = (
+                "sos" if any(r in ("sos", "fall") for r in task.alert_reason) else "normal"
+            )
+            await sim.start_rescue(assist_kind, preferred_worker_id=result.winner_id, auto_run=False)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(task.elder_id)
         await container.broadcaster.publish_per_user(
             "task",
             lambda uid: repo.build_sse_task_payload(uid, task_id),
@@ -659,7 +698,7 @@ def create_app() -> FastAPI:
             msg = "已启动四人并发演示" if len(sim_items) >= 4 else "已启动演示回放"
         if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
             repo.invalidate_nearby_cache()
-        walkers = [sim.public_progress() for _, sim in sim_items]
+        walkers = [await sim.progress_for_user(user.user_id) for _, sim in sim_items]
         return ActionMessageResponse(ok=True, message=msg, data={"walkers": walkers})
 
     @app.get("/api/simulation/state", response_model=SimulationStateOut, tags=["simulation"])
@@ -724,7 +763,7 @@ def create_app() -> FastAPI:
             try:
                 init_state: dict[str, Any]
                 for simulator in container.simulators.values():
-                    init_state = simulator.public_progress()
+                    init_state = await simulator.progress_for_user(user.user_id)
                     yield container.broadcaster.format_sse(
                         "status", {"user_id": user.user_id, "simulation": init_state}
                     )

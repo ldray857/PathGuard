@@ -186,7 +186,7 @@ def haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     dp = math.radians(lat2 - lat1)
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(math.sqrt(a))
+    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
 def in_bbox(lon: float, lat: float) -> bool:
@@ -338,7 +338,7 @@ def fetch_wider_boundaries() -> dict[str, object]:
                 rings[role] = poly
             else:
                 polys, _cuts, _dangles, _invalid = polygonize_full(parts)
-                if polys:
+                if not polys.is_empty:
                     rings[role] = unary_union(polys)
         if "outer" not in rings:
             continue

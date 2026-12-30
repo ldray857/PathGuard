@@ -209,12 +209,14 @@ export interface FamiliarPlaceProps {
 export interface AlertItem {
   alert_id: number
   elder_id: number
+  elder_name?: string
   level: AlertLevel
   reason: string[]
   status: AlertStatus
   geom?: GeoPoint | null
   created_at: string
   updated_at: string
+  task_id?: number | null
   active_task_id?: number | null
 }
 
@@ -246,7 +248,10 @@ export interface AssistTask {
   task_id: number
   alert_id: number
   elder_id?: number
+  elder_name?: string | null
   community: string
+  alert_level?: AlertLevel
+  alert_reason?: string[]
   level?: AlertLevel
   event_type?: string
   reasons?: string[]
@@ -298,8 +303,12 @@ export interface TrackSummary {
   drift_points?: number
   max_distance_to_corridor_m?: number | null
   min_distance_to_danger_m?: number | null
+  outside_corridor_points?: number
+  outside_circular_fence_points?: number
   outside_corridor_count?: number
   outside_circle_count?: number
+  corridor_area_m2?: number
+  circular_fence_area_m2?: number
 }
 
 export interface TracksResponse {
@@ -396,6 +405,12 @@ export interface ConcurrentAcceptDemoResponse {
   winner_name?: string | null
   results: ConcurrentAcceptOutcome[]
   summary?: string
+}
+
+export interface ActionMessageResponse<T = Record<string, unknown>> {
+  ok: boolean
+  message: string
+  data?: T
 }
 
 export interface SseEventEnvelope {

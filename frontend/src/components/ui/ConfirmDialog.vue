@@ -46,12 +46,12 @@ const emit = defineEmits<{
 
     <AlertDialogPortal>
       <AlertDialogOverlay
-        class="pg-overlay-anim fixed inset-0 z-[1000] bg-pg-ink/25 backdrop-blur-[3px]"
+        class="pg-overlay-anim fixed inset-0 z-[1000] bg-pg-ink/30 backdrop-blur-[2px]"
       />
       <AlertDialogContent
-        class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1010] w-[min(92vw,360px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+        class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1010] w-[min(92vw,360px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-pg-border-strong bg-white p-5 shadow-apple-lg"
       >
-        <AlertDialogTitle class="text-sm font-bold text-pg-ink">
+        <AlertDialogTitle class="text-sm font-semibold text-pg-ink">
           {{ title }}
         </AlertDialogTitle>
         <AlertDialogDescription
@@ -63,18 +63,16 @@ const emit = defineEmits<{
 
         <div class="mt-4 flex items-center justify-end gap-2">
           <AlertDialogCancel
-            class="apple-press inline-flex h-8 items-center justify-center rounded-full border border-pg-border bg-white px-3.5 text-xs font-semibold text-pg-ink-muted hover:bg-pg-muted hover:text-pg-ink"
+            class="apple-press inline-flex h-8 items-center justify-center rounded-lg border border-pg-border-strong bg-white px-3.5 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted hover:text-pg-ink"
           >
             {{ cancelText }}
           </AlertDialogCancel>
           <AlertDialogAction
-            class="apple-press inline-flex h-8 items-center justify-center rounded-full px-3.5 text-xs font-semibold text-white shadow-sm"
+            class="apple-press inline-flex h-8 items-center justify-center rounded-lg px-3.5 text-xs font-semibold text-white"
             :class="
               tone === 'danger'
                 ? 'bg-red-600 hover:bg-red-700'
-                : tone === 'success'
-                  ? 'bg-emerald-600 hover:bg-emerald-700'
-                  : 'bg-zju-800 hover:bg-zju-900'
+                : 'bg-zju-800 hover:bg-zju-hover'
             "
             @click="emit('confirm')"
           >

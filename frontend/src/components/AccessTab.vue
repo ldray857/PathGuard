@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, Crosshair, Plus, Trash2, UserMinus } from 'lucide-vue-next'
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
 import { usePathGuardStore } from '@/stores/pathguard'
@@ -21,7 +21,7 @@ const familiarPlaces = computed(() => store.overview?.familiar_places?.features 
 const grantFormOpen = ref(false)
 const placeFormOpen = ref(false)
 
-const grantUserId = ref(202)
+const grantUserId = ref(0)
 const grantScope = ref('location')
 
 const scopeOptions = [
@@ -48,9 +48,27 @@ const placeType = ref('shop')
 const start = computed(() =>
   store.overview?.familiar_places.features.find((f) => f.properties.place_type === 'home')
 )
-const placeLon = ref(String(start.value?.geometry.coordinates[0] ?? ''))
-const placeLat = ref(String(start.value?.geometry.coordinates[1] ?? ''))
+const placeLon = ref('')
+const placeLat = ref('')
 const placeRadius = ref('25')
+
+watch(
+  start,
+  (home) => {
+    if (home && !placeLon.value && !placeLat.value) {
+      placeLon.value = String(home.geometry.coordinates[0] ?? '')
+      placeLat.value = String(home.geometry.coordinates[1] ?? '')
+    }
+  },
+  { immediate: true }
+)
+
+onUnmounted(() => {
+  if (store.pickPlaceMode) {
+    store.pickPlaceMode = false
+    store.modalPickingHint = ''
+  }
+})
 
 watch(
   () => store.pickedCoord,
@@ -75,8 +93,17 @@ async function submitPlace() {
   const lon = Number(placeLon.value)
   const lat = Number(placeLat.value)
   const radius = Number(placeRadius.value)
-  if (!name || !placeLon.value || !placeLat.value || Number.isNaN(lon) || Number.isNaN(lat) || Number.isNaN(radius)) {
-    store.notify('请填写地点名称、坐标和半径', 'warning')
+  if (
+    !name ||
+    !placeLon.value ||
+    !placeLat.value ||
+    !Number.isFinite(lon) ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(radius) ||
+    radius < 5 ||
+    radius > 200
+  ) {
+    store.notify('请填写有效地点名称、坐标和半径（5–200m）', 'warning')
     return
   }
   await store.createFamiliarPlace({ name, place_type: placeType.value, lon, lat, radius_m: radius })
@@ -97,8 +124,8 @@ function togglePickOnMap() {
       class="pg-group-list flex items-center justify-between gap-4 px-4 py-3.5"
     >
       <div class="min-w-0">
-        <div class="font-medium text-zinc-900">紧急告警自动呼叫协助</div>
-        <p class="mt-0.5 text-[12px] text-zinc-500">
+        <div class="font-medium text-pg-ink">紧急告警自动呼叫协助</div>
+        <p class="mt-0.5 text-[12px] text-pg-ink-muted">
           触发三级告警时，自动通知附近在岗网格员前往
         </p>
       </div>
@@ -112,13 +139,13 @@ function togglePickOnMap() {
     <!-- Access Grants -->
     <section v-if="props.mode !== 'places' && canManageAccess" class="space-y-2.5">
       <div class="flex items-center justify-between">
-        <h3 class="text-[13px] font-semibold text-zinc-900">授权记录</h3>
-        <span class="tabular text-[12px] text-zinc-400">{{ store.accessList.length }} 项</span>
+        <h3 class="text-[13px] font-semibold text-pg-ink">授权记录</h3>
+        <span class="tabular text-[12px] text-pg-ink-muted">{{ store.accessList.length }} 项</span>
       </div>
 
       <div
         v-if="!store.accessList.length"
-        class="pg-group-list px-4 py-6 text-center text-[12px] text-zinc-400"
+        class="pg-group-list px-4 py-6 text-center text-[12px] text-pg-ink-muted"
       >
         {{ store.accessDeniedReason || '暂无对外授权' }}
       </div>
@@ -130,11 +157,11 @@ function togglePickOnMap() {
           class="flex items-center justify-between gap-3 px-4 py-3"
         >
           <div class="min-w-0">
-            <div class="font-medium text-zinc-900">
+            <div class="font-medium text-pg-ink">
               {{ item.user_name || `#${item.user_id}` }}
-              <span class="ml-1 tabular font-mono text-[11px] font-normal text-zinc-400">#{{ item.user_id }}</span>
+              <span class="ml-1 tabular font-mono text-[11px] font-normal text-pg-ink-muted">#{{ item.user_id }}</span>
             </div>
-            <div class="mt-0.5 text-[12px] text-zinc-500">{{ formatScope(item.scope) }}</div>
+            <div class="mt-0.5 text-[12px] text-pg-ink-muted">{{ formatScope(item.scope) }}</div>
           </div>
 
           <ConfirmDialog
@@ -155,13 +182,13 @@ function togglePickOnMap() {
       </ul>
 
       <CollapsibleRoot v-model:open="grantFormOpen">
-        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-[12px] font-medium text-blue-600 hover:text-blue-700">
-          <Plus class="h-3.5 w-3.5" />
+        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-[12px] font-medium text-zju-800 hover:text-zju-hover">
+          <Plus class="h-3.5 w-3.5" aria-hidden="true" />
           <span>新增授权</span>
-          <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="grantFormOpen ? 'rotate-180' : ''" />
+          <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="grantFormOpen ? 'rotate-180' : ''" aria-hidden="true" />
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <form class="pg-group-list mt-2 space-y-2.5 bg-[#f8f9fb] p-3.5" @submit.prevent="submitGrant">
+          <form class="pg-group-list mt-2 space-y-2.5 bg-pg-subtle p-3.5" @submit.prevent="submitGrant">
             <div class="grid grid-cols-2 gap-2">
               <select v-model.number="grantUserId" aria-label="选择家属" class="apple-input h-9">
                 <option v-for="u in grantableUsers" :key="u.user_id" :value="u.user_id">
@@ -185,10 +212,10 @@ function togglePickOnMap() {
     >
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-[13px] font-semibold text-zinc-900">常去地点</h3>
-          <p class="mt-0.5 text-[12px] text-zinc-500">在常去地点附近停留不会触发陌生滞留告警</p>
+          <h3 class="text-[13px] font-semibold text-pg-ink">常去地点</h3>
+          <p class="mt-0.5 text-[12px] text-pg-ink-muted">在常去地点附近停留不会触发陌生滞留告警</p>
         </div>
-        <span class="tabular text-[12px] text-zinc-400">{{ familiarPlaces.length }} 处</span>
+        <span class="tabular text-[12px] text-pg-ink-muted">{{ familiarPlaces.length }} 处</span>
       </div>
 
       <ul v-if="familiarPlaces.length" class="pg-group-list overflow-hidden">
@@ -198,13 +225,13 @@ function togglePickOnMap() {
           class="flex items-center justify-between gap-3 px-4 py-3"
         >
           <div class="min-w-0">
-            <div class="flex items-center gap-2 font-medium text-zinc-900">
+            <div class="flex items-center gap-2 font-medium text-pg-ink">
               <span class="truncate">{{ f.properties.name }}</span>
-              <span class="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+              <span class="rounded-md border border-zju-200 bg-zju-50 px-1.5 py-0.5 text-[10px] font-medium text-zju-800">
                 {{ formatPlaceType(f.properties.place_type) }}
               </span>
             </div>
-            <p class="mt-0.5 tabular font-mono text-[11px] text-zinc-400">
+            <p class="mt-0.5 tabular font-mono text-[11px] text-pg-ink-muted">
               半径 {{ f.properties.radius_m }} m · {{ f.geometry.coordinates[0].toFixed(4) }},
               {{ f.geometry.coordinates[1].toFixed(4) }}
             </p>
@@ -220,10 +247,10 @@ function togglePickOnMap() {
             <template #trigger>
               <button
                 type="button"
-                class="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-red-50 hover:text-red-600"
+                class="flex h-7 w-7 items-center justify-center rounded-lg text-pg-ink-muted hover:bg-red-50 hover:text-red-600"
                 :aria-label="`删除 ${f.properties.name}`"
               >
-                <Trash2 class="h-3.5 w-3.5" />
+                <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </template>
           </ConfirmDialog>
@@ -231,22 +258,22 @@ function togglePickOnMap() {
       </ul>
 
       <CollapsibleRoot v-model:open="placeFormOpen">
-        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-[12px] font-medium text-blue-600 hover:text-blue-700">
-          <Plus class="h-3.5 w-3.5" />
+        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-[12px] font-medium text-zju-800 hover:text-zju-hover">
+          <Plus class="h-3.5 w-3.5" aria-hidden="true" />
           <span>添加常去地点</span>
-          <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="placeFormOpen ? 'rotate-180' : ''" />
+          <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="placeFormOpen ? 'rotate-180' : ''" aria-hidden="true" />
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <form class="pg-group-list mt-2 space-y-2.5 bg-[#f8f9fb] p-3.5" @submit.prevent="submitPlace">
+          <form class="pg-group-list mt-2 space-y-2.5 bg-pg-subtle p-3.5" @submit.prevent="submitPlace">
             <div class="flex items-center justify-between">
-              <span class="text-[12px] text-zinc-500">点击地图可直接拾取坐标</span>
+              <span class="text-[12px] text-pg-ink-muted">点击地图可直接拾取坐标</span>
               <AppleButton
                 size="xs"
                 :pill="false"
                 :variant="store.pickPlaceMode ? 'primary' : 'secondary'"
                 @click="togglePickOnMap"
               >
-                <Crosshair class="h-3 w-3" />
+                <Crosshair class="h-3 w-3" aria-hidden="true" />
                 <span>{{ store.pickPlaceMode ? '取消选点' : '地图选点' }}</span>
               </AppleButton>
             </div>

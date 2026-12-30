@@ -22,6 +22,8 @@ def load_graph(conn: psycopg.Connection, walk: dict) -> None:
     district = walk["district"]
     graph = network(districts[district])
     home = METRIC.transform(*walk["normal"]["fixes"][0]["point"][::-1])
+    if not graph:
+        raise ValueError(f"{district} 步行路网为空")
     start = min(graph, key=lambda p: math.dist(p, home))
     vertices = {point: i for i, point in enumerate([start, *shortest(graph, start)], 1)}
     with conn.cursor().copy("COPY sw.route_vertex(district,id,geom) FROM STDIN") as copy:
@@ -118,6 +120,8 @@ def build_patrol_edges_and_place_workers(
             cur_id += 1
 
     # 3) 找到包含距家最近节点的最大连通陆地分量（避免任何网格员卡在孤立短段）
+    if not edges:
+        raise ValueError(f"{district} 未找到任何可用的陆地巡逻路段")
     seed_edge = min(edges, key=lambda e: e[6])
     seen_nodes: set[int] = {seed_edge[1], seed_edge[2]}
     queue: deque[int] = deque([seed_edge[1], seed_edge[2]])
@@ -232,5 +236,9 @@ with psycopg.connect("") as conn:
             ORDER BY geom <-> r.geom LIMIT 1
         ) road WHERE r.eid>1 AND r.mode<2 AND r.idx%5=0
     """)
-    conn.execute("SELECT setval('sw.device_binding_binding_id_seq',1005)")
-    conn.execute("SELECT setval('sw.habit_corridor_corridor_id_seq',6)")
+    conn.execute(
+        "SELECT setval('sw.device_binding_binding_id_seq', GREATEST(1005, (SELECT coalesce(max(binding_id), 1) FROM sw.device_binding)))"
+    )
+    conn.execute(
+        "SELECT setval('sw.habit_corridor_corridor_id_seq', GREATEST(6, (SELECT coalesce(max(corridor_id), 1) FROM sw.habit_corridor)))"
+    )

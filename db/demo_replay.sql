@@ -39,7 +39,9 @@ BEGIN
     SELECT idx,sim_time,offline INTO STRICT pos,ts,offline_now FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
     bid := 1000+person;
     SELECT max(idx) INTO last_idx FROM sw.demo_points WHERE eid=person;
-    IF target NOT BETWEEN -1 AND last_idx THEN RAISE EXCEPTION '无效回放下标'; END IF;
+    IF target IS NOT NULL AND (last_idx IS NULL OR target NOT BETWEEN -1 AND last_idx) THEN
+        RAISE EXCEPTION '无效回放下标';
+    END IF;
     PERFORM 1 FROM sw.elder WHERE elder_id = person FOR UPDATE;
 
     IF event_kind IS NOT NULL THEN
@@ -153,7 +155,10 @@ DECLARE
     new_ts timestamptz;
     new_geom public.geometry(Point,4549);
 BEGIN
-    SELECT sim_time + make_interval(secs => greatest(0.0, step_seconds))
+    IF lon IS NULL OR lat IS NULL OR lon::text IN ('NaN','Infinity','-Infinity') OR lat::text IN ('NaN','Infinity','-Infinity') THEN
+        RAISE EXCEPTION '无效坐标';
+    END IF;
+    SELECT sim_time + make_interval(secs => greatest(0.0, coalesce(step_seconds, 0.0)))
     INTO STRICT new_ts FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
     new_geom := public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint(lon, lat), 4326), 4549);
     UPDATE sw.demo_clock SET sim_time = new_ts, offline = false WHERE active_eid = person;
@@ -176,6 +181,9 @@ DECLARE
     now_ts timestamptz := coalesce(sw.business_time(), transaction_timestamp());
     new_geom public.geometry(Point,4549);
 BEGIN
+    IF lon IS NULL OR lat IS NULL OR lon::text IN ('NaN','Infinity','-Infinity') OR lat::text IN ('NaN','Infinity','-Infinity') THEN
+        RAISE EXCEPTION '无效坐标';
+    END IF;
     new_geom := public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint(lon, lat), 4326), 4549);
     UPDATE sw.worker_location SET geom = new_geom, recorded_at = now_ts WHERE user_id = p_user_id;
 END $$;
@@ -192,11 +200,16 @@ DECLARE
     v_task_id bigint;
     v_elder_uid bigint;
     v_reason text[];
+    v_level smallint;
 BEGIN
-    SELECT sim_time INTO STRICT v_ts FROM sw.demo_clock WHERE active_eid=person;
-    SELECT geom INTO v_geom FROM sw.elder_latest_state WHERE elder_id=person;
-    SELECT user_id INTO STRICT v_elder_uid FROM sw.elder WHERE elder_id=person;
-    SELECT alert_id, reason INTO v_alert_id, v_reason FROM sw.alert WHERE elder_id=person AND status='open';
+    SELECT sim_time INTO STRICT v_ts FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
+    SELECT user_id INTO STRICT v_elder_uid FROM sw.elder WHERE elder_id=person FOR UPDATE;
+    SELECT COALESCE(
+        (SELECT geom FROM sw.elder_latest_state WHERE elder_id=person),
+        (SELECT geom FROM sw.familiar_place WHERE elder_id=person AND place_type='home' ORDER BY place_id LIMIT 1)
+    ) INTO v_geom;
+    SELECT alert_id, reason, level INTO v_alert_id, v_reason, v_level
+    FROM sw.alert WHERE elder_id=person AND status='open' FOR UPDATE;
     IF v_alert_id IS NULL THEN
         INSERT INTO sw.alert(elder_id, geom, level, reason, status, created_at, updated_at)
         VALUES (person, v_geom, 2, ARRAY['assist'], 'open', v_ts, v_ts)
@@ -205,10 +218,11 @@ BEGIN
         VALUES (v_alert_id, v_ts, 2, ARRAY['assist'], 'triggered', v_elder_uid, '老人发起普通求助');
     ELSE
         IF NOT ('assist' = ANY(v_reason)) THEN
-            UPDATE sw.alert SET reason = array_append(reason, 'assist'), level = greatest(level, 2), updated_at = v_ts
+            v_level := greatest(v_level, 2);
+            UPDATE sw.alert SET reason = array_append(reason, 'assist'), level = v_level, updated_at = v_ts
             WHERE alert_id = v_alert_id;
             INSERT INTO sw.alert_history(alert_id, changed_at, level, reason, action, actor_id, note)
-            VALUES (v_alert_id, v_ts, 2, array_append(v_reason, 'assist'), 'updated', v_elder_uid, '老人补充发起普通求助');
+            VALUES (v_alert_id, v_ts, v_level, array_append(v_reason, 'assist'), 'updated', v_elder_uid, '老人补充发起普通求助');
         END IF;
     END IF;
     SELECT task_id INTO v_task_id FROM sw.assist_task WHERE alert_id=v_alert_id AND end_time IS NULL;

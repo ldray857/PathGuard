@@ -26,7 +26,7 @@ const props = withDefaults(
 )
 
 const classes = computed(() => {
-  const radius = props.pill ? 'rounded-full' : 'rounded-xl'
+  const radius = props.pill ? 'rounded-full' : 'rounded-lg'
   const width = props.block ? 'w-full' : ''
 
   const sizeMap: Record<ButtonSize, string> = {
@@ -39,21 +39,21 @@ const classes = computed(() => {
   let tone = ''
   if (props.active && props.variant !== 'primary') {
     tone =
-      'bg-zju-800 text-white border border-zju-800 shadow-apple-pill hover:bg-zju-900'
+      'bg-zju-800 text-white border border-zju-800 shadow-apple-sm hover:bg-zju-hover hover:border-zju-hover'
   } else {
     const variantMap: Record<ButtonVariant, string> = {
       primary:
-        'bg-zju-800 text-white border border-zju-800 shadow-apple-pill hover:bg-zju-900 hover:shadow-apple-md',
+        'bg-zju-800 text-white border border-zju-800 shadow-apple-sm hover:bg-zju-hover hover:border-zju-hover',
       secondary:
-        'bg-white text-pg-ink border border-pg-border shadow-apple-sm hover:border-zju-200 hover:bg-zju-50/50 hover:text-zju-800',
+        'bg-white text-pg-ink border border-pg-border-strong hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800',
       soft:
-        'bg-zju-50 text-zju-800 border border-zju-100 hover:bg-zju-100/80 hover:border-zju-200',
+        'bg-zju-50 text-zju-800 border border-zju-200 hover:bg-zju-100 hover:border-zju-200',
       ghost:
-        'bg-transparent text-pg-ink-muted border border-transparent hover:bg-pg-muted hover:text-pg-ink',
+        'bg-transparent text-pg-ink-secondary border border-transparent hover:bg-pg-muted hover:text-pg-ink',
       danger:
-        'bg-red-600 text-white border border-red-600 shadow-sm hover:bg-red-700',
+        'bg-red-600 text-white border border-red-600 hover:bg-red-700 hover:border-red-700',
       success:
-        'bg-emerald-600 text-white border border-emerald-600 shadow-sm hover:bg-emerald-700',
+        'bg-zju-800 text-white border border-zju-800 hover:bg-zju-hover hover:border-zju-hover',
       warning:
         'bg-orange-50 text-orange-900 border border-orange-200 hover:bg-orange-100'
     }

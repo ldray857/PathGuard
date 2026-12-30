@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -48,10 +51,21 @@ class SSEBroadcaster:
         """
         async with self._lock:
             subs = list(self._subscribers)
+        payload_cache: dict[int, dict[str, Any] | None] = {}
         for sub in subs:
-            payload = payload_builder(sub.user_id)
-            if asyncio.iscoroutine(payload):
-                payload = await payload
+            if sub.user_id in payload_cache:
+                payload = payload_cache[sub.user_id]
+            else:
+                try:
+                    built = payload_builder(sub.user_id)
+                    if asyncio.iscoroutine(built):
+                        built = await built
+                except Exception:
+                    logger.exception("SSE 载荷构建失败: event=%s user_id=%s", event_name, sub.user_id)
+                    payload_cache[sub.user_id] = None
+                    continue
+                payload = built
+                payload_cache[sub.user_id] = payload
             if payload is None:
                 continue
             try:

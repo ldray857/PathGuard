@@ -90,13 +90,14 @@ class PostgresPathGuardRepository:
         """
         self.pool = AsyncConnectionPool(database_url, min_size=2, max_size=12, open=False)
         self.demo_replay = demo_replay
-        self._nearby_cache: dict[tuple[int, int], tuple[float, NearbyWorkersResponse]] = {}
+        self._nearby_cache: dict[tuple[int, int, int | None, bool], tuple[float, NearbyWorkersResponse]] = {}
         self._last_worker_pos: dict[int, tuple[float, float]] = {}
 
     def invalidate_nearby_cache(self, elder_id: int | None = None) -> None:
         """派单或重置后清空周边网格员 30 秒缓存。"""
         if elder_id is None:
             self._nearby_cache.clear()
+            self._last_worker_pos.clear()
             return
         for key in [k for k in self._nearby_cache if k[0] == elder_id]:
             self._nearby_cache.pop(key, None)
@@ -1252,7 +1253,13 @@ class PostgresPathGuardRepository:
         user = await self.lookup_user(user_id)
         if user is None:
             return {"simulation": sim_state, "latest_state": None}
-        overview = await self.get_elder_overview(user, DEMO_ELDER_ID)
+        elder_id = int(sim_state.get("elder_id") or DEMO_ELDER_ID)
+        try:
+            overview = await self.get_elder_overview(user, elder_id, include_activity=False)
+        except HTTPException as exc:
+            if exc.status_code in (403, 404):
+                return {"simulation": sim_state, "latest_state": None}
+            raise
         return {
             "simulation": sim_state,
             "latest_state": overview.latest_state.model_dump(mode="json") if overview.latest_state else None,
@@ -1286,14 +1293,25 @@ class PostgresPathGuardRepository:
         assigned_worker_id: int | None = None,
     ) -> NearbyWorkersResponse:
         """使用 PostGIS ST_DWithin（EPSG:4549）查询老人周边网格员，含 30 秒重算窗口。"""
+        can_live_loc = False
         if user.role == "family":
             scopes = await self.get_user_effective_permissions(user, elder_id)
             if not any(s in scopes for s in ("location", "alert", "assist")):
                 raise HTTPException(status_code=403, detail="无权查看该老人周边网格员")
-        elif user.role == "elder" and user.elder_id != elder_id:
-            raise HTTPException(status_code=403, detail="仅可查看本人周边网格员")
+            can_live_loc = "location" in scopes
+        elif user.role == "elder":
+            if user.elder_id != elder_id:
+                raise HTTPException(status_code=403, detail="仅可查看本人周边网格员")
+            can_live_loc = True
+        elif user.role == "worker":
+            perms = await self.get_user_effective_permissions(user, elder_id)
+            if "view_assigned_latest_location" not in perms:
+                raise HTTPException(status_code=403, detail="仅接单期间可查看该老人周边网格员")
+            can_live_loc = True
+        elif user.role == "admin":
+            raise HTTPException(status_code=403, detail="管理员无权查看老人周边位置")
 
-        cache_key = (elder_id, int(round(radius_m)))
+        cache_key = (elder_id, int(round(radius_m)), assigned_worker_id, can_live_loc)
         now_mono = time.monotonic()
         cached = self._nearby_cache.get(cache_key)
         if not force and cached is not None:

@@ -11,12 +11,11 @@ const store = usePathGuardStore()
   </div>
 
   <Toaster
-    position="top-center"
-    :offset="{ top: '58px' }"
+    position="bottom-center"
+    :offset="{ bottom: '36px' }"
     :visible-toasts="3"
     :expand="false"
     close-button
-    rich-colors
     :toast-options="{
       class: 'pg-sonner-toast',
       duration: 3400

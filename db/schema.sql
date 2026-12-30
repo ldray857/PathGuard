@@ -323,21 +323,21 @@ DECLARE
     v_in_window boolean := false;
     v_start_isodow integer;
 BEGIN
-    IF p_ts IS NULL THEN
+    IF p_ts IS NULL OR p_start_time IS NULL OR p_end_time IS NULL OR p_day_type IS NULL THEN
         RETURN false;
     END IF;
 
     v_bj := p_ts AT TIME ZONE 'Asia/Shanghai';
     v_now_sec := (EXTRACT(HOUR FROM v_bj)::integer * 3600)
                + (EXTRACT(MINUTE FROM v_bj)::integer * 60)
-               + EXTRACT(SECOND FROM v_bj)::integer;
+               + floor(EXTRACT(SECOND FROM v_bj))::integer;
     v_start_sec := (EXTRACT(HOUR FROM p_start_time)::integer * 3600)
                  + (EXTRACT(MINUTE FROM p_start_time)::integer * 60)
-                 + EXTRACT(SECOND FROM p_start_time)::integer;
+                 + floor(EXTRACT(SECOND FROM p_start_time))::integer;
     v_end_sec := (EXTRACT(HOUR FROM p_end_time)::integer * 3600)
                + (EXTRACT(MINUTE FROM p_end_time)::integer * 60)
-               + EXTRACT(SECOND FROM p_end_time)::integer;
-    v_relax_sec := GREATEST(0, p_relax_minutes) * 60;
+               + floor(EXTRACT(SECOND FROM p_end_time))::integer;
+    v_relax_sec := GREATEST(0, COALESCE(p_relax_minutes, 0)) * 60;
     v_isodow := EXTRACT(ISODOW FROM v_bj)::integer;
     v_start_isodow := v_isodow;
 
@@ -494,7 +494,7 @@ BEGIN
               AND t.end_time IS NULL
         );
     END IF;
-    -- 医生和系统管理员严禁查看老人最新位置
+    -- 系统管理员严禁查看老人最新位置
     RETURN false;
 END;
 $$;
@@ -570,7 +570,8 @@ BEGIN
     END IF;
     IF 'loitering' = ANY(p_reasons)
        OR 'wandering' = ANY(p_reasons)
-       OR 'near_danger' = ANY(p_reasons) THEN
+       OR 'near_danger' = ANY(p_reasons)
+       OR 'assist' = ANY(p_reasons) THEN
         RETURN 2;
     END IF;
     IF 'deviation' = ANY(p_reasons) THEN
@@ -604,7 +605,7 @@ LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, sw, pg_temp AS $$
         WHERE is_forbidden AND public.ST_Intersects(geom, base)
     )
     SELECT CASE WHEN geom IS NULL THEN base
-                ELSE public.ST_Multi(public.ST_Difference(base, geom)) END FROM mask
+                ELSE public.ST_Multi(public.ST_CollectionExtract(public.ST_Difference(base, geom), 3)) END FROM mask
 $$;
 ALTER FUNCTION sw.clip_corridor(public.geometry) OWNER TO sw_owner;
 
@@ -1160,7 +1161,6 @@ DECLARE
     v_path_len double precision;
     v_straight double precision;
     v_window_geoms public.geometry(Point, 4549)[];
-    v_outside_all boolean;
     v_window_blocked boolean := false;
 BEGIN
     -- 1. 禁入区优先判断（含边界）
@@ -1259,11 +1259,9 @@ BEGIN
 
         -- 陌生地点滞留：覆盖 >= 310s 的最短末尾窗口
         IF v_n >= 3 AND (NOT v_seg_in_corr[v_n]) AND (NOT v_seg_in_fam[v_n]) THEN
-            v_outside_all := true;
             v_window_geoms := ARRAY[]::public.geometry(Point, 4549)[];
             FOR v_i IN REVERSE v_n..1 LOOP
                 IF v_seg_in_corr[v_i] OR v_seg_in_fam[v_i] THEN
-                    v_outside_all := false;
                     EXIT;
                 END IF;
                 v_window_geoms := array_prepend(v_seg_pts[v_i], v_window_geoms);
@@ -1654,16 +1652,22 @@ BEGIN
         IF v_worker_geom IS NOT NULL AND v_elder_geom IS NOT NULL THEN
             v_dist_m := public.ST_Distance(v_worker_geom, v_elder_geom);
             v_bearing := degrees(public.ST_Azimuth(v_worker_geom, v_elder_geom));
-            v_dir := (ARRAY['正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北'])
-                [(floor(((v_bearing + 22.5)::numeric % 360.0) / 45.0)::integer) + 1];
+            IF v_bearing IS NOT NULL THEN
+                v_dir := (ARRAY['正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北'])
+                    [(floor(((v_bearing + 22.5)::numeric % 360.0) / 45.0)::integer) + 1];
+            END IF;
             SELECT w.name, public.ST_Distance(w.geom, v_elder_geom)
             INTO v_ww_name, v_ww_dist
             FROM sw.walkway w
             ORDER BY w.geom OPERATOR(public.<->) v_elder_geom
             LIMIT 1;
             IF v_ww_name IS NOT NULL THEN
-                v_note := v_note || '：老人在' || v_dir || '方向约 ' || round(v_dist_m::numeric)
-                       || ' 米，距' || v_ww_name || ' ' || round(v_ww_dist::numeric) || ' 米';
+                IF v_dir IS NULL THEN
+                    v_note := v_note || '：已到达老人当前位置附近，距' || v_ww_name || ' ' || round(v_ww_dist::numeric) || ' 米';
+                ELSE
+                    v_note := v_note || '：老人在' || v_dir || '方向约 ' || round(v_dist_m::numeric)
+                           || ' 米，距' || v_ww_name || ' ' || round(v_ww_dist::numeric) || ' 米';
+                END IF;
             END IF;
         END IF;
 

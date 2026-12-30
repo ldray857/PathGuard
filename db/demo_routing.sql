@@ -30,5 +30,6 @@ BEGIN
         format('SELECT id,source,target,cost FROM sw.route_edge WHERE district=%L',$1),
         a,b,false
     ) p JOIN sw.route_vertex v ON v.district=$1 AND v.id=p.node;
+    IF line IS NULL OR public.ST_NPoints(line) < 2 THEN RETURN NULL; END IF;
     RETURN line;
 END $$;

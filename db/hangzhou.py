@@ -86,6 +86,8 @@ def relation_polygon(obj):
         if not all(v.is_empty for v in (cuts, dangles, invalid)):
             raise ValueError(f"Incomplete water relation {obj['id']}")
         rings[role] = unary_union(polygons)
+    if "outer" not in rings:
+        raise ValueError(f"Water relation {obj['id']} missing outer ring")
     return (
         rings["outer"].difference(rings["inner"])
         if "inner" in rings
@@ -118,7 +120,9 @@ def classify(group, obj):
     if group == "water":
         if tags.get("natural") == "water" or tags.get("waterway") == "riverbank":
             return "water", tags.get("water", "water")
-        return "waterway", tags["waterway"]
+        if tags.get("waterway"):
+            return "waterway", tags["waterway"]
+        return None
     if group == "poi":
         key = next((k for k in POI_KEYS if k in tags), "highway")
         return "poi", tags[key]
@@ -149,66 +153,70 @@ def prepare(folder):
     temp = out.with_suffix(".tmp")
     districts = {}
     counts = Counter()
-    with gzip.open(temp, "wt", encoding="utf8", newline="") as stream:
-        writer = csv.writer(stream)
-        for group in ("boundary", "water", "road", "poi"):
-            src = json.loads((folder / f"pg_hz_{group}.json").read_text())
-            if src.get("remark"):
-                raise ValueError(src["remark"])
-            date = src["osm3s"]["timestamp_osm_base"]
-            for obj in src["elements"]:
-                info = classify(group, obj)
-                if not info:
-                    continue
-                layer, category = info
-                tags = obj["tags"]
-                name = tags.get("name:zh") or tags.get("name")
-                shape = geometry(layer, obj)
-                if group == "boundary":
-                    if name not in DISTRICTS or name in districts or shape.is_empty:
-                        raise ValueError(f"Unexpected boundary {name}")
-                    districts[name] = shape
-                    shapely.prepare(shape)
-                for district, mask in districts.items():
-                    if layer == "boundary" and name != district:
+    try:
+        with gzip.open(temp, "wt", encoding="utf8", newline="") as stream:
+            writer = csv.writer(stream)
+            for group in ("boundary", "water", "road", "poi"):
+                src = json.loads((folder / f"pg_hz_{group}.json").read_text(encoding="utf-8"))
+                if src.get("remark"):
+                    raise ValueError(src["remark"])
+                date = src["osm3s"]["timestamp_osm_base"]
+                for obj in src["elements"]:
+                    info = classify(group, obj)
+                    if not info:
                         continue
-                    if not mask.intersects(shape):
-                        continue
-                    result = shape if mask.covers(shape) else mask.intersection(shape)
-                    if layer in ("boundary", "water"):
-                        result = MultiPolygon(list(parts(result, "Polygon")))
-                    elif layer != "poi":
-                        result = MultiLineString(list(parts(result, "LineString")))
-                    if result.is_empty:
-                        continue
-                    if not result.is_valid:
-                        raise ValueError(f"Invalid {layer} {obj['id']}")
-                    tags_json = json.dumps(
-                        {k: tags[k] for k in KEYS if k in tags}, ensure_ascii=False
-                    )
-                    writer.writerow(
-                        [
-                            layer,
-                            district,
-                            obj["type"],
-                            obj["id"],
-                            name,
-                            category,
-                            tags_json,
-                            date,
-                            shapely.to_wkb(
-                                shapely.set_srid(result, 4549),
-                                hex=True,
-                                include_srid=True,
-                            ),
-                        ]
-                    )
-                    counts[district, layer] += 1
-                    if layer == "poi":
-                        break
-    if any(counts[d, k] == 0 for d in DISTRICTS for k in LAYERS):
-        raise ValueError("Missing district or layer")
-    temp.replace(out)
+                    layer, category = info
+                    tags = obj["tags"]
+                    name = tags.get("name:zh") or tags.get("name")
+                    shape = geometry(layer, obj)
+                    if group == "boundary":
+                        if name not in DISTRICTS or name in districts or shape.is_empty:
+                            raise ValueError(f"Unexpected boundary {name}")
+                        districts[name] = shape
+                        shapely.prepare(shape)
+                    for district, mask in districts.items():
+                        if layer == "boundary" and name != district:
+                            continue
+                        if not mask.intersects(shape):
+                            continue
+                        result = shape if mask.covers(shape) else mask.intersection(shape)
+                        if layer in ("boundary", "water"):
+                            result = MultiPolygon(list(parts(result, "Polygon")))
+                        elif layer != "poi":
+                            result = MultiLineString(list(parts(result, "LineString")))
+                        if result.is_empty:
+                            continue
+                        if not result.is_valid:
+                            raise ValueError(f"Invalid {layer} {obj['id']}")
+                        tags_json = json.dumps(
+                            {k: tags[k] for k in KEYS if k in tags}, ensure_ascii=False
+                        )
+                        writer.writerow(
+                            [
+                                layer,
+                                district,
+                                obj["type"],
+                                obj["id"],
+                                name,
+                                category,
+                                tags_json,
+                                date,
+                                shapely.to_wkb(
+                                    shapely.set_srid(result, 4549),
+                                    hex=True,
+                                    include_srid=True,
+                                ),
+                            ]
+                        )
+                        counts[district, layer] += 1
+                        if layer == "poi":
+                            break
+        if any(counts[d, k] == 0 for d in DISTRICTS for k in LAYERS):
+            raise ValueError("Missing district or layer")
+        temp.replace(out)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
     print(counts)
 
 

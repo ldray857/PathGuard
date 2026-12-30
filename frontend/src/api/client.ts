@@ -1,4 +1,5 @@
 import type {
+  ActionMessageResponse,
   AlertHistoryItem,
   AlertItem,
   AppUser,
@@ -36,20 +37,35 @@ export class ApiError extends Error {
 
 let activeUserId = 202
 let demo = false
+let authVersion = 0
 let session: { uid: number; token: string; until: number } | null = null
-let pending: { uid: number; login: Promise<string> } | null = null
+let pending: { uid: number; version: number; login: Promise<string> } | null = null
 
 export async function login(uid: number, credential?: string) {
+  const version = authVersion
   const response = await fetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ user_id: uid, credential })
   })
-  if (!response.ok) throw new Error('登录失败，请核对账号和凭据')
+  if (!response.ok) {
+    let msg = '登录失败，请核对账号和凭据'
+    try {
+      const raw = await response.text()
+      if (raw) {
+        const errData = JSON.parse(raw)
+        if (typeof errData?.detail === 'string' && errData.detail) msg = errData.detail
+      }
+    } catch {
+      // keep default message
+    }
+    throw new ApiError(response.status, msg)
+  }
   const data = await response.json()
-  if (!data.demo || uid === activeUserId) {
-    demo = data.demo
-    session = { uid, token: data.access_token, until: Date.now() + data.expires_in * 1000 - 5000 }
+  const expiresIn = Number.isFinite(data?.expires_in) ? Number(data.expires_in) : 3600
+  if (version === authVersion && (!data.demo || uid === activeUserId)) {
+    demo = Boolean(data.demo)
+    session = { uid, token: data.access_token, until: Date.now() + expiresIn * 1000 - 5000 }
   }
   return data.access_token as string
 }
@@ -60,9 +76,10 @@ async function authorization(uid: number) {
     window.dispatchEvent(new Event('pg-expired'))
     throw new Error('请登录')
   }
-  if (pending?.uid === uid) return pending.login
+  if (pending?.uid === uid && pending.version === authVersion) return pending.login
+  const version = authVersion
   const promise = login(uid)
-  pending = { uid, login: promise }
+  pending = { uid, version, login: promise }
   try {
     return await promise
   } finally {
@@ -71,10 +88,18 @@ async function authorization(uid: number) {
 }
 
 export async function logout() {
+  authVersion += 1
+  const current = session
+  session = null
+  pending = null
+  if (!current) return
   try {
-    await request('/api/auth/logout', { method: 'POST' })
-  } finally {
-    session = null
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + current.token }
+    })
+  } catch {
+    // 忽略登出请求网络异常，本地会话状态已清理
   }
 }
 
@@ -94,7 +119,9 @@ export function getApiUserId(): number {
 
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
-  if (path !== '/api/health') headers.set('Authorization', 'Bearer ' + (await authorization(activeUserId)))
+  if (path !== '/api/health' && path !== '/api/auth/mode') {
+    headers.set('Authorization', 'Bearer ' + (await authorization(activeUserId)))
+  }
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
@@ -110,24 +137,26 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       if (!demo) window.dispatchEvent(new Event('pg-expired'))
     }
     let detail = `请求失败 (${res.status})`
-    try {
-      const data = await res.json()
-      if (typeof data?.detail === 'string') {
-        detail = data.detail
-      } else if (typeof data?.message === 'string') {
-        detail = data.message
-      } else if (Array.isArray(data?.detail)) {
-        detail = data.detail
-          .map((issue: { loc?: string[]; msg?: string }) =>
-            [issue.loc?.slice(1).join('.'), issue.msg].filter(Boolean).join(' · ')
-          )
-          .join('，')
-      } else if (data?.detail) {
-        detail = JSON.stringify(data.detail)
+    const raw = await res.text().catch(() => '')
+    if (raw) {
+      try {
+        const data = JSON.parse(raw)
+        if (typeof data?.detail === 'string') {
+          detail = data.detail
+        } else if (typeof data?.message === 'string') {
+          detail = data.message
+        } else if (Array.isArray(data?.detail)) {
+          detail = data.detail
+            .map((issue: { loc?: string[]; msg?: string }) =>
+              [issue.loc?.slice(1).join('.'), issue.msg].filter(Boolean).join(' · ')
+            )
+            .join('，')
+        } else if (data?.detail) {
+          detail = JSON.stringify(data.detail)
+        }
+      } catch {
+        detail = raw.slice(0, 200)
       }
-    } catch {
-      const text = await res.text().catch(() => '')
-      if (text) detail = text.slice(0, 200)
     }
     throw new ApiError(res.status, detail)
   }
@@ -135,7 +164,11 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   if (res.status === 204) {
     return undefined as T
   }
-  return (await res.json()) as T
+  const raw = await res.text()
+  if (!raw.trim()) {
+    return undefined as T
+  }
+  return JSON.parse(raw) as T
 }
 
 export interface SampleTrip {
@@ -167,7 +200,7 @@ export const api = {
   walkers: () => request<WalkerState[]>('/api/manage/walkers'),
   walkersSummary: () => request<WalkerSummaryItem[]>('/api/demo/walkers-summary'),
   simulationDemoAll: (payload: { action: 'start' | 'pause' | 'reset'; speed?: number; mixed?: boolean }) =>
-    request<{ ok: boolean; message?: string; walkers?: WalkerSummaryItem[] }>('/api/simulation/demo-all', {
+    request<ActionMessageResponse<{ walkers?: Partial<WalkerSummaryItem>[] }>>('/api/simulation/demo-all', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
@@ -181,7 +214,7 @@ export const api = {
     request('/api/manage/' + path, { method, body: body ? JSON.stringify(body) : undefined }),
   health: () => request<HealthResponse>('/api/health'),
   users: () => request<AppUser[]>('/api/users'),
-  me: (person = 2) => request<MeResponse>('/api/me?elder_id=' + person),
+  me: (person = 2) => request<MeResponse>(`/api/me?elder_id=${encodeURIComponent(String(person))}`),
   elders: () => request<ElderInfo[]>('/api/elders'),
   // The dashboard already requests alerts and tasks separately.
   elderOverview: (elderId: number) =>
@@ -221,7 +254,10 @@ export const api = {
       method: 'DELETE'
     }),
   alerts: (elderId?: number | null) => {
-    const qs = elderId ? `?elder_id=${elderId}` : ''
+    const qs =
+      elderId !== undefined && elderId !== null
+        ? `?elder_id=${encodeURIComponent(String(elderId))}`
+        : ''
     return request<AlertItem[]>(`/api/alerts${qs}`)
   },
   alertHistory: (alertId: number) => request<AlertHistoryItem[]>(`/api/alerts/${alertId}/history`),
@@ -256,7 +292,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ result })
     }),
-  simulationState: (person = 2) => request<SimulationState>('/api/simulation/state?elder_id=' + person),
+  simulationState: (person = 2) =>
+    request<SimulationState>(`/api/simulation/state?elder_id=${encodeURIComponent(String(person))}`),
   simulationControl: (payload: {
     action: 'start' | 'pause' | 'resume' | 'reset' | 'step' | 'seek' | 'scene'
     elder_id?: number
@@ -274,15 +311,15 @@ export const api = {
     ),
   hospitals: (bbox: string, zoom: number, signal?: AbortSignal) =>
     request<GeoFeatureCollection<GeoPoint, Omit<HospitalPoi, 'lon' | 'lat'>>>(
-      `/api/hospitals?bbox=${encodeURIComponent(bbox)}&zoom=${zoom}`,
+      `/api/hospitals?bbox=${encodeURIComponent(bbox)}&zoom=${encodeURIComponent(String(zoom))}`,
       signal ? { signal } : undefined
     ),
   nearestHospitals: (params: { elder_id?: number; lon?: number; lat?: number; limit?: number }) => {
     const qs = new URLSearchParams()
-    if (params.elder_id !== undefined) qs.set('elder_id', String(params.elder_id))
-    if (params.lon !== undefined) qs.set('lon', String(params.lon))
-    if (params.lat !== undefined) qs.set('lat', String(params.lat))
-    if (params.limit !== undefined) qs.set('limit', String(params.limit))
+    if (params.elder_id !== undefined && params.elder_id !== null) qs.set('elder_id', String(params.elder_id))
+    if (params.lon !== undefined && params.lon !== null) qs.set('lon', String(params.lon))
+    if (params.lat !== undefined && params.lat !== null) qs.set('lat', String(params.lat))
+    if (params.limit !== undefined && params.limit !== null) qs.set('limit', String(params.limit))
     return request<NearestHospitalsResponse>(`/api/hospitals/nearest?${qs.toString()}`)
   },
   simulationInject: (type: InjectionType, elder_id: number) =>

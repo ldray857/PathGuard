@@ -162,14 +162,16 @@ BEGIN
       WHERE eid=person AND mode=scenario;
     IF scenario>0 THEN
         SELECT min(idx) INTO first_out FROM (
-          SELECT idx,bool_and(outside_point) OVER (ORDER BY idx ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS outside
+          SELECT idx,
+                 (idx - lag(idx, 2) OVER (ORDER BY idx) = 2) AS contiguous_3,
+                 bool_and(outside_point) OVER (ORDER BY idx ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS outside
           FROM (
             SELECT p.idx,NOT bool_or(public.ST_Covers(c.geom,p.geom)) AS outside_point
             FROM sw.demo_points p JOIN sw.habit_corridor c ON c.elder_id=p.eid
              AND c.geom IS NOT NULL AND sw.fn_is_corridor_active_at(c.day_type,c.start_time,c.end_time,p.recorded_at,15)
             WHERE p.eid=person GROUP BY p.idx
           ) points
-        ) x WHERE idx>=2 AND outside;
+        ) x WHERE contiguous_3 AND outside;
     END IF;
     UPDATE sw.demo_clock SET mode=scenario,first_deviation=first_out WHERE active_eid=person;
     RETURN sw.demo_replay(0,true,NULL,person);
@@ -203,13 +205,13 @@ BEGIN
         SELECT p.user_id, p.district, p.edge_id, p.progress, p.forward, p.speed_mps, p.anchor_geom, w.on_duty
         FROM sw.demo_worker_patrol p
         JOIN sw.worker_location w USING (user_id)
-        WHERE w.on_duty = true AND NOT (p.user_id = ANY(coalesce(skip_user_ids, '{}')))
+        WHERE w.on_duty = true AND NOT coalesce(p.user_id = ANY(array_remove(skip_user_ids, NULL)), false)
         ORDER BY p.user_id
     LOOP
         SELECT * INTO cur_edge FROM sw.demo_patrol_edge WHERE edge_id = rec.edge_id;
         IF NOT FOUND THEN CONTINUE; END IF;
         must_route := ((rec.user_id % 10) IN (1, 2) AND cur_edge.is_routing_edge);
-        rem_m := greatest(0.0, rec.speed_mps * step_seconds);
+        rem_m := greatest(0.0, rec.speed_mps * coalesce(step_seconds, 0.0));
         new_prog := rec.progress;
         new_fwd := rec.forward;
         hops := 0;
@@ -232,7 +234,7 @@ BEGIN
                       CASE WHEN public.ST_Distance(public.ST_LineInterpolatePoint(cur_edge.geom, 1.0), rec.anchor_geom) > 5300.0
                            THEN public.ST_Distance(public.ST_LineInterpolatePoint(e.geom, 0.5), rec.anchor_geom)
                            ELSE 0.0 END ASC,
-                      abs(hashtext(e.edge_id::text || ':' || rec.user_id::text || ':' || hops::text)) ASC
+                      abs(hashtext(e.edge_id::text || ':' || rec.user_id::text || ':' || hops::text)::bigint) ASC
                     LIMIT 1;
                     IF FOUND THEN
                         cur_edge := next_edge;
@@ -266,7 +268,7 @@ BEGIN
                       CASE WHEN public.ST_Distance(public.ST_LineInterpolatePoint(cur_edge.geom, 0.0), rec.anchor_geom) > 5300.0
                            THEN public.ST_Distance(public.ST_LineInterpolatePoint(e.geom, 0.5), rec.anchor_geom)
                            ELSE 0.0 END ASC,
-                      abs(hashtext(e.edge_id::text || ':' || rec.user_id::text || ':' || hops::text)) ASC
+                      abs(hashtext(e.edge_id::text || ':' || rec.user_id::text || ':' || hops::text)::bigint) ASC
                     LIMIT 1;
                     IF FOUND THEN
                         cur_edge := next_edge;

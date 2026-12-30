@@ -25,7 +25,7 @@ const styles: Record<Reference, L.PathOptions> = {
   water: { color: '#0284c7', weight: 1.2, fillOpacity: 0.34 },
   waterway: { color: '#0369a1', weight: 1.7, dashArray: '4 3' },
   road: { color: '#b45309', weight: 1.4, opacity: 0.48 },
-  poi: { color: '#fff', weight: 1, fillColor: '#047857', fillOpacity: 0.92 }
+  poi: { color: '#fff', weight: 1, fillColor: '#2563A8', fillOpacity: 0.92 }
 }
 
 const ROAD_PRIORITY: Record<string, number> = {
@@ -289,6 +289,7 @@ export function attachReferences(
         onEachFeature: (feature, layer) => {
           if (base) return
           const p = feature.properties
+          if (!p) return
           const label = document.createElement('span')
           label.textContent =
             key === 'boundary' ? p.district : [p.name, p.category, p.district].filter(Boolean).join(' · ')
@@ -389,7 +390,7 @@ export function attachReferences(
     { immediate: true }
   )
   map.on('moveend', schedule)
-  map.attributionControl.addAttribution(
+  map.attributionControl?.addAttribution(
     '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors · ODbL</a>'
   )
   return () => {
@@ -397,6 +398,9 @@ export function attachReferences(
     window.clearTimeout(timer)
     map.off('moveend', schedule)
     pending.forEach((c) => c.abort())
+    pending.clear()
     groups.forEach((g) => g.remove())
+    groups.clear()
+    drawnSig.clear()
   }
 }

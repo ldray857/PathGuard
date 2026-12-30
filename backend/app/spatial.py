@@ -214,6 +214,8 @@ def compute_guidance(
     best_dist = float("inf")
     best_pt = elder_pt
     for name, line in walkways:
+        if line.is_empty:
+            continue
         dist = float(line.distance(elder_pt))
         if dist < best_dist:
             best_dist = dist

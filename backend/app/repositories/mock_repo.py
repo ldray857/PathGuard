@@ -302,7 +302,7 @@ class MockPathGuardRepository:
         self._next_history_id = 1
         self._next_task_id = 1
         self._next_event_id = 1
-        self._nearby_cache: dict[tuple[int, int], tuple[float, NearbyWorkersResponse]] = {}
+        self._nearby_cache: dict[tuple[int, int, int | None, bool], tuple[float, NearbyWorkersResponse]] = {}
 
         self.reset_runtime_state()
 
@@ -980,6 +980,7 @@ class MockPathGuardRepository:
                     self._latest_state.geom = log.geom
                     self._latest_state.battery = log.battery
                     self._latest_state.quality_flag = "valid"
+                    self._disconnected = False
                     self._pre_jump_valid_log = log
                     alert_changed_id, task_changed_id = self._append_valid_sample_and_eval(log)
                 elif new_flag == "pending":
@@ -1167,15 +1168,21 @@ class MockPathGuardRepository:
         ):
             active_task = self._build_task_out(user, active_task_raw)
 
+        circular_fence = (
+            CircularFenceOut(
+                center=metric_point_to_geojson(self._home_point),
+                radius_m=self._radius,
+                area_m2=round(self._circular_fence_area_m2, 2),
+            )
+            if (show_personal_space and user.role in ("elder", "family"))
+            else None
+        )
+
         return ElderOverviewOut(
             elder=self._build_elder_summary(elder),
             latest_state=latest_state,
             habit_corridors=corridors,
-            circular_fence=CircularFenceOut(
-                center=metric_point_to_geojson(self._home_point),
-                radius_m=self._radius,
-                area_m2=round(self._circular_fence_area_m2, 2),
-            ),
+            circular_fence=circular_fence,
             familiar_places=familiar,
             active_alert=active_alert,
             active_task=active_task,
@@ -1731,8 +1738,13 @@ class MockPathGuardRepository:
             raise HTTPException(status_code=403, detail="无权查看该老人周边网格员")
         if user.role == "elder" and user.elder_id != elder_id:
             raise HTTPException(status_code=403, detail="仅可查看本人周边网格员")
+        if user.role == "worker" and not self._is_active_assignee(user.user_id, elder_id):
+            raise HTTPException(status_code=403, detail="仅接单期间可查看该老人周边网格员")
+        if user.role == "admin":
+            raise HTTPException(status_code=403, detail="管理员无权查看老人周边位置")
 
-        cache_key = (elder_id, int(round(radius_m)))
+        can_live_loc = self._can_view_elder_latest(user, elder_id)
+        cache_key = (elder_id, int(round(radius_m)), assigned_worker_id, can_live_loc)
         now_mono = monotonic_time.monotonic()
         cached = self._nearby_cache.get(cache_key)
         if not force and cached is not None:
@@ -1744,7 +1756,7 @@ class MockPathGuardRepository:
 
         skip = [assigned_worker_id] if assigned_worker_id is not None else []
         self.tick_workers(10.0, skip_user_ids=skip)
-        origin = self._latest_state.geom or self._home_point
+        origin = (self._latest_state.geom or self._home_point) if can_live_loc else self._home_point
         elon, elat = metric_to_lonlat(float(origin.x), float(origin.y))
         items: list[NearbyWorkerItem] = []
         for uid, wloc in self._worker_locations.items():

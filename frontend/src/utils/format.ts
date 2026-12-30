@@ -13,8 +13,8 @@ export const ROLE_META: Record<
   family: {
     label: '家属',
     shortTag: '家属',
-    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
-    avatarClass: 'bg-teal-700 text-white'
+    badgeClass: 'bg-zju-50 text-zju-800 border-zju-200',
+    avatarClass: 'bg-zju-800 text-white'
   },
   worker: {
     label: '网格员',
@@ -42,8 +42,8 @@ export const RESCUE_PHASE_META: Record<
   },
   escorting_home: {
     label: '正在护送回家',
-    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-200',
-    dotClass: 'bg-emerald-500'
+    badgeClass: 'bg-zju-100 text-zju-900 border-zju-200',
+    dotClass: 'bg-zju-600'
   },
   taxi_to_hospital: {
     label: '打车送医中',
@@ -52,8 +52,8 @@ export const RESCUE_PHASE_META: Record<
   },
   completed_home: {
     label: '已护送回家',
-    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-    dotClass: 'bg-emerald-600'
+    badgeClass: 'bg-zju-50 text-zju-800 border-zju-200',
+    dotClass: 'bg-zju-800'
   },
   arrived_hospital: {
     label: '已抵达医院',
@@ -104,7 +104,7 @@ export const ALERT_LEVEL_META: Record<
 }
 
 export const QUALITY_META: Record<QualityFlag, { label: string; color: string; badgeClass: string }> = {
-  valid: { label: '有效', color: '#0F5C78', badgeClass: 'bg-sky-50 text-sky-800 border-sky-200' },
+  valid: { label: '有效', color: '#003F88', badgeClass: 'bg-zju-50 text-zju-800 border-zju-200' },
   pending: { label: '待核', color: '#D97706', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
   drift: { label: '漂移', color: '#7C3AED', badgeClass: 'bg-violet-50 text-violet-800 border-violet-200' }
 }
@@ -219,13 +219,13 @@ export function formatDateTimeCompact(iso: string | null | undefined): string {
 }
 
 export function formatMeters(m: number | null | undefined): string {
-  if (m === null || m === undefined || Number.isNaN(m)) return '--'
+  if (m === null || m === undefined || !Number.isFinite(m)) return '--'
   if (m >= 1000) return `${(m / 1000).toFixed(2)} km`
   return `${Math.round(m)} m`
 }
 
 export function formatEta(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || Number.isNaN(seconds) || seconds < 0) return '--'
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '--'
   if (seconds < 60) return `${Math.max(1, Math.round(seconds))} 秒`
   const mins = Math.floor(seconds / 60)
   const rem = Math.round(seconds % 60)
@@ -233,25 +233,41 @@ export function formatEta(seconds: number | null | undefined): string {
 }
 
 export function formatAreaWan(m2: number | null | undefined): string {
-  if (m2 === null || m2 === undefined || Number.isNaN(m2)) return '--'
+  if (m2 === null || m2 === undefined || !Number.isFinite(m2)) return '--'
   if (m2 >= 10000) return `${(m2 / 10000).toFixed(2)} 万 m²`
   return `${Math.round(m2).toLocaleString('zh-CN')} m²`
 }
 
-export function formatCoord(lon: number, lat: number): string {
+export function formatCoord(lon: number | null | undefined, lat: number | null | undefined): string {
+  if (lon === null || lon === undefined || lat === null || lat === undefined) return '--'
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return '--'
   return `${lon.toFixed(5)}, ${lat.toFixed(5)}`
 }
 
 export function parseFenceCenter(fence: CircularFence | null): [number, number] | null {
   if (!fence?.center) return null
   const c = fence.center
-  if (Array.isArray(c) && c.length >= 2) {
+  if (Array.isArray(c) && c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1])) {
     return [c[1], c[0]]
   }
-  if (typeof c === 'object' && 'type' in c && c.type === 'Point' && Array.isArray(c.coordinates)) {
+  if (
+    typeof c === 'object' &&
+    'type' in c &&
+    c.type === 'Point' &&
+    Array.isArray(c.coordinates) &&
+    c.coordinates.length >= 2 &&
+    Number.isFinite(c.coordinates[0]) &&
+    Number.isFinite(c.coordinates[1])
+  ) {
     return [c.coordinates[1], c.coordinates[0]]
   }
-  if (typeof c === 'object' && 'lon' in c && 'lat' in c) {
+  if (
+    typeof c === 'object' &&
+    'lon' in c &&
+    'lat' in c &&
+    Number.isFinite(c.lon) &&
+    Number.isFinite(c.lat)
+  ) {
     return [c.lat, c.lon]
   }
   return null
@@ -260,6 +276,15 @@ export function parseFenceCenter(fence: CircularFence | null): [number, number] 
 export function pointToLatLng(
   geom: { type: 'Point'; coordinates: [number, number] } | null | undefined
 ): [number, number] | null {
-  if (!geom || geom.type !== 'Point' || !Array.isArray(geom.coordinates)) return null
+  if (
+    !geom ||
+    geom.type !== 'Point' ||
+    !Array.isArray(geom.coordinates) ||
+    geom.coordinates.length < 2 ||
+    !Number.isFinite(geom.coordinates[0]) ||
+    !Number.isFinite(geom.coordinates[1])
+  ) {
+    return null
+  }
   return [geom.coordinates[1], geom.coordinates[0]]
 }

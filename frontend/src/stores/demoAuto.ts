@@ -43,23 +43,24 @@ export const useDemoAutoStore = defineStore('demoAuto', () => {
     stageDetail.value = detail
   }
 
-  async function sleep(ms: number, id: number): Promise<boolean> {
+  async function sleep(ms: number, id: number, actorId: number): Promise<boolean> {
     const step = 200
     let elapsed = 0
     while (elapsed < ms) {
-      if (id !== runId.value) return false
+      if (id !== runId.value || store.currentUserId !== actorId) return false
       if (!paused.value) {
         elapsed += step
       }
       await new Promise((r) => window.setTimeout(r, step))
     }
-    return id === runId.value
+    return id === runId.value && store.currentUserId === actorId
   }
 
   function stop() {
     runId.value += 1
     mode.value = 'idle'
     paused.value = false
+    targetElderId.value = null
     stageIndex.value = 0
     stageTotal.value = 0
     stageLabel.value = ''
@@ -80,49 +81,76 @@ export const useDemoAutoStore = defineStore('demoAuto', () => {
   async function startSingleSequence(elderId?: number) {
     stop()
     const id = ++runId.value
+    const actorId = store.currentUserId
     const eid = elderId ?? store.selectedElderId
     targetElderId.value = eid
     mode.value = 'single'
     paused.value = false
     store.showAll = false
 
+    const stillActive = () => id === runId.value && store.currentUserId === actorId
+
     try {
       setStage(1, 3, '日常出行', '沿着常走路线正常行驶，周边 5km 网格员沿路网巡逻')
-      await store.chooseScene(eid, 0)
-      if (id !== runId.value) return
+      const ok1 = await store.chooseScene(eid, 0)
+      if (!stillActive()) return
+      if (!ok1) {
+        stop()
+        return
+      }
       await store.controlSim('start', { speed: 30 })
+      if (!stillActive()) return
       void store.refreshNearbyWorkers(true)
-      if (!(await sleep(5500, id))) return
+      if (!(await sleep(5500, id, actorId))) {
+        if (id === runId.value) stop()
+        return
+      }
 
       setStage(2, 3, '走错路 · 普通求助', '偏离日常路线后发起普通求助，网格员赶往并护送回家')
-      await store.chooseScene(eid, 1)
-      if (id !== runId.value) return
+      const ok2 = await store.chooseScene(eid, 1)
+      if (!stillActive()) return
+      if (!ok2) {
+        stop()
+        return
+      }
       const devIndex = Math.max(8, (store.simState?.first_deviation ?? 12) + 4)
       await store.controlSim('seek', { index: devIndex })
-      if (id !== runId.value) return
+      if (!stillActive()) return
       await store.injectEvent('assist')
-      if (id !== runId.value) return
+      if (!stillActive()) return
       await store.controlSim('start', { speed: 30 })
-      if (!(await sleep(11000, id))) return
+      if (!(await sleep(11000, id, actorId))) {
+        if (id === runId.value) stop()
+        return
+      }
 
       setStage(3, 3, 'SOS 紧急送医', '触发 SOS 求助，网格员汇合后打车前往最近综合/中医院')
-      await store.chooseScene(eid, 2)
-      if (id !== runId.value) return
+      const ok3 = await store.chooseScene(eid, 2)
+      if (!stillActive()) return
+      if (!ok3) {
+        stop()
+        return
+      }
       const stayIndex = Math.max(10, Math.min((store.simState?.total_points ?? 40) - 8, 28))
       await store.controlSim('seek', { index: stayIndex })
-      if (id !== runId.value) return
+      if (!stillActive()) return
       await store.injectEvent('sos')
-      if (id !== runId.value) return
+      if (!stillActive()) return
       await store.controlSim('start', { speed: 30 })
-      if (!(await sleep(12000, id))) return
+      if (!(await sleep(12000, id, actorId))) {
+        if (id === runId.value) stop()
+        return
+      }
 
-      if (id === runId.value) {
+      if (stillActive()) {
         store.notify('单老人自动演示已完成', 'success')
         stop()
       }
     } catch (e) {
       if (id === runId.value) {
-        store.notify(e instanceof Error ? e.message : '自动演示中断', 'error')
+        if (store.currentUserId === actorId) {
+          store.notify(e instanceof Error ? e.message : '自动演示中断', 'error')
+        }
         stop()
       }
     }
@@ -135,27 +163,33 @@ export const useDemoAutoStore = defineStore('demoAuto', () => {
   async function startFleetConcurrent() {
     stop()
     const id = ++runId.value
+    const actorId = store.currentUserId
     mode.value = 'fleet'
     paused.value = false
     setStage(1, 2, '启动四人并发', '为四位老人分配日常、走错路、停留、徘徊四种场景并启动')
 
     try {
       const res = await api.simulationDemoAll({ action: 'start', speed: 25, mixed: true })
-      if (id !== runId.value) return
-      if (Array.isArray(res.walkers)) {
-        store.walkersSummary = res.walkers
+      if (id !== runId.value || store.currentUserId !== actorId) {
+        if (id === runId.value) stop()
+        return
       }
       if (store.currentRole === 'admin') {
         store.showAll = true
       }
+      await store.refreshWalkersSummary()
+      if (id !== runId.value || store.currentUserId !== actorId) return
       await store.refreshWalkers()
       await store.refreshDynamicData(true)
       void store.refreshNearbyWorkers(true)
+      if (id !== runId.value || store.currentUserId !== actorId) return
       setStage(2, 2, '四人并发运行中', '4 位老人同步回放，网格员沿实际陆地路网巡逻')
       store.notify(res.message || '四人并发演示已启动', 'success')
     } catch (e) {
       if (id === runId.value) {
-        store.notify(e instanceof Error ? e.message : '四人并发启动失败', 'error')
+        if (store.currentUserId === actorId) {
+          store.notify(e instanceof Error ? e.message : '四人并发启动失败', 'error')
+        }
         stop()
       }
     }
