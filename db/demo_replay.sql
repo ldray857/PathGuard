@@ -145,4 +145,78 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION sw.demo_replay(integer,boolean,text,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sw.demo_replay(integer,boolean,text,integer) TO sw_backend;
+
+-- 救助阶段直接推进老人真实位置并同步时钟（避免触发原路线的漂移/偏离误报）。
+CREATE FUNCTION sw.demo_set_elder_pos(person integer, lon float8, lat float8, step_seconds double precision DEFAULT 10.0)
+RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,sw,pg_temp AS $$
+DECLARE
+    new_ts timestamptz;
+    new_geom public.geometry(Point,4549);
+BEGIN
+    SELECT sim_time + make_interval(secs => greatest(0.0, step_seconds))
+    INTO STRICT new_ts FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
+    new_geom := public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint(lon, lat), 4326), 4549);
+    UPDATE sw.demo_clock SET sim_time = new_ts, offline = false WHERE active_eid = person;
+    INSERT INTO sw.elder_latest_state(elder_id, last_reported_at, last_valid_at, geom, battery, quality_flag)
+    VALUES (person, new_ts, new_ts, new_geom, 90, 'valid')
+    ON CONFLICT (elder_id) DO UPDATE SET
+        last_reported_at = excluded.last_reported_at,
+        last_valid_at = excluded.last_valid_at,
+        geom = excluded.geom,
+        quality_flag = 'valid';
+    RETURN new_ts;
+END $$;
+REVOKE ALL ON FUNCTION sw.demo_set_elder_pos(integer, float8, float8, double precision) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sw.demo_set_elder_pos(integer, float8, float8, double precision) TO sw_backend;
+
+-- 救助阶段更新指派网格员位置。
+CREATE FUNCTION sw.demo_set_worker_pos(p_user_id bigint, lon float8, lat float8)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,sw,pg_temp AS $$
+DECLARE
+    now_ts timestamptz := coalesce(sw.business_time(), transaction_timestamp());
+    new_geom public.geometry(Point,4549);
+BEGIN
+    new_geom := public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint(lon, lat), 4326), 4549);
+    UPDATE sw.worker_location SET geom = new_geom, recorded_at = now_ts WHERE user_id = p_user_id;
+END $$;
+REVOKE ALL ON FUNCTION sw.demo_set_worker_pos(bigint, float8, float8) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sw.demo_set_worker_pos(bigint, float8, float8) TO sw_backend;
+
+-- 触发普通协助求助（1-2 级告警并派单，不强制打车送医）。
+CREATE FUNCTION sw.demo_trigger_assist(person integer)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,sw,pg_temp AS $$
+DECLARE
+    v_ts timestamptz;
+    v_geom public.geometry(Point,4549);
+    v_alert_id bigint;
+    v_task_id bigint;
+    v_elder_uid bigint;
+    v_reason text[];
+BEGIN
+    SELECT sim_time INTO STRICT v_ts FROM sw.demo_clock WHERE active_eid=person;
+    SELECT geom INTO v_geom FROM sw.elder_latest_state WHERE elder_id=person;
+    SELECT user_id INTO STRICT v_elder_uid FROM sw.elder WHERE elder_id=person;
+    SELECT alert_id, reason INTO v_alert_id, v_reason FROM sw.alert WHERE elder_id=person AND status='open';
+    IF v_alert_id IS NULL THEN
+        INSERT INTO sw.alert(elder_id, geom, level, reason, status, created_at, updated_at)
+        VALUES (person, v_geom, 2, ARRAY['assist'], 'open', v_ts, v_ts)
+        RETURNING alert_id INTO v_alert_id;
+        INSERT INTO sw.alert_history(alert_id, changed_at, level, reason, action, actor_id, note)
+        VALUES (v_alert_id, v_ts, 2, ARRAY['assist'], 'triggered', v_elder_uid, '老人发起普通求助');
+    ELSE
+        IF NOT ('assist' = ANY(v_reason)) THEN
+            UPDATE sw.alert SET reason = array_append(reason, 'assist'), level = greatest(level, 2), updated_at = v_ts
+            WHERE alert_id = v_alert_id;
+            INSERT INTO sw.alert_history(alert_id, changed_at, level, reason, action, actor_id, note)
+            VALUES (v_alert_id, v_ts, 2, array_append(v_reason, 'assist'), 'updated', v_elder_uid, '老人补充发起普通求助');
+        END IF;
+    END IF;
+    SELECT task_id INTO v_task_id FROM sw.assist_task WHERE alert_id=v_alert_id AND end_time IS NULL;
+    IF v_task_id IS NULL THEN
+        v_task_id := sw.fn_create_assist_task_internal(v_alert_id, v_elder_uid, v_ts, 2);
+    END IF;
+    RETURN jsonb_build_object('alert_id', v_alert_id, 'task_id', v_task_id);
+END $$;
+REVOKE ALL ON FUNCTION sw.demo_trigger_assist(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sw.demo_trigger_assist(integer) TO sw_backend;
 COMMIT;

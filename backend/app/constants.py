@@ -49,7 +49,7 @@ SIM_TOTAL_POINTS = 183
 SIM_DEFAULT_SPEED = 30.0
 
 # 演示用户编号与角色映射
-DEFAULT_USER_ID = 201
+DEFAULT_USER_ID = 202
 DEMO_ELDER_ID = 2
 DEMO_DEVICE_ID = 1002
 DEMO_COMMUNITY = "拱墅区"
@@ -58,7 +58,6 @@ ROLE_TO_PG_ROLE: dict[str, str] = {
     "elder": "sw_elder",
     "family": "sw_family",
     "worker": "sw_worker",
-    "doctor": "sw_doctor",
     "admin": "sw_admin",
 }
 
@@ -67,3 +66,11 @@ VALID_DAY_TYPES = frozenset({"daily", "weekday", "weekend"})
 
 # 候选网格员派单数量
 TASK_CANDIDATE_COUNT = 2
+
+# 周边网格员动态查询与救援演示参数
+NEARBY_REFRESH_SECONDS = 30
+DEFAULT_NEARBY_RADIUS_M = 5000.0
+WORKER_APPROACH_SPEED_MPS = 9.0
+ESCORT_WALK_SPEED_MPS = 2.5
+TAXI_SPEED_MPS = 12.0
+RESCUE_ARRIVE_RADIUS_M = 35.0

@@ -14,7 +14,7 @@ from tests.conftest import sign_demo_request
 async def test_simulation_privacy(async_client: AsyncClient, app):
     await async_client.post("/api/simulation/control", json={"action": "seek", "index": 108})
     assert "distance_to_home_m" not in app.state.container.simulator.public_progress()
-    for uid in ("311", "401", "501"):
+    for uid in ("311", "501"):
         headers = {"X-User-Id": uid}
         r = await async_client.get("/api/simulation/state", headers=headers)
         assert r.json()["distance_to_home_m"] is None
@@ -31,8 +31,75 @@ async def test_demo_replay():
         app.router.lifespan_context(app),
         AsyncClient(event_hooks={"request":[sign_demo_request]},transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
-        assert (await client.get("/api/manage/osm/road",headers={"X-User-Id":"401"})).status_code==403
-        schedules=(await client.get("/api/elders/5/corridors")).json()
+        # 断言 201 不存在、4 位家属各自严格隔离、admin/demo-all 正常、28 名网格员全程陆地道路巡逻
+        all_users = (await client.get("/api/users")).json()
+        assert all(u["user_id"] != 201 for u in all_users)
+        assert all(u["switchable"] is (u["role"] != "worker") for u in all_users)
+        for eid in (2, 3, 4, 5):
+            fam = {"X-User-Id": str(200 + eid)}
+            elders_visible = (await client.get("/api/elders", headers=fam)).json()
+            assert [e["elder_id"] for e in elders_visible] == [eid]
+            ws = (await client.get("/api/demo/walkers-summary", headers=fam)).json()
+            assert [w["elder_id"] for w in ws] == [eid]
+            other = 3 if eid == 2 else 2
+            assert (await client.get(f"/api/elders/{other}/tracks", headers=fam)).status_code == 403
+        admin_ws = (await client.get("/api/demo/walkers-summary", headers={"X-User-Id": "501"})).json()
+        assert [w["elder_id"] for w in admin_ws] == [2, 3, 4, 5]
+
+        # SQL 实测：初始时刻与推进 30 步后，全部 28 名网格员 0 人落水、28/28 紧贴真实道路 <= 2m
+        repo = app.state.container.repo
+        async def check_workers_on_land_roads(stage: str) -> None:
+            fam_user = await repo.lookup_user(202)
+            assert fam_user is not None
+            async with repo.scoped_cursor(fam_user) as cur:
+                await cur.execute(
+                    """
+                    SELECT count(*) AS cnt FROM sw.worker_location wl
+                    WHERE EXISTS (SELECT 1 FROM hangzhou_osm.water w WHERE public.ST_Covers(w.geom, wl.geom))
+                    """
+                )
+                water_hits = (await cur.fetchone())["cnt"]
+                await cur.execute(
+                    """
+                    SELECT count(*) AS cnt FROM sw.worker_location wl
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM hangzhou_osm.road r
+                        WHERE public.ST_DWithin(r.geom, wl.geom, 2.0)
+                    )
+                    """
+                )
+                off_road = (await cur.fetchone())["cnt"]
+                await cur.execute("SELECT count(*) AS cnt FROM sw.worker_location")
+                total_w = (await cur.fetchone())["cnt"]
+            assert total_w == 28, (stage, total_w)
+            assert water_hits == 0, (stage, "water_hits", water_hits)
+            assert off_road == 0, (stage, "off_road", off_road)
+
+        await check_workers_on_land_roads("initial")
+        async with repo.pool.connection() as conn:
+            for _ in range(30):
+                await conn.execute("SELECT sw.demo_tick_workers(10.0, '{}')")
+        await check_workers_on_land_roads("after_30_ticks")
+
+        # 验证 demo-all 可并发启动与重置四位老人
+        demo_all = await client.post("/api/simulation/demo-all", json={"action": "start", "speed": 60, "mixed": True})
+        assert demo_all.status_code == 200 and len(demo_all.json()["data"]["walkers"]) == 4
+        demo_rst = await client.post("/api/simulation/demo-all", json={"action": "reset"})
+        assert demo_rst.status_code == 200
+
+        assert (await client.get("/api/elders/2/tracks", headers={"X-User-Id": "501"})).status_code == 403
+        # 医院 POI 缩放分级与最近医院
+        h_low = await client.get("/api/hospitals?bbox=120.1,30.2,120.2,30.35&zoom=12")
+        assert h_low.status_code == 200 and h_low.json()["features"] == []
+        h_high = await client.get("/api/hospitals?bbox=120.1,30.2,120.2,30.35&zoom=14")
+        assert h_high.status_code == 200 and len(h_high.json()["features"]) >= 5
+        h_near = await client.get("/api/hospitals/nearest?elder_id=2&limit=3")
+        assert h_near.status_code == 200 and len(h_near.json()["hospitals"]) == 3
+        # 5km 周边网格员动态接口
+        nw = await client.get("/api/elders/2/nearby-workers?radius_m=5000&force=true")
+        assert nw.status_code == 200 and len(nw.json()["workers"]) >= 4
+        assert all(w["distance_m"] <= 5000.0 for w in nw.json()["workers"])
+        schedules=(await client.get("/api/elders/5/corridors", headers={"X-User-Id": "205"})).json()
         assert len(schedules)==2 and all(row["area_m2"]>0 for row in schedules)
         assert len((await client.get("/api/map/layers")).json()["danger_zones"]["features"])==8
         for layer in ("road", "water", "waterway", "poi", "boundary"):
@@ -47,14 +114,26 @@ async def test_demo_replay():
                 assert all(120.1188 <= f["geometry"]["coordinates"][0] <= 120.1468 for f in features)
         assert (await client.get("/api/manage/osm/road?west=119")).status_code == 422
         assert (await client.get("/api/manage/osm/location_log")).status_code == 422
+        for z in (10, 11, 12, 13, 14):
+            for layer in ("boundary", "water", "waterway", "road", "poi"):
+                r = await client.get(f"/api/manage/osm/{layer}?west=119.5&south=29.8&east=121.0&north=30.8&zoom={z}")
+                r.raise_for_status()
+                assert r.json()["features"], (layer, z)
+        wide = await client.get("/api/manage/osm/road?west=80&south=10&east=150&north=50&zoom=4")
+        wide.raise_for_status()
+        assert wide.json()["features"]
+        outside = await client.get("/api/manage/osm/road?west=121.4&south=31.0&east=121.8&north=31.4&zoom=11")
+        outside.raise_for_status()
+        assert outside.json()["features"] == []
 
         async def control(action, **params):
-            result = await client.post("/api/simulation/control", json={"action": action, **params})
+            uid = str(200 + int(params.get("elder_id", 2)))
+            result = await client.post("/api/simulation/control", headers={"X-User-Id": uid}, json={"action": action, **params})
             result.raise_for_status()
             return result.json()
 
         async def points():
-            r = await client.get("/api/elders/2/tracks?trip_id=6")
+            r = await client.get("/api/elders/2/tracks?trip_id=6", headers={"X-User-Id": "202"})
             return r.json()["summary"]["total_points"]
 
         assert (await client.get("/api/simulation/state?elder_id=1")).status_code == 404
@@ -63,14 +142,15 @@ async def test_demo_replay():
         await control("reset",elder_id=2)
         people = range(2,6)
         async def state_for(eid):
-            return (await client.get(f"/api/simulation/state?elder_id={eid}")).json()
+            return (await client.get(f"/api/simulation/state?elder_id={eid}", headers={"X-User-Id": str(200 + eid)})).json()
 
         await asyncio.gather(*(control("start",elder_id=eid,speed=60) for eid in people))
         async with asyncio.timeout(10):
             while min(s["current_index"] for s in await asyncio.gather(*(state_for(i) for i in people))) < 2:
                 await asyncio.sleep(0.1)
-        live = (await client.get("/api/manage/walkers")).json()
+        live = (await client.get("/api/manage/walkers", headers={"X-User-Id": "501"})).json()
         assert len([w for w in live if w["point"] and w["status"]=="running"]) == 4
+        assert len((await client.get("/api/manage/walkers", headers={"X-User-Id": "202"})).json()) == 1
         assert (await client.get("/api/manage/walkers",headers={"X-User-Id":"311"})).status_code==403
         frozen = await control("pause",elder_id=2)
         await control("reset",elder_id=3)
@@ -84,7 +164,8 @@ async def test_demo_replay():
             assert (await control("pause",elder_id=eid))["current_index"]>2
 
         for eid in people:
-            samples = (await client.get(f"/api/manage/trips/{eid}")).json()
+            fam_h = {"X-User-Id": str(200 + eid)}
+            samples = (await client.get(f"/api/manage/trips/{eid}", headers=fam_h)).json()
             assert len(samples)==(20 if eid==5 else 15) and len({t["meters"] for t in samples})>=3
             assert len({t["started_at"] for t in samples})==len(samples)
             for mode in range(4):
@@ -97,10 +178,10 @@ async def test_demo_replay():
                 assert end["active_alert_level"] == (min(mode,2) or None), (eid, mode, end)
                 assert end["distance_to_danger_m"] is not None
                 if mode==3:
-                    open_alert=(await client.get(f"/api/alerts?elder_id={eid}")).json()[0]
+                    open_alert=(await client.get(f"/api/alerts?elder_id={eid}", headers=fam_h)).json()[0]
                     assert "wandering" in open_alert["reason"]
                 assert end["status"] == "finished"
-                tracks = (await client.get(f"/api/elders/{eid}/tracks?trip_id=6")).json()
+                tracks = (await client.get(f"/api/elders/{eid}/tracks?trip_id=6", headers=fam_h)).json()
                 fixes = [f["properties"] for f in tracks["points"]["features"]]
                 summary = tracks["summary"]
                 assert fixes[0]["speed_mps"] is None and fixes[1]["speed_mps"] > 0
@@ -109,7 +190,7 @@ async def test_demo_replay():
                 assert summary["outside_circle_count"] == sum(
                     p["in_circular_fence"] is False and p["quality_flag"] == "valid" for p in fixes
                 )
-                fence = (await client.get(f"/api/elders/{eid}/overview")).json()["circular_fence"]
+                fence = (await client.get(f"/api/elders/{eid}/overview", headers=fam_h)).json()["circular_fence"]
                 assert fence["radius_m"] > 615
                 assert fence["area_m2"] == pytest.approx(end["circular_fence_area_m2"], abs=0.01)
                 if not mode:
@@ -117,7 +198,7 @@ async def test_demo_replay():
                 elif eid == 3:
                     assert summary["outside_circle_count"] > 0
                 if mode == 1:
-                    recovered = await client.post("/api/simulation/inject", json={"type": "return_corridor", "elder_id": eid})
+                    recovered = await client.post("/api/simulation/inject", headers=fam_h, json={"type": "return_corridor", "elder_id": eid})
                     assert recovered.json()["data"]["in_corridor"] is True
                     assert recovered.json()["data"]["active_alert_level"] is None
             other = {"X-User-Id": "103" if eid == 2 else "102"}
@@ -125,20 +206,21 @@ async def test_demo_replay():
             assert (await client.post("/api/simulation/inject", headers=other, json={"type": "sos","elder_id":eid})).status_code == 403
             owner = {"X-User-Id": str(100+eid)}
             response = await client.post("/api/simulation/inject", headers=owner, json={"type": "sos","elder_id":eid})
+            await control("pause", elder_id=eid)
             assert response.json()["data"]["active_alert_level"] == 3
-            tasks = (await client.get("/api/tasks")).json()
-            assert {t["elder_id"] for t in tasks} == set(range(2,eid+1))
-            tasks = [t for t in tasks if t["elder_id"] == eid]
+            assert response.json()["data"]["rescue"]["destination_type"] == "hospital"
+            tasks = (await client.get("/api/tasks", headers=fam_h)).json()
+            assert [t["elder_id"] for t in tasks] == [eid]
             assert len(tasks[0]["candidate_ids"]) == 2
             assert all((uid-300)//10 == eid-1 for uid in tasks[0]["candidate_ids"])
-            events = (await client.get(f"/api/alerts/{tasks[0]['alert_id']}/history")).json()
+            events = (await client.get(f"/api/alerts/{tasks[0]['alert_id']}/history", headers=fam_h)).json()
             note = next(ev["note"] for ev in events if ev["action"] == "assist_dispatched")
             if os.getenv("PATHGUARD_ROUTING") == "1":
                 assert "路网估距" in note, (eid, note)
             elif os.getenv("PATHGUARD_ROUTING") == "0":
                 assert "直线距离" in note
-            assert (await client.post(f"/api/tasks/{tasks[0]['task_id']}/concurrent-accept-demo")).status_code == 200
-            assigned = next(t for t in (await client.get("/api/tasks")).json() if t["elder_id"] == eid)
+            assert (await client.post(f"/api/tasks/{tasks[0]['task_id']}/concurrent-accept-demo", headers=fam_h)).status_code == 200
+            assigned = next(t for t in (await client.get("/api/tasks", headers=fam_h)).json() if t["elder_id"] == eid)
             for uid in assigned["candidate_ids"]:
                 result = await client.get("/api/tasks", headers={"X-User-Id": str(uid)})
                 item = next(t for t in result.json() if t["task_id"] == assigned["task_id"])
@@ -153,8 +235,9 @@ async def test_demo_replay():
                     elif os.getenv("PATHGUARD_ROUTING") == "0":
                         assert guide["walk_path"] is None
         await control("reset",elder_id=2)
-        assert {t["elder_id"] for t in (await client.get("/api/tasks")).json()} == {3,4,5}
+        assert not (await client.get("/api/tasks", headers={"X-User-Id": "202"})).json()
         for eid in (3,4,5):
+            assert len((await client.get("/api/tasks", headers={"X-User-Id": str(200 + eid)})).json()) == 1
             assert (await state_for(eid))["active_alert_level"] == 3
             await control("reset",elder_id=eid)
         await control("scene", elder_id=2)
@@ -168,6 +251,7 @@ async def test_demo_replay():
         end = scenario["total_points"] - 1
         assert (await control("seek", index=end))["active_alert_level"] == 2
         state = (await client.post("/api/simulation/inject", json={"type":"sos"})).json()["data"]
+        await control("pause")
         assert state["active_alert_level"] == 3
         overview = (await client.get("/api/elders/2/overview")).json()
         assert overview["latest_state"]["offline"] is False
@@ -199,6 +283,18 @@ async def test_demo_replay():
         responses = await asyncio.gather(client.post(dispatch), client.post(dispatch))
         assert sorted(r.status_code for r in responses) == [200, 409]
         assert len((await client.get("/api/tasks")).json()) == 1
+        # 发起求助后进入动态救援接管，resume 不再沿原轨迹推进到第 52 点。
+        st_rescue = await state_for(2)
+        assert st_rescue["rescue"]["phase"] == "waiting_worker"
+        assert st_rescue["rescue"]["destination_type"] == "home"
+        await control("resume", speed=120)
+        await asyncio.sleep(0.25)
+        assert await points() == 51
+        assert (await state_for(2))["rescue"]["phase"] in ("waiting_worker", "escorting_home", "completed_home")
+        await control("pause")
+        # seek 重置救援状态后恢复原路线回放。
+        cleared = await control("seek", index=50)
+        assert cleared["rescue"]["phase"] == "none"
         await control("resume", speed=120)
         async with asyncio.timeout(5):
             while await points() <= 51:
@@ -213,6 +309,8 @@ async def test_demo_replay():
         async def inject(kind):
             response = await client.post("/api/simulation/inject", json={"type": kind})
             response.raise_for_status()
+            if kind in ("assist", "sos", "fall"):
+                await control("pause")
             return response.json()["data"]
 
         await control("reset")
@@ -239,7 +337,7 @@ async def test_demo_replay():
         state = await inject("sos")
         assert await points() == 109
         assert (
-            await client.post("/api/simulation/inject", json={"type": "fall"}, headers={"X-User-Id": "401"})
+            await client.post("/api/simulation/inject", json={"type": "fall"}, headers={"X-User-Id": "501"})
         ).status_code == 403
 
         # 暂停时接单、反馈与关闭均应落在 08:18。
@@ -260,6 +358,7 @@ async def test_demo_replay():
 
         admin = {"X-User-Id": "501"}
         assert (await client.get("/api/manage/trips/2", headers=admin)).status_code == 403
+        assert len((await client.get("/api/manage/trips/3", headers={"X-User-Id": "202"})).json()) == 0
         trips = (await client.get("/api/manage/trips/2")).json()
         assert len(trips) == 15
         samples = [r["trip_id"] for r in trips]
@@ -287,12 +386,12 @@ async def test_demo_replay():
 
         async def corridor_versions():
             repo = app.state.container.repo
-            async with repo.scoped_cursor(await repo.lookup_user(201)) as cur:
+            async with repo.scoped_cursor(await repo.lookup_user(202)) as cur:
                 await cur.execute("SELECT elder_id, string_agg(xmin::text,',' ORDER BY corridor_id) AS version FROM sw.habit_corridor GROUP BY elder_id ORDER BY elder_id")
                 return {r["elder_id"]: r["version"] for r in await cur.fetchall()}
 
         versions = await corridor_versions()
-        assert len(versions) == 4
+        assert list(versions.keys()) == [2]
         assert (await client.post("/api/manage/zones", json=zone)).status_code == 403
         (await client.post("/api/manage/zones", headers=admin, json=zone)).raise_for_status()
         assert await area() < before
@@ -309,14 +408,15 @@ async def test_demo_replay():
         assert not (await client.get("/api/tasks", headers=worker)).json()
         task = (await client.get("/api/tasks")).json()[0]
         race = await client.post(f"/api/tasks/{task['task_id']}/concurrent-accept-demo")
-        assert sorted(item["user_id"] for item in race.json()["results"]) == sorted({311,312,313} - {int(worker["X-User-Id"])})
+        assert all(item["user_id"] in range(311, 318) and item["user_id"] != int(worker["X-User-Id"]) for item in race.json()["results"])
+        assert len(race.json()["results"]) == 2
         scope = "/api/elders/2/access"
         elder = {"X-User-Id": "102"}
         (
             await client.post(
                 scope,
                 headers=elder,
-                json={"user_id": 201, "scope": "location", "valid_until": "2026-12-28T08:18:10+08:00"},
+                json={"user_id": 202, "scope": "location", "valid_until": "2026-12-28T08:18:10+08:00"},
             )
         ).raise_for_status()
         assert (await client.get("/api/elders/2/tracks")).status_code == 200

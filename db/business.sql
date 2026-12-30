@@ -38,8 +38,7 @@ GRANT EXECUTE ON FUNCTION sw.account_directory(bigint),sw.offline_ids() TO sw_ba
 CREATE FUNCTION sw.validate_scope() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,sw,pg_temp AS $$
 BEGIN
- IF NOT EXISTS (SELECT FROM sw.app_user WHERE user_id=NEW.user_id
-   AND role=CASE WHEN NEW.scope='health' THEN 'doctor' ELSE 'family' END)
+ IF NOT EXISTS (SELECT FROM sw.app_user WHERE user_id=NEW.user_id AND role='family')
  THEN RAISE check_violation USING MESSAGE='授权对象与范围不符'; END IF;
  RETURN NEW;
 END $$;

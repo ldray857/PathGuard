@@ -31,7 +31,6 @@ const roles: Record<UserRole, string> = {
   family: '家属',
   elder: '老人',
   worker: '网格员',
-  doctor: '医生',
   admin: '管理员'
 }
 const editing = ref<number>(),
@@ -136,7 +135,7 @@ const visible = computed(() => users.value.filter((u) => !filter.value || u.role
         /></label>
         <label>姓名<input v-model.trim="name" required /></label
         ><label>社区<input v-model.trim="community" required /></label>
-        <small>正式账号需要在服务端另行配置登录凭据。</small>
+        <small>新增账号后需在服务端配置登录凭据。</small>
       </template>
       <template v-else-if="mode === 'bindings'">
         <template v-if="!editing"

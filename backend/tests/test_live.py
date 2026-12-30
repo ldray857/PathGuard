@@ -17,9 +17,9 @@ async def test_session_boundary():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         assert (await c.get("/api/me", headers={"X-User-Id": "501"})).status_code == 401
         assert (await c.get("/api/stream?user_id=501")).status_code == 401
-        login = (await c.post("/api/auth/login", json={"user_id": 201})).json()
+        login = (await c.post("/api/auth/login", json={"user_id": 202})).json()
         headers = {"Authorization": "Bearer " + login["access_token"], "X-User-Id": "501"}
-        assert (await c.get("/api/me", headers=headers)).json()["user"]["user_id"] == 201
+        assert (await c.get("/api/me", headers=headers)).json()["user"]["user_id"] == 202
         (await c.post("/api/auth/logout", headers=headers)).raise_for_status()
         assert (await c.get("/api/me", headers=headers)).status_code == 401
         headers["Authorization"] += "x"
@@ -34,7 +34,7 @@ async def test_device_and_management(monkeypatch):
     assert not container.simulators
     secret = secrets.token_hex(24)
     monkeypatch.setattr(
-        container.settings, "user_credentials", {uid: SecretStr(secret) for uid in [501, 201, 401, 620]}
+        container.settings, "user_credentials", {uid: SecretStr(secret) for uid in [501, 202, 620, 621]}
     )
     device_key = secrets.token_hex(24)
     monkeypatch.setattr(
@@ -52,18 +52,21 @@ async def test_device_and_management(monkeypatch):
 
         assert (await c.post("auth/login", json={"user_id": 501})).status_code == 401
         admin = await login(501)
-        family = await login(201)
-        doctor = await login(401)
-        assert (await c.get("manage/osm/road", headers=doctor)).status_code == 403
+        family = await login(202)
         profile = {"user_id": 620, "role": "elder", "name": "测试账户", "community": "测试社区", "elder_id": 20}
         assert (await c.post("manage/users", headers=family, json=profile)).status_code == 403
         (await c.post("manage/users", headers=admin, json=profile)).raise_for_status()
+        worker_profile = {"user_id": 621, "role": "worker", "name": "测试网格员", "community": "测试社区"}
+        (await c.post("manage/users", headers=admin, json=worker_profile)).raise_for_status()
         owner = await login(620)
+        worker = await login(621)
         assert (await c.get("me?elder_id=20", headers=owner)).json()["user"]["elder_id"] == 20
         access = "elders/20/access"
-        assert (await c.post(access, headers=owner, json={"user_id": 401, "scope": "location"})).status_code == 422
-        for uid, scope in [(401, "health"), (201, "location"), (201, "alert")]:
+        assert (await c.post(access, headers=owner, json={"user_id": 621, "scope": "location"})).status_code == 422
+        assert (await c.post(access, headers=owner, json={"user_id": 621, "scope": "health"})).status_code == 422
+        for uid, scope in [(202, "health"), (202, "location"), (202, "alert")]:
             (await c.post(access, headers=owner, json={"user_id": uid, "scope": scope})).raise_for_status()
+        assert (await c.get("elders/20/tracks", headers=worker)).status_code == 403
         for device in [810, 811]:
             (await c.put(f"manage/devices/{device}", headers=admin, json={"status": "online"})).raise_for_status()
         t = datetime.now(UTC) - timedelta(hours=2)
@@ -97,7 +100,7 @@ async def test_device_and_management(monkeypatch):
             await c.post("elders/20/heart-rate", headers=dev, json=dict(pulse, recorded_at=at(-1)))
         ).status_code == 422
         (await c.post("elders/20/heart-rate", headers=dev, json=pulse)).raise_for_status()
-        assert (await c.get("elders/20/health-events", headers=doctor)).json()[0]["value"] == 78
+        assert (await c.get("elders/20/health-events", headers=family)).json()[0]["value"] == 78
         url = "elders/20/corridors"
         spec = {"route_name": "步行", "day_type": "daily", "start_time": "00:00", "end_time": "23:59:59"}
         r = await c.post(url, headers=family, json=spec)
@@ -157,11 +160,11 @@ async def test_offline_updates_are_filtered(monkeypatch):
     from app.sse import SSEBroadcaster
 
     bus = SSEBroadcaster()
-    family = await bus.subscribe(201)
-    doctor = await bus.subscribe(401)
+    family = await bus.subscribe(202)
+    admin = await bus.subscribe(501)
     repo = AsyncMock()
     repo.lookup_user.side_effect = lambda uid: uid
-    repo.get_user_effective_permissions.side_effect = lambda uid, eid: ["location"] if uid == 201 else ["health"]
+    repo.get_user_effective_permissions.side_effect = lambda uid, eid: ["location"] if uid == 202 else ["manage_users"]
     checks = iter([{2}, {2}, set()])
     monkeypatch.setattr(ingest, "offline_ids", AsyncMock(side_effect=lambda _: next(checks)))
     monkeypatch.setattr(ingest, "SCAN_SECONDS", 0.02)
@@ -170,7 +173,7 @@ async def test_offline_updates_are_filtered(monkeypatch):
         for expected in [True, False]:
             event, data = await asyncio.wait_for(family.queue.get(), timeout=1)
             assert event == "status" and data["changes"] == [{"elder_id": 2, "offline": expected}]
-        assert doctor.queue.empty()
+        assert admin.queue.empty()
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):

@@ -1,10 +1,15 @@
 """仅供独立演示库使用的事务式轨迹回放。"""
 
-from typing import Any
+import json
+from typing import Any, Literal
 
+import psycopg
 from fastapi import HTTPException
 from psycopg.errors import NoDataFound
 from psycopg_pool import AsyncConnectionPool
+
+from app.services.rescue import query_local_nearest_hospitals
+from app.spatial import lonlat_to_metric, metric_to_lonlat
 
 
 class PostgresReplay:
@@ -50,3 +55,203 @@ class PostgresReplay:
                 raise RuntimeError("未找到演示路线")
         self.snapshot = row[0]
         return int(self.snapshot["current_index"])
+
+    async def tick_workers(self, step_seconds: float = 10.0, skip_user_ids: list[int] | None = None) -> None:
+        """推进在岗网格员平滑巡逻位移。"""
+        async with self.pool.connection() as conn:
+            try:
+                async with conn.transaction():
+                    await conn.execute(
+                        "SELECT sw.demo_tick_workers(%s::double precision, %s::bigint[])",
+                        (step_seconds, skip_user_ids or []),
+                    )
+            except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable):
+                pass
+
+    async def trigger_assist(self) -> dict[str, Any]:
+        """触发普通求助（1-2 级告警并派单，不强制送医）。"""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("SELECT sw.demo_trigger_assist(%s::integer)", (self.elder_id,))
+            row = await cur.fetchone()
+            return dict(row[0]) if row and row[0] else {}
+
+    async def set_elder_pos(self, x: float, y: float, step_seconds: float = 10.0) -> Any:
+        """在救援护送/打车阶段直接更新老人位置并同步时钟。"""
+        lon, lat = metric_to_lonlat(x, y)
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT sw.demo_set_elder_pos(%s::integer, %s::double precision, %s::double precision, %s::double precision)",
+                (self.elder_id, lon, lat, step_seconds),
+            )
+            row = await cur.fetchone()
+            ts = row[0] if row else None
+            if ts is not None:
+                self.snapshot = {**self.snapshot, "sim_time": ts.isoformat(), "offline": False}
+            return ts
+
+    async def set_worker_pos(self, worker_id: int, x: float, y: float) -> None:
+        """更新指派救援网格员的实时坐标。"""
+        lon, lat = metric_to_lonlat(x, y)
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "SELECT sw.demo_set_worker_pos(%s::bigint, %s::double precision, %s::double precision)",
+                (worker_id, lon, lat),
+            )
+
+    async def fetch_rescue_context(
+        self,
+        assist_type: Literal["normal", "sos"],
+        preferred_worker_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """读取救援所需的老人坐标、最近/指派网格员、家/最近医院坐标及 pgRouting 路径。"""
+        elder_user_id = 100 + self.elder_id
+        async with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            # 1) 以老人本人事务角色读取自身位置和家
+            await cur.execute("SET LOCAL ROLE sw_elder")
+            await cur.execute("SELECT set_config('app.current_user_id', %s, true)", (str(elder_user_id),))
+            await cur.execute(
+                """
+                SELECT u.community,
+                       ST_X(COALESCE(l.geom, h.geom)) AS ex,
+                       ST_Y(COALESCE(l.geom, h.geom)) AS ey,
+                       COALESCE(h.name, '家中') AS home_name,
+                       ST_X(h.geom) AS hx, ST_Y(h.geom) AS hy
+                FROM sw.elder e
+                JOIN sw.app_user u ON u.user_id = e.user_id
+                LEFT JOIN sw.elder_latest_state l ON l.elder_id = e.elder_id
+                LEFT JOIN sw.familiar_place h ON h.elder_id = e.elder_id AND h.place_type = 'home'
+                WHERE e.elder_id = %s
+                LIMIT 1
+                """,
+                (self.elder_id,),
+            )
+            e_row = await cur.fetchone()
+            if not e_row or e_row[1] is None or e_row[2] is None:
+                return None
+            district = str(e_row[0])
+            elder_xy = (float(e_row[1]), float(e_row[2]))
+            home_name = str(e_row[3] or "家中")
+            home_xy = (float(e_row[4]), float(e_row[5])) if e_row[4] is not None and e_row[5] is not None else elder_xy
+
+            # 2) 查询指派网格员或同区最近值班网格员
+            worker_row = None
+            if preferred_worker_id is not None:
+                await cur.execute(
+                    """
+                    SELECT wl.user_id, u.name, ST_X(wl.geom), ST_Y(wl.geom)
+                    FROM sw.worker_location wl JOIN sw.app_user u USING (user_id)
+                    WHERE wl.user_id = %s LIMIT 1
+                    """,
+                    (preferred_worker_id,),
+                )
+                worker_row = await cur.fetchone()
+            if worker_row is None:
+                await cur.execute(
+                    """
+                    SELECT wl.user_id, u.name, ST_X(wl.geom), ST_Y(wl.geom)
+                    FROM sw.worker_location wl JOIN sw.app_user u USING (user_id)
+                    WHERE wl.on_duty = true AND u.community = %s
+                    ORDER BY wl.geom <-> ST_SetSRID(ST_MakePoint(%s, %s), 4549)
+                    LIMIT 1
+                    """,
+                    (district, elder_xy[0], elder_xy[1]),
+                )
+                worker_row = await cur.fetchone()
+            if worker_row is None:
+                return None
+            worker_id = int(worker_row[0])
+            worker_name = str(worker_row[1])
+            worker_xy = (float(worker_row[2]), float(worker_row[3]))
+
+            # 3) 确定目的地：普通求助回家，SOS/跌倒去最近杭州医院
+            dest_type: Literal["home", "hospital"]
+            dest_name: str
+            dest_xy: tuple[float, float]
+            if assist_type == "sos":
+                dest_type = "hospital"
+                h_row = None
+                try:
+                    async with conn.transaction():
+                        await cur.execute(
+                            """
+                            SELECT name, ST_X(geom), ST_Y(geom)
+                            FROM hangzhou_osm.hospital
+                            WHERE kind IN ('综合医院', '中医院')
+                              AND name !~ '美容|整形|口腔|牙科|眼科|皮肤|医美|妇产|妇幼|儿童|精神|心理|耳鼻喉|康复|肛肠|生殖|不孕|植发|体检|月子|护理|宠物|兽医'
+                            ORDER BY geom <-> ST_SetSRID(ST_MakePoint(%s, %s), 4549)
+                            LIMIT 1
+                            """,
+                            (elder_xy[0], elder_xy[1]),
+                        )
+                        h_row = await cur.fetchone()
+                        if h_row is None:
+                            await cur.execute(
+                                """
+                                SELECT name, ST_X(geom), ST_Y(geom)
+                                FROM hangzhou_osm.hospital
+                                ORDER BY geom <-> ST_SetSRID(ST_MakePoint(%s, %s), 4549)
+                                LIMIT 1
+                                """,
+                                (elder_xy[0], elder_xy[1]),
+                            )
+                            h_row = await cur.fetchone()
+                except (
+                    psycopg.errors.UndefinedTable,
+                    psycopg.errors.InvalidSchemaName,
+                    psycopg.errors.InsufficientPrivilege,
+                ):
+                    h_row = None
+                if h_row is not None:
+                    dest_name = str(h_row[0])
+                    dest_xy = (float(h_row[1]), float(h_row[2]))
+                else:
+                    elon, elat = metric_to_lonlat(*elder_xy)
+                    nearest = query_local_nearest_hospitals(elon, elat, 1, emergency_only=True)
+                    if nearest:
+                        dest_name = nearest[0].name
+                        dpt = lonlat_to_metric(nearest[0].lon, nearest[0].lat)
+                        dest_xy = (float(dpt.x), float(dpt.y))
+                    else:
+                        dest_name = "附近医院"
+                        dest_xy = (elder_xy[0] + 1500.0, elder_xy[1] + 900.0)
+            else:
+                dest_type = "home"
+                dest_name = home_name
+                dest_xy = home_xy
+
+            # 4) 尝试用 pgRouting 计算步行路径（失败则回退插值折线）
+            async def try_walk_path(orig: tuple[float, float], dst: tuple[float, float]) -> list[tuple[float, float]] | None:
+                try:
+                    async with conn.transaction():
+                        await cur.execute("SET LOCAL ROLE sw_worker")
+                        await cur.execute(
+                            "SELECT ST_AsGeoJSON(sw.walk_path(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                            (district, orig[0], orig[1], dst[0], dst[1]),
+                        )
+                        prow = await cur.fetchone()
+                        if prow and prow[0]:
+                            obj = json.loads(prow[0])
+                            if obj.get("type") == "LineString" and len(obj.get("coordinates", [])) >= 2:
+                                return [(float(c[0]), float(c[1])) for c in obj["coordinates"]]
+                except (
+                    psycopg.errors.UndefinedFunction,
+                    psycopg.errors.UndefinedTable,
+                    psycopg.errors.InsufficientPrivilege,
+                ):
+                    pass
+                return None
+
+            approach = await try_walk_path(worker_xy, elder_xy)
+            transport = await try_walk_path(elder_xy, dest_xy) if dest_type == "home" else None
+
+            return {
+                "elder_xy": elder_xy,
+                "worker_id": worker_id,
+                "worker_name": worker_name,
+                "worker_xy": worker_xy,
+                "destination_type": dest_type,
+                "destination_name": dest_name,
+                "destination_xy": dest_xy,
+                "approach_route": approach,
+                "transport_route": transport,
+            }

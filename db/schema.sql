@@ -24,9 +24,6 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sw_worker') THEN
         CREATE ROLE sw_worker NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sw_doctor') THEN
-        CREATE ROLE sw_doctor NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
-    END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sw_admin') THEN
         CREATE ROLE sw_admin NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
     END IF;
@@ -38,14 +35,14 @@ BEGIN
 END
 $$;
 
-GRANT sw_elder, sw_family, sw_worker, sw_doctor, sw_admin TO sw_backend;
+GRANT sw_elder, sw_family, sw_worker, sw_admin TO sw_backend;
 
 CREATE SCHEMA IF NOT EXISTS sw AUTHORIZATION sw_owner;
 ALTER SCHEMA sw OWNER TO sw_owner;
 
 REVOKE ALL ON SCHEMA sw FROM PUBLIC;
-REVOKE CREATE ON SCHEMA sw FROM sw_elder, sw_family, sw_worker, sw_doctor, sw_admin, sw_backend;
-GRANT USAGE ON SCHEMA sw TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin, sw_backend;
+REVOKE CREATE ON SCHEMA sw FROM sw_elder, sw_family, sw_worker, sw_admin, sw_backend;
+GRANT USAGE ON SCHEMA sw TO sw_elder, sw_family, sw_worker, sw_admin, sw_backend;
 
 -- =============================================================================
 -- 2. 核心 18 张业务表（统一使用 EPSG:4549 平面投影坐标，单位：米）
@@ -63,7 +60,7 @@ ALTER FUNCTION sw.elder_time(bigint) OWNER TO sw_owner;
 CREATE TABLE IF NOT EXISTS sw.app_user (
     user_id bigint PRIMARY KEY,
     name text NOT NULL,
-    role text NOT NULL CHECK (role IN ('elder', 'family', 'worker', 'doctor', 'admin')),
+    role text NOT NULL CHECK (role IN ('elder', 'family', 'worker', 'admin')),
     community text NOT NULL
 );
 
@@ -779,15 +776,18 @@ BEGIN
     ), paths AS MATERIALIZED (
         SELECT *, sw.walk_path(v_community, geom, v_ref_geom) AS path FROM nearby
     ), ranked AS (
-        -- 只在所有候选人都能匹配到道路时比较路网长度，避免两种距离混排。
-        SELECT *, bool_and(path IS NOT NULL) OVER () AS routed FROM paths
+        -- 存在足够可连通道路网格员时按路网估距择优，否则统一回退直线距离。
+        SELECT *, (count(*) FILTER (WHERE path IS NOT NULL) OVER () >= GREATEST(1, p_candidate_count)) AS routed
+        FROM paths
     ), picked AS (
         SELECT uid, uname, routed,
                CASE WHEN routed THEN public.ST_Length(path)
                    + public.ST_Distance(geom,public.ST_StartPoint(path))
                    + public.ST_Distance(v_ref_geom,public.ST_EndPoint(path))
                    ELSE public.ST_Distance(geom,v_ref_geom) END AS dist_m
-        FROM ranked ORDER BY dist_m,uid LIMIT GREATEST(1,p_candidate_count)
+        FROM ranked
+        WHERE (NOT routed) OR path IS NOT NULL
+        ORDER BY dist_m,uid LIMIT GREATEST(1,p_candidate_count)
     )
     SELECT array_agg(uid ORDER BY dist_m, uid), string_agg(uname, '、' ORDER BY dist_m, uid),
            CASE WHEN bool_and(routed) THEN '路网估距' ELSE '直线距离' END
@@ -1808,18 +1808,18 @@ ALTER VIEW sw.v_health_events OWNER TO sw_owner;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA sw FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sw.walk_path(text,public.geometry,public.geometry) TO sw_worker;
-GRANT EXECUTE ON FUNCTION sw.business_time(), sw.elder_time(bigint) TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
-GRANT EXECUTE ON FUNCTION sw.fn_current_user_id() TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT EXECUTE ON FUNCTION sw.business_time(), sw.elder_time(bigint) TO sw_elder, sw_family, sw_worker, sw_admin;
+GRANT EXECUTE ON FUNCTION sw.fn_current_user_id() TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_is_corridor_active_at(text, time, time, timestamptz, integer)
-    TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+    TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_has_care_scope(bigint, text)
-    TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+    TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_is_task_candidate(bigint)
-    TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+    TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_is_elder_self(bigint)
-    TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+    TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_can_view_elder_latest(bigint)
-    TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+    TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT EXECUTE ON FUNCTION sw.fn_can_view_alert_for_worker(bigint)
     TO sw_worker;
 GRANT EXECUTE ON FUNCTION sw.fn_can_view_elder_for_worker(bigint)
@@ -1832,37 +1832,37 @@ GRANT EXECUTE ON FUNCTION sw.fn_rebuild_habit_corridor(bigint) TO sw_family, sw_
 REVOKE ALL ON ALL TABLES IN SCHEMA sw FROM PUBLIC;
 
 -- app_user
-GRANT SELECT ON sw.app_user TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT SELECT ON sw.app_user TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT INSERT, UPDATE ON sw.app_user TO sw_admin;
 
 -- elder
-GRANT SELECT ON sw.elder TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT SELECT ON sw.elder TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT UPDATE (auto_assist_enabled) ON sw.elder TO sw_elder;
 
--- care_access（仅老人可增删改，家属/医生可查本人授权）
+-- care_access（仅老人可增删改，家属可查本人授权）
 GRANT SELECT, INSERT, UPDATE, DELETE ON sw.care_access TO sw_elder;
-GRANT SELECT ON sw.care_access TO sw_family, sw_doctor;
+GRANT SELECT ON sw.care_access TO sw_family;
 
 -- device & device_binding
-GRANT SELECT ON sw.device TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT SELECT ON sw.device TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT INSERT, UPDATE ON sw.device TO sw_admin;
-GRANT SELECT ON sw.device_binding TO sw_elder, sw_family, sw_doctor, sw_admin;
+GRANT SELECT ON sw.device_binding TO sw_elder, sw_family, sw_admin;
 GRANT INSERT, UPDATE ON sw.device_binding TO sw_admin;
 
 -- trip（老人/家属查，家属可确认典型行程）
 GRANT SELECT ON sw.trip TO sw_elder, sw_family;
 GRANT UPDATE (is_habit_sample, confirmed_by) ON sw.trip TO sw_family;
 
--- location_log & v_location_corridor_match（网格员、医生、管理员严禁访问）
+-- location_log & v_location_corridor_match（网格员、管理员严禁访问）
 GRANT SELECT ON sw.location_log TO sw_elder, sw_family;
 GRANT SELECT ON sw.v_location_corridor_match TO sw_elder, sw_family;
 
--- device_event & v_health_events（老人可上报 SOS/跌倒，医生仅只读）
-GRANT SELECT ON sw.device_event TO sw_elder, sw_doctor;
+-- device_event & v_health_events（老人可上报 SOS/跌倒，获 health 授权的家属只读）
+GRANT SELECT ON sw.device_event TO sw_elder, sw_family;
 GRANT INSERT (binding_id, recorded_at, event_type, value, note) ON sw.device_event TO sw_elder;
-GRANT SELECT ON sw.v_health_events TO sw_elder, sw_doctor;
+GRANT SELECT ON sw.v_health_events TO sw_elder, sw_family;
 
--- elder_latest_state & v_elder_latest_state（医生、管理员严禁访问）
+-- elder_latest_state & v_elder_latest_state（管理员严禁访问）
 GRANT SELECT ON sw.elder_latest_state TO sw_elder, sw_family, sw_worker;
 GRANT SELECT ON sw.v_elder_latest_state TO sw_elder, sw_family, sw_worker;
 
@@ -1875,11 +1875,11 @@ GRANT DELETE ON sw.familiar_place TO sw_family;
 GRANT SELECT ON sw.habit_corridor TO sw_elder, sw_family;
 
 -- danger_zone（公共地图）
-GRANT SELECT ON sw.danger_zone TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT SELECT ON sw.danger_zone TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT INSERT, UPDATE, DELETE ON sw.danger_zone TO sw_admin;
 
 -- walkway（公共地图）
-GRANT SELECT ON sw.walkway TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin;
+GRANT SELECT ON sw.walkway TO sw_elder, sw_family, sw_worker, sw_admin;
 GRANT INSERT, UPDATE ON sw.walkway TO sw_admin;
 
 -- worker_location
@@ -1914,7 +1914,7 @@ GRANT USAGE, SELECT ON SEQUENCE sw.walkway_path_id_seq TO sw_admin;
 ALTER TABLE sw.app_user ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sw.app_user FORCE ROW LEVEL SECURITY;
 CREATE POLICY p_owner_all_app_user ON sw.app_user FOR ALL TO sw_owner USING (true) WITH CHECK (true);
-CREATE POLICY p_read_app_user ON sw.app_user FOR SELECT TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin USING (true);
+CREATE POLICY p_read_app_user ON sw.app_user FOR SELECT TO sw_elder, sw_family, sw_worker, sw_admin USING (true);
 CREATE POLICY p_admin_write_app_user ON sw.app_user FOR INSERT TO sw_admin WITH CHECK (true);
 CREATE POLICY p_admin_upd_app_user ON sw.app_user FOR UPDATE TO sw_admin USING (true) WITH CHECK (true);
 
@@ -1928,11 +1928,10 @@ CREATE POLICY p_family_read_elder ON sw.elder FOR SELECT TO sw_family
         sw.fn_has_care_scope(elder_id, 'location')
         OR sw.fn_has_care_scope(elder_id, 'alert')
         OR sw.fn_has_care_scope(elder_id, 'assist')
+        OR sw.fn_has_care_scope(elder_id, 'health')
     );
 CREATE POLICY p_worker_read_elder ON sw.elder FOR SELECT TO sw_worker
     USING (sw.fn_can_view_elder_for_worker(elder_id));
-CREATE POLICY p_doctor_read_elder ON sw.elder FOR SELECT TO sw_doctor
-    USING (sw.fn_has_care_scope(elder_id, 'health'));
 CREATE POLICY p_admin_read_elder ON sw.elder FOR SELECT TO sw_admin USING (true);
 
 ALTER TABLE sw.care_access ENABLE ROW LEVEL SECURITY;
@@ -1941,13 +1940,13 @@ CREATE POLICY p_owner_all_care_access ON sw.care_access FOR ALL TO sw_owner USIN
 CREATE POLICY p_elder_all_care_access ON sw.care_access FOR ALL TO sw_elder
     USING (sw.fn_is_elder_self(elder_id))
     WITH CHECK (sw.fn_is_elder_self(elder_id));
-CREATE POLICY p_grantee_read_care_access ON sw.care_access FOR SELECT TO sw_family, sw_doctor
+CREATE POLICY p_grantee_read_care_access ON sw.care_access FOR SELECT TO sw_family
     USING (user_id = sw.fn_current_user_id());
 
 ALTER TABLE sw.device ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sw.device FORCE ROW LEVEL SECURITY;
 CREATE POLICY p_owner_all_device ON sw.device FOR ALL TO sw_owner USING (true) WITH CHECK (true);
-CREATE POLICY p_read_device ON sw.device FOR SELECT TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin USING (true);
+CREATE POLICY p_read_device ON sw.device FOR SELECT TO sw_elder, sw_family, sw_worker, sw_admin USING (true);
 CREATE POLICY p_admin_ins_device ON sw.device FOR INSERT TO sw_admin WITH CHECK (true);
 CREATE POLICY p_admin_upd_device ON sw.device FOR UPDATE TO sw_admin USING (true) WITH CHECK (true);
 
@@ -1960,9 +1959,8 @@ CREATE POLICY p_family_read_binding ON sw.device_binding FOR SELECT TO sw_family
         sw.fn_has_care_scope(elder_id, 'location')
         OR sw.fn_has_care_scope(elder_id, 'alert')
         OR sw.fn_has_care_scope(elder_id, 'assist')
+        OR sw.fn_has_care_scope(elder_id, 'health')
     );
-CREATE POLICY p_doctor_read_binding ON sw.device_binding FOR SELECT TO sw_doctor
-    USING (sw.fn_has_care_scope(elder_id, 'health'));
 CREATE POLICY p_admin_all_binding ON sw.device_binding FOR ALL TO sw_admin USING (true) WITH CHECK (true);
 
 ALTER TABLE sw.trip ENABLE ROW LEVEL SECURITY;
@@ -1994,7 +1992,7 @@ CREATE POLICY p_elder_ins_de ON sw.device_event FOR INSERT TO sw_elder
         event_type IN ('sos', 'fall')
         AND EXISTS (SELECT 1 FROM sw.device_binding db WHERE db.binding_id = device_event.binding_id AND sw.fn_is_elder_self(db.elder_id))
     );
-CREATE POLICY p_doctor_read_de ON sw.device_event FOR SELECT TO sw_doctor
+CREATE POLICY p_family_read_de ON sw.device_event FOR SELECT TO sw_family
     USING (EXISTS (SELECT 1 FROM sw.device_binding db WHERE db.binding_id = device_event.binding_id AND sw.fn_has_care_scope(db.elder_id, 'health')));
 
 ALTER TABLE sw.elder_latest_state ENABLE ROW LEVEL SECURITY;
@@ -2026,13 +2024,13 @@ CREATE POLICY p_family_read_hc ON sw.habit_corridor FOR SELECT TO sw_family USIN
 ALTER TABLE sw.danger_zone ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sw.danger_zone FORCE ROW LEVEL SECURITY;
 CREATE POLICY p_owner_all_dz ON sw.danger_zone FOR ALL TO sw_owner USING (true) WITH CHECK (true);
-CREATE POLICY p_read_dz ON sw.danger_zone FOR SELECT TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin USING (true);
+CREATE POLICY p_read_dz ON sw.danger_zone FOR SELECT TO sw_elder, sw_family, sw_worker, sw_admin USING (true);
 CREATE POLICY p_admin_all_dz ON sw.danger_zone FOR ALL TO sw_admin USING (true) WITH CHECK (true);
 
 ALTER TABLE sw.walkway ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sw.walkway FORCE ROW LEVEL SECURITY;
 CREATE POLICY p_owner_all_ww ON sw.walkway FOR ALL TO sw_owner USING (true) WITH CHECK (true);
-CREATE POLICY p_read_ww ON sw.walkway FOR SELECT TO sw_elder, sw_family, sw_worker, sw_doctor, sw_admin USING (true);
+CREATE POLICY p_read_ww ON sw.walkway FOR SELECT TO sw_elder, sw_family, sw_worker, sw_admin USING (true);
 CREATE POLICY p_admin_ins_ww ON sw.walkway FOR INSERT TO sw_admin WITH CHECK (true);
 CREATE POLICY p_admin_upd_ww ON sw.walkway FOR UPDATE TO sw_admin USING (true) WITH CHECK (true);
 

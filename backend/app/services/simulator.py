@@ -1,25 +1,42 @@
 """后台模拟手表轨迹回放引擎。
 
-支持按指定倍速回放路网行程（默认 30 倍速，10 秒间隔下
-约 0.33 秒推送一点，1 分钟演完半小时），并支持漂移/断联/重连/SOS/跌倒/
-返回走廊等异常事件注入，通过 SSE 实时向不同角色广播权限过滤后的载荷。
+支持按指定倍速回放路网行程，并支持漂移/断联/重连/普通求助/SOS/跌倒/
+返回走廊等事件注入；求助或 SOS 触发后切换至动态救援状态机，
+不再沿原预置路线前进，而是驱动网格员赶往现场并护送回家或打车送往最近医院。
 """
 
 import asyncio
 import logging
 from contextlib import suppress
+from datetime import datetime
+from typing import Literal
 
 from fastapi import HTTPException
 
-from app.constants import DEMO_ELDER_ID, SIM_DEFAULT_SPEED, SIM_INTERVAL_SECONDS, SIM_TOTAL_POINTS
+from app.constants import (
+    BEIJING_TZ,
+    DEMO_ELDER_ID,
+    SIM_DEFAULT_SPEED,
+    SIM_INTERVAL_SECONDS,
+    SIM_TOTAL_POINTS,
+)
 from app.repositories.mock_repo import MockPathGuardRepository
 from app.schemas import SimulationControlRequest, SimulationInjectRequest, SimulationStateOut
 from app.services.replay import PostgresReplay
+from app.services.rescue import RescueStateMachine
 from app.sse import SSEBroadcaster
 
 
+def _parse_sim_time(raw: object) -> datetime:
+    if isinstance(raw, datetime):
+        return raw
+    if isinstance(raw, str):
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return datetime.now(BEIJING_TZ)
+
+
 class TrajectorySimulator:
-    """路网轨迹异步回放控制器。"""
+    """路网轨迹与动态救援异步控制器。"""
 
     def __init__(
         self,
@@ -35,6 +52,7 @@ class TrajectorySimulator:
         self._current_index = -1
         self._task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
+        self.rescue = RescueStateMachine()
 
     @property
     def total(self) -> int:
@@ -59,6 +77,7 @@ class TrajectorySimulator:
                 self._current_index = await self._repo.move(None)
 
     async def _reset(self) -> None:
+        self.rescue.reset()
         if isinstance(self._repo, PostgresReplay):
             await self._repo.move(-1, rebuild=True)
         else:
@@ -66,7 +85,8 @@ class TrajectorySimulator:
         self._current_index = -1
 
     def get_state(self) -> SimulationStateOut:
-        """返回当前仿真状态快照。"""
+        """返回当前仿真状态快照（含实时救援进度）。"""
+        rescue_out = self.rescue.to_schema()
         if isinstance(self._repo, PostgresReplay):
             return SimulationStateOut.model_validate(
                 {
@@ -75,6 +95,7 @@ class TrajectorySimulator:
                     "current_index": max(0, self._current_index),
                     "status": self._status,
                     "speed": self._speed,
+                    "rescue": rescue_out,
                 }
             )
         snap = self._repo.get_simulation_snapshot(
@@ -82,10 +103,10 @@ class TrajectorySimulator:
             speed=self._speed,
             current_index=self._current_index,
         )
+        snap["rescue"] = rescue_out
         return SimulationStateOut.model_validate(snap)
 
     async def _broadcast_tick(self, alert_id: int | None = None, task_id: int | None = None) -> None:
-        # SSE 只发送进度，敏感字段由客户端通过带身份的 REST 请求获取。
         await self._broadcast_status("tick")
         if isinstance(self._repo, MockPathGuardRepository):
             repo = self._repo
@@ -102,10 +123,19 @@ class TrajectorySimulator:
 
     def public_progress(self) -> dict[str, object]:
         return self.get_state().model_dump(
-            mode="json", include={"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time"}
+            mode="json",
+            include={"elder_id", "scenario", "speed", "current_index", "total_points", "status", "sim_time", "rescue"},
         )
 
+    async def _tick_ambient_workers(self) -> None:
+        skip = [self.rescue.worker_id] if self.rescue.worker_id is not None else []
+        if isinstance(self._repo, PostgresReplay):
+            await self._repo.tick_workers(SIM_INTERVAL_SECONDS, skip_user_ids=skip)
+        else:
+            self._repo.tick_workers(SIM_INTERVAL_SECONDS, skip_user_ids=skip)
+
     async def _ingest_index(self, idx: int) -> None:
+        await self._tick_ambient_workers()
         if isinstance(self._repo, PostgresReplay):
             self._current_index = await self._repo.move(idx)
             await self._broadcast_tick()
@@ -120,21 +150,94 @@ class TrajectorySimulator:
         self._current_index = idx
         await self._broadcast_tick(outcome.alert_changed_id, outcome.task_changed_id)
 
+    async def _advance_rescue_step(self) -> bool:
+        """推进一次救援状态机；若仍在进行中返回 True，若已抵达终点返回 False。"""
+        await self._tick_ambient_workers()
+        now_sim = _parse_sim_time(
+            self._repo.snapshot.get("sim_time")
+            if isinstance(self._repo, PostgresReplay)
+            else self._repo.get_simulation_snapshot(self._status, self._speed, self._current_index).get("sim_time")
+        )
+        elder_xy, worker_xy, _changed = self.rescue.advance(SIM_INTERVAL_SECONDS, now_sim)
+        if isinstance(self._repo, PostgresReplay):
+            target_elder_xy = elder_xy if elder_xy is not None else self.rescue.elder_xy
+            if target_elder_xy is not None:
+                await self._repo.set_elder_pos(target_elder_xy[0], target_elder_xy[1], SIM_INTERVAL_SECONDS)
+            if self.rescue.worker_id is not None and worker_xy is not None:
+                await self._repo.set_worker_pos(self.rescue.worker_id, worker_xy[0], worker_xy[1])
+        else:
+            target_elder_xy = elder_xy if elder_xy is not None else self.rescue.elder_xy
+            self._repo.set_elder_and_worker_pos(target_elder_xy, self.rescue.worker_id, worker_xy, SIM_INTERVAL_SECONDS)
+        await self._broadcast_tick()
+        return self.rescue.moving
+
+    async def _start_rescue_locked(
+        self,
+        assist_type: Literal["normal", "sos"],
+        preferred_worker_id: int | None = None,
+    ) -> bool:
+        ctx = (
+            await self._repo.fetch_rescue_context(assist_type, preferred_worker_id)
+            if isinstance(self._repo, PostgresReplay)
+            else self._repo.fetch_rescue_context(assist_type, preferred_worker_id)
+        )
+        if ctx is None:
+            return False
+        self.rescue.start(
+            assist_type=assist_type,
+            elder_xy=ctx["elder_xy"],
+            worker_id=ctx["worker_id"],
+            worker_name=ctx["worker_name"],
+            worker_xy=ctx["worker_xy"],
+            destination_type=ctx["destination_type"],
+            destination_name=ctx["destination_name"],
+            destination_xy=ctx["destination_xy"],
+            approach_route=ctx.get("approach_route"),
+            transport_route=ctx.get("transport_route"),
+        )
+        return True
+
+    async def start_rescue(
+        self,
+        assist_type: Literal["normal", "sos"],
+        *,
+        preferred_worker_id: int | None = None,
+        auto_run: bool = True,
+    ) -> SimulationStateOut:
+        """外部入口：触发或切换至指定救援流程（护送回家 / 打车送医）。"""
+        async with self._lock:
+            started = await self._start_rescue_locked(assist_type, preferred_worker_id)
+            if started and auto_run:
+                await self._stop_task()
+                self._status = "running"
+                await self._broadcast_status()
+                self._task = asyncio.create_task(self._run_loop())
+            elif started:
+                await self._broadcast_status()
+            return self.get_state()
+
     async def _run_loop(self) -> None:
         try:
             while self._status == "running":
-                if self._repo.disconnected:
+                if self._repo.disconnected and not self.rescue.overrides_route:
                     await asyncio.sleep(0.25)
                     continue
-                next_idx = self._current_index + 1
-                if next_idx >= self.total:
+                if not self.rescue.overrides_route and self._current_index + 1 >= self.total:
                     self._status = "finished"
                     await self._broadcast_status()
                     break
                 sleep_s = max(0.05, SIM_INTERVAL_SECONDS / max(0.5, self._speed))
                 await asyncio.sleep(sleep_s)
                 async with self._lock:
-                    if self._status == "running" and not self._repo.disconnected:
+                    if self._status != "running":
+                        break
+                    if self.rescue.overrides_route:
+                        still_moving = await self._advance_rescue_step()
+                        if not still_moving:
+                            self._status = "paused"
+                            await self._broadcast_status()
+                            break
+                    elif not self._repo.disconnected:
                         await self._ingest_index(self._current_index + 1)
         except asyncio.CancelledError:
             pass
@@ -153,9 +256,9 @@ class TrajectorySimulator:
             self._status = "paused"
 
     async def control(self, req: SimulationControlRequest) -> SimulationStateOut:
-        """执行仿真控制命令：start/pause/resume/reset/step/seek。"""
+        """执行仿真控制命令：start/pause/resume/reset/step/seek/scene。"""
         async with self._lock:
-            if self._repo.disconnected and req.action in ("step", "start", "resume"):
+            if self._repo.disconnected and not self.rescue.overrides_route and req.action in ("step", "start", "resume"):
                 raise HTTPException(status_code=409, detail="手表已离线，请先恢复连接")
             if req.speed is not None:
                 self._speed = req.speed
@@ -164,6 +267,7 @@ class TrajectorySimulator:
                 if not isinstance(self._repo, PostgresReplay):
                     raise HTTPException(422, "此模式不支持所选场景")
                 await self._stop_task()
+                self.rescue.reset()
                 self._current_index = await self._repo.select_scene(req.elder_id, req.scenario)
                 self._status = "paused"
                 await self._broadcast_status()
@@ -185,7 +289,12 @@ class TrajectorySimulator:
 
             if req.action == "start":
                 await self._stop_task()
-                if self._current_index >= self.total - 1:
+                if self.rescue.moving:
+                    self._status = "running"
+                    await self._broadcast_status()
+                    self._task = asyncio.create_task(self._run_loop())
+                    return self.get_state()
+                if self._current_index >= self.total - 1 or self.rescue.overrides_route:
                     await self._reset()
                 self._status = "running"
                 if self._current_index < 0:
@@ -196,6 +305,8 @@ class TrajectorySimulator:
 
             if req.action == "resume":
                 if self._status == "paused":
+                    if self.rescue.overrides_route and not self.rescue.moving:
+                        return self.get_state()
                     self._status = "running"
                     await self._broadcast_status()
                     self._task = asyncio.create_task(self._run_loop())
@@ -203,6 +314,12 @@ class TrajectorySimulator:
 
             if req.action == "step":
                 await self._stop_task()
+                if self.rescue.overrides_route:
+                    if self.rescue.moving:
+                        await self._advance_rescue_step()
+                    self._status = "paused"
+                    await self._broadcast_status()
+                    return self.get_state()
                 next_idx = min(self.total - 1, self._current_index + 1)
                 if next_idx > self._current_index:
                     await self._ingest_index(next_idx)
@@ -213,6 +330,7 @@ class TrajectorySimulator:
             if req.action == "seek":
                 target = 0 if req.index is None else max(0, min(self.total - 1, req.index))
                 await self._stop_task()
+                self.rescue.reset()
                 if isinstance(self._repo, PostgresReplay):
                     self._current_index = await self._repo.move(target, rebuild=True)
                     self._status = "finished" if target == self.total - 1 else "paused"
@@ -242,11 +360,41 @@ class TrajectorySimulator:
         return self.get_state()
 
     async def inject(self, req: SimulationInjectRequest, expected_elder: int | None = None) -> tuple[str, SimulationStateOut]:
-        """注入指定异常或演示事件。"""
+        """注入指定异常或求助事件。"""
         async with self._lock:
             if isinstance(self._repo, PostgresReplay):
                 if expected_elder is not None and expected_elder != self.get_state().elder_id:
                     raise HTTPException(409, "回放对象已切换，请刷新")
+                if req.type == "assist":
+                    if self._current_index < 0:
+                        self._current_index = await self._repo.move(0)
+                    await self._repo.trigger_assist()
+                    started = await self._start_rescue_locked("normal")
+                    if started:
+                        await self._stop_task()
+                        self._status = "running"
+                        self._task = asyncio.create_task(self._run_loop())
+                    elif self._status == "idle":
+                        self._status = "paused"
+                    await self._broadcast_tick()
+                    return "已发起普通求助，网格员赶往汇合后护送回家", self.get_state()
+
+                if req.type in ("sos", "fall"):
+                    if self._repo.disconnected:
+                        self._current_index = await self._repo.move(None, event="reconnect")
+                    self._current_index = await self._repo.move(None, event=req.type)
+                    started = await self._start_rescue_locked("sos")
+                    if started:
+                        await self._stop_task()
+                        self._status = "running"
+                        self._task = asyncio.create_task(self._run_loop())
+                    elif self._status == "idle":
+                        self._status = "paused"
+                    await self._broadcast_tick()
+                    dest = self.rescue.destination_name or "最近医院"
+                    label = "SOS 求助" if req.type == "sos" else "跌倒告警"
+                    return f"{label}已触发，网格员赶往汇合后打车送往{dest}", self.get_state()
+
                 if self._repo.disconnected != (req.type == "reconnect"):
                     raise HTTPException(
                         status_code=409, detail="请先恢复手表连接" if self._repo.disconnected else "手表已在线"
@@ -259,41 +407,61 @@ class TrajectorySimulator:
                     "disconnect": "已模拟 130 秒断联，停止上报",
                     "reconnect": "手表恢复上报，重新累计定位窗口",
                     "drift": "跳点已复核为漂移，位置已回落",
-                    "return_corridor": "连续 3 点回到走廊，仅一级偏离自动解除",
-                    "sos": "SOS 已写入，触发三级告警",
-                    "fall": "跌倒已写入，触发三级告警",
+                    "return_corridor": "连续 3 点回到走廊，一级偏离已解除",
                 }
                 return messages[req.type], self.get_state()
+
+            # Mock 模式
+            if req.type == "assist":
+                if self._current_index < 0:
+                    await self._ingest_index(0)
+                info = await self._repo.trigger_assist_alert(DEMO_ELDER_ID)
+                started = await self._start_rescue_locked("normal")
+                if started:
+                    await self._stop_task()
+                    self._status = "running"
+                    self._task = asyncio.create_task(self._run_loop())
+                await self._broadcast_tick(info.get("alert_id"), info.get("task_id"))
+                return "已发起普通求助，网格员赶往汇合后护送回家", self.get_state()
+
             if req.type == "drift":
                 outcome = await self._repo.inject_drift_burst()
                 await self._broadcast_tick(outcome.alert_changed_id, outcome.task_changed_id)
-                return "已注入单点 GPS 漂移跳变并回落（标记为 drift，不触发告警）", self.get_state()
+                return "已注入单点 GPS 漂移跳变并回落", self.get_state()
 
             if req.type == "disconnect":
                 await self._repo.set_disconnected(True)
                 await self._broadcast_status()
-                return "已模拟手表断联（超过 2 分钟无上报，停止累计滞留）", self.get_state()
+                return "已模拟手表断联（超过 2 分钟无上报）", self.get_state()
 
             if req.type == "reconnect":
                 await self._repo.set_disconnected(False)
                 await self._broadcast_status()
-                return "已恢复手表连接，重新开始累计新段", self.get_state()
+                return "已恢复手表连接", self.get_state()
 
             if req.type in ("sos", "fall"):
+                if self._current_index < 0:
+                    await self._ingest_index(0)
                 alert = await self._repo.trigger_device_event(
                     user=None,
                     elder_id=DEMO_ELDER_ID,
                     event_type=req.type,
                 )
+                started = await self._start_rescue_locked("sos")
+                if started:
+                    await self._stop_task()
+                    self._status = "running"
+                    self._task = asyncio.create_task(self._run_loop())
                 await self._broadcast_tick(alert.alert_id, alert.task_id)
-                label = "SOS 求助" if req.type == "sos" else "跌倒"
-                return f"已注入{label}事件，已升级为三级告警", self.get_state()
+                dest = self.rescue.destination_name or "最近医院"
+                label = "SOS 求助" if req.type == "sos" else "跌倒告警"
+                return f"{label}已触发，网格员赶往汇合后打车送往{dest}", self.get_state()
 
             if req.type == "return_corridor":
                 outcomes = await self._repo.inject_return_corridor()
                 alert_id = next((o.alert_changed_id for o in reversed(outcomes) if o.alert_changed_id), None)
                 await self._broadcast_tick(alert_id, None)
-                return "已连续写入 3 个走廊内有效点（一级告警将自动关闭）", self.get_state()
+                return "已连续写入 3 个走廊内有效点，一级偏离已解除", self.get_state()
 
         return "未处理的事件类型", self.get_state()
 

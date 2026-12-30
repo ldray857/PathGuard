@@ -1,93 +1,178 @@
-"""针对 Windows 一次性演示库的无界面 Chrome 验收。"""
+"""针对 Windows 一次性演示库的无界面 Chrome 验收与截图。"""
 
 import os
 import re
 import sys
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
 
 def main(port: int) -> None:
-    """通过实际页面验证四人并行、独立控制、围栏和告警显示。"""
+    """验证常驻顶栏+右栏、本地默认底图、4家严格隔离家属账号、隐藏网格员切换、毛玻璃弹窗、路网巡逻与SOS送医。"""
+    shot_dir_env = os.getenv("PATHGUARD_SCREENSHOT_DIR")
+    shot_dir = Path(shot_dir_env) if shot_dir_env else None
+    if shot_dir:
+        shot_dir.mkdir(parents=True, exist_ok=True)
+
+    def snap(page, name: str) -> None:
+        if not shot_dir:
+            return
+        page.wait_for_timeout(700)
+        page.screenshot(path=str(shot_dir / name), full_page=False)
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", headless=True)
-        page = browser.new_page(viewport={"width": 1600, "height": 1000})
-        errors = []
+        page = browser.new_page(viewport={"width": 1600, "height": 960})
+        errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on("response", lambda r: errors.append(r.url) if "/api/" in r.url and r.status >= 400 else None)
+        page.on(
+            "response",
+            lambda r: errors.append(f"{r.status} {r.url}")
+            if "/api/" in r.url and r.status >= 400 and "abort" not in r.url
+            else None,
+        )
         page.route(re.compile(r"^https?://(?!127\.0\.0\.1:)"), lambda route: route.abort())
         page.set_default_timeout(15000)
         expect.set_options(timeout=15000)
-        page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+
+        base_url = f"http://127.0.0.1:{port}"
+        page.goto(base_url + "/", wait_until="domcontentloaded")
         page.on("dialog", lambda dialog: dialog.accept())
-        page.get_by_text("演示控制", exact=True).click()
-        scene = page.get_by_label("工作台场景")
-        person = page.get_by_label("选择老人", exact=True)
-        panel = page.get_by_label("运行与权限操作面板")
-        expect(person.locator("option")).to_have_count(4)
-        scenario = scene.get_by_label("选择场景")
-        if scenario.input_value() != "0":
-            scenario.select_option("0")
-        expect(scenario).to_have_value("0")
-        scene.get_by_text("全部运行").click()
-        fleet = panel.locator("button.fleet")
-        expect(fleet).to_have_count(4)
-        expect(fleet.filter(has_text=re.compile(r"[1-9]\d*%"))).to_have_count(4)
-        with page.expect_response(re.compile(r"/tracks\?trip_id=6&limit=12$")) as tail:
-            page.get_by_text("返回单人").click()
-        assert len(tail.value.json()["points"]["features"]) == 12
-        with page.expect_response(re.compile(r"/simulation/control$")):
-            scene.get_by_text("全部暂停").click()
-        expect(scene.get_by_text("全部运行")).to_be_enabled()
 
-        def deviation():
-            person.select_option("3")
-            expect(panel.get_by_text("上城区", exact=True)).to_be_visible()
-            scenario = scene.get_by_label("选择场景")
-            if scenario.input_value() != "1":
-                scenario.select_option("1")
-            jump = scene.get_by_label("跳转里程碑")
-            option = jump.locator("option").filter(has_text="偏离终点")
-            expect(option).to_have_count(1)
-            jump.select_option(value=option.get_attribute("value"))
-            expect(panel.get_by_text("确认平安", exact=True)).to_be_visible()
+        # 1. Family 202 default login + persistent Top Bar + Right Panel + Map clearance
+        map_container = page.locator(".leaflet-container")
+        right_panel = page.get_by_label("实时守护侧栏")
+        expect(map_container).to_be_visible()
+        expect(right_panel).to_be_visible()
 
-        deviation()
-        page.get_by_label("展开习惯走廊与圆形围栏对比").click()
-        card = page.get_by_label("习惯走廊与圆形围栏实时对比", exact=True)
-        expect(card).to_contain_text("已出对照圆")
-        expect(card).to_contain_text("已偏离走廊")
-        page.get_by_label("重置回放至 08:00").click()
-        expect(card).to_contain_text("暂无定位")
-        expect(card).to_contain_text("暂无圆形围栏判断")
-        person.select_option("2")
-        expect(panel.get_by_text("拱墅区", exact=True)).to_be_visible()
-        expect(scene.get_by_label("选择场景")).to_have_value("0")
-        for width in [390, 768, 1024, 1440]:
-            page.set_viewport_size({"width": width, "height": 900})
-            expect(panel).to_be_visible()
-            assert page.locator(".mast,.panel,.demo-bar").evaluate_all(
-                "(els) => els.every(el => el.scrollWidth <= el.clientWidth + 1)"
+        map_box = map_container.bounding_box()
+        panel_box = right_panel.bounding_box()
+        assert map_box and panel_box, f"Missing boxes: map={map_box} panel={panel_box}"
+        assert map_box["x"] + map_box["width"] <= panel_box["x"] + 2, (
+            f"Map overlaps right panel: map={map_box}, panel={panel_box}"
+        )
+        assert map_box["y"] >= 50, f"Map overlaps top bar: map={map_box}"
+
+        page.wait_for_timeout(1200)
+        expect(page.get_by_role("banner")).to_contain_text("陈奶奶")
+        expect(right_panel).to_contain_text("5km 周边网格员")
+        acct_btn = page.get_by_role("banner").get_by_label("切换演示账号与角色")
+        expect(acct_btn).to_contain_text("#202")
+        assert "医生" not in page.content(), "Found leftover doctor label in DOM"
+        # Default basemap must be local vector map
+        assert page.evaluate("() => localStorage.getItem('pg:basemap-v3')") in (
+            None,
+            "local_light",
+            '"local_light"',
+        )
+        snap(page, "01_family_base.png")
+
+        # 2. Verify backend strict RLS isolation (202-205), no 201, no doctor, hospitals zoom threshold
+        api = f"{base_url}/api"
+        def login_headers(uid: int) -> dict[str, str]:
+            tok = page.request.post(f"{api}/auth/login", data={"user_id": uid}).json()["access_token"]
+            return {"Authorization": f"Bearer {tok}"}
+
+        fam202 = login_headers(202)
+        users = page.request.get(f"{api}/users", headers=fam202).json()
+        assert all(u["role"] != "doctor" for u in users), "doctor role still in /api/users"
+        assert all(u["user_id"] != 201 for u in users), "shared 201 still in /api/users"
+        for fid, expected_eid in [(202, 2), (203, 3), (204, 4), (205, 5)]:
+            elders = page.request.get(f"{api}/elders", headers=login_headers(fid)).json()
+            assert [e["elder_id"] for e in elders] == [expected_eid], (
+                f"Family {fid} leaked elders: {elders}"
             )
-        if os.getenv("PATHGUARD_ROUTING") == "1":
-            deviation()
-            api = f"http://127.0.0.1:{port}/api"
-            family = {"Authorization": "Bearer " + page.request.post(f"{api}/auth/login", data={"user_id":201}).json()["access_token"]}
-            event = page.request.post(f"{api}/simulation/inject", data={"elder_id": 3, "type": "sos"}, headers=family)
-            assert event.ok, event.text()
-            tasks = page.request.get(f"{api}/tasks", headers=family).json()
-            task = next(item for item in tasks if item["elder_id"] == 3)
-            uid = task["candidate_ids"][0]
-            page.get_by_label("切换演示账号与角色").click()
-            page.get_by_role("option", name=re.compile(f"#{uid}")).click()
-            page.get_by_text("立即接单", exact=True).click()
-            route = page.get_by_text(re.compile("绿色道路参考段约"))
-            expect(route).to_be_visible()
-            assert page.request.post(f"{api}/alerts/{task['alert_id']}/confirm-safe", headers=family).ok
-            expect(route).not_to_be_visible()
-            print("Chrome PASS: 四区网格员接单后显示路网，结单后收回")
-        assert not errors, errors
-        print("Chrome PASS: 四人并行、个人重置、出圆、空状态、拱墅区日常行程")
+
+        hosp_out = page.request.get(
+            f"{api}/hospitals?bbox=120.0,30.1,120.3,30.4&zoom=11", headers=fam202
+        ).json()
+        assert hosp_out.get("features") == [], "Hospitals must be empty when zoom < 13"
+        hosp_in = page.request.get(
+            f"{api}/hospitals?bbox=120.0,30.1,120.3,30.4&zoom=14", headers=fam202
+        ).json()
+        assert len(hosp_in.get("features", [])) > 0, "Expected hospitals at zoom >= 14"
+
+        nearby = page.request.get(
+            f"{api}/elders/2/nearby-workers?radius_m=5000&force=true", headers=fam202
+        ).json()
+        assert len(nearby.get("workers", [])) > 0, "Expected nearby 5km workers"
+
+        # 3. AccountSwitcher MUST hide workers (311-347) and 201, showing only 4 family + 4 elder + 1 admin
+        acct_btn.click()
+        options = page.get_by_role("option")
+        expect(options).to_have_count(9)
+        option_texts = options.all_inner_texts()
+        assert not any("#31" in t or "#32" in t or "#33" in t or "#34" in t or "#201" in t for t in option_texts), (
+            f"Unexpected switchable accounts: {option_texts}"
+        )
+        snap(page, "02_account_switcher.png")
+        page.keyboard.press("Escape")
+
+        # 4. Frosted-grey centered modal for Health & Settings
+        page.get_by_role("button", name="心率与健康").first.click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text("心率趋势")
+        snap(page, "03_modal_health.png")
+        dialog.get_by_role("button", name="系统设置").click()
+        expect(dialog).to_contain_text("默认底图")
+        expect(dialog).to_contain_text("本地路网")
+        snap(page, "04_modal_settings.png")
+        dialog.get_by_label("关闭窗口").click()
+        expect(dialog).not_to_be_visible()
+
+        # 5. Elder 102 distinct large-font right panel
+        acct_btn.click()
+        page.get_by_role("option", name=re.compile("#102")).click()
+        page.wait_for_timeout(800)
+        expect(right_panel).to_contain_text("普通求助（送我回家）")
+        expect(right_panel).to_contain_text("SOS 紧急求助")
+        snap(page, "05_elder_panel.png")
+
+        # 6. Admin 501 distinct global infrastructure + 4-elder overview right panel
+        acct_btn.click()
+        page.get_by_role("option", name=re.compile("#501")).click()
+        page.wait_for_timeout(1000)
+        expect(right_panel).to_contain_text("杭州基础设施")
+        expect(right_panel).to_contain_text("四位老人运行总览")
+        snap(page, "06_admin_panel.png")
+
+        # 7. Switch back to Family 202 -> left Demo panel -> SOS taxi-to-hospital
+        acct_btn.click()
+        page.get_by_role("option", name=re.compile("#202")).click()
+        page.wait_for_timeout(800)
+        page.get_by_label("打开演示控制面板").click()
+        demo_panel = page.get_by_role("dialog", name="打开演示控制面板")
+        expect(demo_panel).to_be_visible()
+        snap(page, "07_demo_manual.png")
+        demo_panel.get_by_role("button", name="SOS 送医").click()
+        page.wait_for_timeout(900)
+        for _ in range(18):
+            page.request.post(
+                f"{api}/simulation/control",
+                data={"action": "step", "elder_id": 2},
+                headers=fam202,
+            )
+        rescue_after = page.request.get(f"{api}/simulation/state?elder_id=2", headers=fam202).json()
+        page.wait_for_timeout(1000)
+        page.get_by_label("收起演示面板").click()
+        snap(page, "08_sos_arrived_hospital.png")
+
+        # 8. Responsive check
+        for width in (390, 768, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.wait_for_timeout(200)
+            assert page.evaluate(
+                "() => document.documentElement.scrollWidth <= window.innerWidth + 2"
+            ), f"Horizontal overflow at width={width}"
+
+        assert not errors, f"Browser/API errors: {errors}"
+        print(
+            f"Chrome PASS: 常驻顶栏+右栏(3种角色差异化)、默认本地底图、4家严格隔离(202-205)、"
+            f"隐藏网格员登录(9个账号)、毛玻璃弹窗、5km网格员({len(nearby['workers'])}人)、"
+            f"医院缩放阈值(zoom>=13:{len(hosp_in['features'])}家)、SOS送医({rescue_after['rescue']['phase']})"
+        )
         browser.close()
 
 

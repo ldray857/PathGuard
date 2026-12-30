@@ -35,10 +35,14 @@ def test_road_trajectory(mock_repo: MockPathGuardRepository):
 
 
 def test_worker_guidance_summary_exact():
+    from shapely.geometry import Point
+
     workers = build_worker_initial_positions()
+    assert len(workers) == 7
     walkway = build_walkway_line()
     elder = walkway.interpolate(0)
-    guidance = compute_guidance(workers[312], elder, [("步道", walkway)])
+    north_worker = Point(elder.x, elder.y + 60)
+    guidance = compute_guidance(north_worker, elder, [("步道", walkway)])
     assert direction_label_zh(guidance.azimuth_deg) == "正南"
     assert math.isclose(guidance.distance_m, 60, abs_tol=0.1)
     assert guidance.distance_to_walkway_m == 0

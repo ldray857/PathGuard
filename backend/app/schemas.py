@@ -5,14 +5,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-UserRole = Literal["elder", "family", "worker", "doctor", "admin"]
+UserRole = Literal["elder", "family", "worker", "admin"]
 DataMode = Literal["mock", "postgres"]
 AccessScope = Literal["location", "alert", "assist", "health"]
 QualityFlag = Literal["valid", "pending", "drift"]
 AlertStatus = Literal["open", "closed"]
 SimulationStatus = Literal["idle", "running", "paused", "finished"]
 SimulationAction = Literal["start", "pause", "resume", "reset", "step", "seek", "scene"]
-InjectEventType = Literal["drift", "disconnect", "reconnect", "sos", "fall", "return_corridor"]
+InjectEventType = Literal["drift", "disconnect", "reconnect", "assist", "sos", "fall", "return_corridor"]
+RescuePhase = Literal[
+    "none", "waiting_worker", "escorting_home", "taxi_to_hospital", "completed_home", "arrived_hospital"
+]
+AssistType = Literal["none", "normal", "sos"]
 
 
 class GeoJSONGeometry(BaseModel):
@@ -54,6 +58,7 @@ class DemoUserOut(BaseModel):
     community: str
     elder_id: int | None = None
     description: str
+    switchable: bool = True
 
 
 class MeResponse(BaseModel):
@@ -178,6 +183,77 @@ class AssistTaskOut(BaseModel):
     guidance: GuidanceOut | None = None
 
 
+class RescueStateOut(BaseModel):
+    """求助/SOS 后的动态救援进度（坐标为 EPSG:4326）。"""
+
+    phase: RescuePhase = "none"
+    assist_type: AssistType = "none"
+    worker_id: int | None = None
+    worker_name: str | None = None
+    worker_lon: float | None = None
+    worker_lat: float | None = None
+    destination_type: Literal["home", "hospital"] | None = None
+    destination_name: str | None = None
+    destination_lon: float | None = None
+    destination_lat: float | None = None
+    transport: Literal["walk", "taxi"] | None = None
+    eta_seconds: int | None = None
+    remaining_m: float | None = None
+    route_coords: list[list[float]] = Field(default_factory=list)
+    completed_at: datetime | None = None
+    message: str | None = None
+
+
+class NearbyWorkerItem(BaseModel):
+    """周边网格员动态位置条目。"""
+
+    user_id: int
+    name: str
+    community: str
+    on_duty: bool
+    lon: float
+    lat: float
+    distance_m: float
+    recorded_at: datetime
+    heading_deg: float = 0.0
+    assigned: bool = False
+
+
+class NearbyWorkersResponse(BaseModel):
+    """周边 5km 网格员查询响应（含 30 秒刷新周期元信息）。"""
+
+    elder_id: int
+    elder_lon: float
+    elder_lat: float
+    radius_m: float
+    computed_at: datetime
+    next_refresh_at: datetime
+    next_refresh_seconds: int
+    refresh_interval_seconds: int = 30
+    workers: list[NearbyWorkerItem] = Field(default_factory=list)
+
+
+class NearestHospitalItem(BaseModel):
+    """最近医院查询结果条目。"""
+
+    id: str
+    name: str
+    district: str
+    address: str
+    kind: str
+    lon: float
+    lat: float
+    distance_m: float
+
+
+class NearestHospitalsResponse(BaseModel):
+    """最近医院查询响应。"""
+
+    origin_lon: float
+    origin_lat: float
+    hospitals: list[NearestHospitalItem] = Field(default_factory=list)
+
+
 class ElderOverviewOut(BaseModel):
     """老人总览响应。"""
 
@@ -189,6 +265,7 @@ class ElderOverviewOut(BaseModel):
     active_alert: AlertOut | None = None
     active_task: AssistTaskOut | None = None
     permissions: ElderPermissionsOut
+    rescue: RescueStateOut = Field(default_factory=RescueStateOut)
 
 
 class TrackSummaryOut(BaseModel):
@@ -272,7 +349,7 @@ class CareAccessOut(BaseModel):
 
 
 class HealthEventOut(BaseModel):
-    """健康与设备事件记录（对医生不含坐标）。"""
+    """健康与设备事件记录。"""
 
     event_id: int
     binding_id: int
@@ -331,6 +408,7 @@ class SimulationStateOut(BaseModel):
     circular_fence_area_m2: float
     corridor_area_m2: float
     active_alert_level: int | None = None
+    rescue: RescueStateOut = Field(default_factory=RescueStateOut)
 
 
 class SimulationControlRequest(BaseModel):
@@ -341,6 +419,31 @@ class SimulationControlRequest(BaseModel):
     scenario: int = Field(default=0, ge=0, le=3)
     speed: float | None = Field(default=None, ge=0.5, le=120.0)
     index: int | None = Field(default=None, ge=0, le=500)
+
+
+class DemoWalkerSummaryOut(BaseModel):
+    """演示模式下单个老人的实时运行概览。"""
+
+    elder_id: int
+    name: str
+    community: str
+    status: SimulationStatus
+    scenario: int = 0
+    current_index: int = 0
+    total_points: int = 0
+    sim_time: datetime | None = None
+    active_alert_level: int | None = None
+    offline: bool = False
+    rescue: RescueStateOut = Field(default_factory=RescueStateOut)
+    point: GeoJSONGeometry | None = None
+
+
+class DemoAllControlRequest(BaseModel):
+    """演示模式四人并发控制请求。"""
+
+    action: Literal["start", "pause", "reset"]
+    speed: float | None = Field(default=None, ge=0.5, le=120.0)
+    mixed: bool = False
 
 
 class SimulationInjectRequest(BaseModel):

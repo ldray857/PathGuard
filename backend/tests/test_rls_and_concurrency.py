@@ -62,8 +62,8 @@ async def test_worker_visibility_0_1_0_and_non_candidate_blocked(mock_repo: Mock
     assert exc_track.value.status_code == 403
 
     # 3. 家属确认平安：任务关闭，接单人位置权限立即归 0
-    alerts_family = await mock_repo.list_alerts(users[201])
-    await mock_repo.confirm_safe(users[201], alerts_family[0].alert_id)
+    alerts_family = await mock_repo.list_alerts(users[202])
+    await mock_repo.confirm_safe(users[202], alerts_family[0].alert_id)
 
     winner_tasks_after = await mock_repo.list_tasks(users[winner_id])
     assert winner_tasks_after[0].end_time is not None
@@ -75,19 +75,15 @@ async def test_worker_visibility_0_1_0_and_non_candidate_blocked(mock_repo: Mock
 
 
 @pytest.mark.anyio
-async def test_doctor_and_admin_isolation(mock_repo: MockPathGuardRepository):
-    """验证医生仅看无坐标健康事件，管理员看不到个人轨迹与实时位置。"""
+async def test_family_health_and_admin_isolation(mock_repo: MockPathGuardRepository):
+    """验证获 health 授权的家属可看无坐标健康事件，管理员看不到个人轨迹与实时位置。"""
     users = {u.user_id: u for u in await mock_repo.list_users()}
     await _advance_to_l3(mock_repo)
 
-    # 医生：无位置、无轨迹，但可看健康事件且不含任何坐标字段
-    doc_ov = await mock_repo.get_elder_overview(users[401], DEMO_ELDER_ID)
-    assert doc_ov.latest_state is None
-    assert doc_ov.permissions.can_view_health is True
-    assert doc_ov.permissions.can_view_location is False
-    with pytest.raises(HTTPException):
-        await mock_repo.get_elder_tracks(users[401], DEMO_ELDER_ID)
-    health_events = await mock_repo.list_health_events(users[401], DEMO_ELDER_ID)
+    # 家属（202）：持有 health 授权可看健康事件，且不含坐标字段
+    fam_ov = await mock_repo.get_elder_overview(users[202], DEMO_ELDER_ID)
+    assert fam_ov.permissions.can_view_health is True
+    health_events = await mock_repo.list_health_events(users[202], DEMO_ELDER_ID)
     assert len(health_events) >= 2
     for ev in health_events:
         dumped = ev.model_dump()
@@ -109,22 +105,22 @@ async def test_revoke_family_access_takes_effect_immediately(mock_repo: MockPath
     users = {u.user_id: u for u in await mock_repo.list_users()}
     await _advance_to_l3(mock_repo)
 
-    ov_before = await mock_repo.get_elder_overview(users[201], DEMO_ELDER_ID)
+    ov_before = await mock_repo.get_elder_overview(users[202], DEMO_ELDER_ID)
     assert ov_before.latest_state is not None
 
-    await mock_repo.revoke_care_access(users[102], DEMO_ELDER_ID, 201, "location")
+    await mock_repo.revoke_care_access(users[102], DEMO_ELDER_ID, 202, "location")
 
-    ov_after = await mock_repo.get_elder_overview(users[201], DEMO_ELDER_ID)
+    ov_after = await mock_repo.get_elder_overview(users[202], DEMO_ELDER_ID)
     assert ov_after.latest_state is None
     assert ov_after.permissions.can_view_location is False
     assert ov_after.permissions.can_view_tracks is False
 
     with pytest.raises(HTTPException) as exc:
-        await mock_repo.get_elder_tracks(users[201], DEMO_ELDER_ID)
+        await mock_repo.get_elder_tracks(users[202], DEMO_ELDER_ID)
     assert exc.value.status_code == 403
 
     sse_payload = await mock_repo.build_sse_tick_payload(
-        201,
+        202,
         mock_repo.get_simulation_snapshot("paused", 30.0, 108),
     )
     assert sse_payload["latest_state"] is None

@@ -2,7 +2,9 @@
 BEGIN;
 SET LOCAL ROLE sw_owner;
 INSERT INTO sw.app_user (user_id,name,role,community) VALUES
- (201,'家属','family','杭州'),
- (401,'陈医生','doctor','杭州'),
+ (202,'陈奶奶家属','family','拱墅区'),
+ (203,'李爷爷家属','family','上城区'),
+ (204,'周奶奶家属','family','西湖区'),
+ (205,'吴爷爷家属','family','滨江区'),
  (501,'系统管理员','admin','杭州');
 COMMIT;

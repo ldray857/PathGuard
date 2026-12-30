@@ -212,6 +212,65 @@ def prepare(folder):
     print(counts)
 
 
+def load_hospitals(conn, demo):
+    """Load data/hangzhou/hospitals.json (or fall back to hangzhou_osm.poi) into hangzhou_osm.hospital."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS hangzhou_osm.hospital (
+        id text PRIMARY KEY,
+        osm_type text,
+        osm_id bigint,
+        name text NOT NULL,
+        district text,
+        address text,
+        category text NOT NULL DEFAULT 'hospital',
+        kind text NOT NULL DEFAULT '医院',
+        source text NOT NULL DEFAULT 'osm',
+        geom geometry(Point,4549) NOT NULL
+    )""")
+    conn.execute("TRUNCATE hangzhou_osm.hospital")
+    hospitals_file = DATA / "hospitals.json"
+    count = 0
+    if hospitals_file.is_file():
+        rows = json.loads(hospitals_file.read_text(encoding="utf-8"))
+        with conn.cursor() as cur:
+            for item in rows:
+                lon = float(item["lon"])
+                lat = float(item["lat"])
+                x, y = PROJECT.transform(lon, lat)
+                cur.execute(
+                    """INSERT INTO hangzhou_osm.hospital(id,osm_type,osm_id,name,district,address,category,kind,source,geom)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,ST_SetSRID(ST_MakePoint(%s,%s),4549))
+                       ON CONFLICT (id) DO NOTHING""",
+                    (
+                        str(item["id"]),
+                        item.get("osm_type"),
+                        int(item["osm_id"]) if item.get("osm_id") is not None else None,
+                        str(item["name"]),
+                        item.get("district") or "",
+                        item.get("address") or "",
+                        item.get("category") or "hospital",
+                        item.get("kind") or "医院",
+                        item.get("source") or "osm",
+                        x,
+                        y,
+                    ),
+                )
+                count += 1
+    else:
+        conn.execute("""INSERT INTO hangzhou_osm.hospital(id,osm_type,osm_id,name,district,address,category,kind,source,geom)
+            SELECT district||'/'||osm_type||'/'||osm_id, osm_type, osm_id, name, district, '',
+                   'hospital', '医院', 'osm_poi', geom
+            FROM hangzhou_osm.poi
+            WHERE category='hospital' AND name IS NOT NULL AND btrim(name)<>''
+            ON CONFLICT (id) DO NOTHING""")
+        row = conn.execute("SELECT count(*) FROM hangzhou_osm.hospital").fetchone()
+        count = int(row[0]) if row else 0
+    conn.execute("CREATE INDEX IF NOT EXISTS hospital_geom_gist ON hangzhou_osm.hospital USING gist(geom)")
+    conn.execute("ANALYZE hangzhou_osm.hospital")
+    print("hospital", count)
+    if demo:
+        conn.execute("GRANT SELECT ON hangzhou_osm.hospital TO sw_elder,sw_family,sw_worker,sw_admin")
+
+
 def load(dsn, demo):
     with psycopg.connect(dsn) as conn:
         conn.execute("CREATE EXTENSION IF NOT EXISTS postgis")
@@ -261,6 +320,7 @@ def load(dsn, demo):
             print(layer, counts)
             if demo:
                 conn.execute(sql.SQL("GRANT SELECT ON {} TO sw_elder,sw_family,sw_worker,sw_admin").format(table))
+        load_hospitals(conn, demo)
         if demo:
             conn.execute("GRANT USAGE ON SCHEMA hangzhou_osm TO sw_elder,sw_family,sw_worker,sw_admin")
 

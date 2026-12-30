@@ -28,7 +28,7 @@ const emit = defineEmits<{
     class="relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-apple disabled:cursor-not-allowed disabled:opacity-50"
     :class="[
       size === 'sm' ? 'h-5 w-9' : 'h-6 w-11',
-      modelValue ? 'bg-zju-800' : 'bg-slate-300/90 hover:bg-slate-400/80'
+      modelValue ? 'bg-blue-500 hover:bg-blue-600' : 'bg-zinc-300/90 hover:bg-zinc-400/80'
     ]"
     @update:model-value="(v) => emit('update:modelValue', Boolean(v))"
   >

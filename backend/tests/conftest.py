@@ -33,7 +33,7 @@ def app():
 
 async def sign_demo_request(request):
     """仅在测试客户端将用例指定的角色转换为签名，不在应用端接受身份头。"""
-    uid=int(request.headers.pop("X-User-Id","201"))
+    uid=int(request.headers.pop("X-User-Id","202"))
     request.headers["Authorization"]="Bearer "+issue(uid)
 
 

@@ -9,9 +9,11 @@ security_invoker = true 视图设计：
 
 import asyncio
 import json
+import math
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -21,7 +23,9 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from app.constants import (
+    DEFAULT_NEARBY_RADIUS_M,
     DEMO_ELDER_ID,
+    NEARBY_REFRESH_SECONDS,
     ROLE_TO_PG_ROLE,
     SRID_METRIC,
     SRID_WGS84,
@@ -50,10 +54,15 @@ from app.schemas import (
     HealthEventOut,
     LatestStateOut,
     MapLayersResponse,
+    NearbyWorkerItem,
+    NearbyWorkersResponse,
+    NearestHospitalItem,
+    NearestHospitalsResponse,
     TracksResponse,
     TrackSummaryOut,
 )
-from app.spatial import circle_area_m2, direction_label_zh
+from app.services.rescue import query_local_hospitals_bbox, query_local_nearest_hospitals
+from app.spatial import azimuth_deg, circle_area_m2, direction_label_zh
 
 
 def _parse_geojson(raw: str | dict[str, Any] | None) -> GeoJSONGeometry | None:
@@ -81,6 +90,16 @@ class PostgresPathGuardRepository:
         """
         self.pool = AsyncConnectionPool(database_url, min_size=2, max_size=12, open=False)
         self.demo_replay = demo_replay
+        self._nearby_cache: dict[tuple[int, int], tuple[float, NearbyWorkersResponse]] = {}
+        self._last_worker_pos: dict[int, tuple[float, float]] = {}
+
+    def invalidate_nearby_cache(self, elder_id: int | None = None) -> None:
+        """派单或重置后清空周边网格员 30 秒缓存。"""
+        if elder_id is None:
+            self._nearby_cache.clear()
+            return
+        for key in [k for k in self._nearby_cache if k[0] == elder_id]:
+            self._nearby_cache.pop(key, None)
 
     async def load_walk_accounts(self) -> dict[int, DemoUserOut]:
         return {u.user_id: u for u in await self.list_users()}
@@ -120,7 +139,10 @@ class PostgresPathGuardRepository:
     async def list_users(self, uid: int | None = None) -> list[DemoUserOut]:
         async with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             await cur.execute("SELECT * FROM sw.account_directory(%s::bigint)", (uid,))
-            return [DemoUserOut(**r,description="") for r in await cur.fetchall()]
+            return [
+                DemoUserOut(**r, description="", switchable=(str(r["role"]) != "worker"))
+                for r in await cur.fetchall()
+            ]
 
     async def get_user_effective_permissions(self, user: DemoUserOut, elder_id: int = DEMO_ELDER_ID) -> list[str]:
         """在事务角色上下文内读取有效权限摘要。"""
@@ -373,7 +395,7 @@ class PostgresPathGuardRepository:
         perms = ElderPermissionsOut(
             can_view_location=can_view_loc,
             can_view_tracks=can_view_loc and user.role in ("elder", "family"),
-            can_view_health=(user.role == "elder") or (user.role == "doctor" and has_health),
+            can_view_health=(user.role == "elder") or (user.role == "family" and has_health),
             can_confirm_safe=(user.role == "elder") or (user.role == "family" and has_alert),
             can_manage_access=user.role == "elder",
             can_request_assist=(user.role == "elder") or (user.role == "family" and has_assist),
@@ -417,7 +439,7 @@ class PostgresPathGuardRepository:
         limit: int = 500,
     ) -> TracksResponse:
         """从 security_invoker 视图 v_location_corridor_match 读取轨迹。"""
-        if user.role in ("worker", "doctor", "admin"):
+        if user.role in ("worker", "admin"):
             raise HTTPException(status_code=403, detail="当前角色无权查看历史轨迹")
 
         async with self.scoped_cursor(user) as cur:
@@ -572,18 +594,17 @@ class PostgresPathGuardRepository:
             ww_rows = await cur.fetchall()
 
             wl_rows: list[dict[str, Any]] = []
-            if user.role != "doctor":
-                await cur.execute(
-                    """
-                    SELECT wl.user_id, u.name, u.community, wl.on_duty, wl.recorded_at,
-                           ST_AsGeoJSON(ST_Transform(wl.geom, %s)) AS geom_json
-                    FROM sw.worker_location wl
-                    JOIN sw.app_user u ON u.user_id = wl.user_id
-                    ORDER BY wl.user_id
-                    """,
-                    (SRID_WGS84,),
-                )
-                wl_rows = list(await cur.fetchall())
+            await cur.execute(
+                """
+                SELECT wl.user_id, u.name, u.community, wl.on_duty, wl.recorded_at,
+                       ST_AsGeoJSON(ST_Transform(wl.geom, %s)) AS geom_json
+                FROM sw.worker_location wl
+                JOIN sw.app_user u ON u.user_id = wl.user_id
+                ORDER BY wl.user_id
+                """,
+                (SRID_WGS84,),
+            )
+            wl_rows = list(await cur.fetchall())
 
         dz_features: list[GeoJSONFeature] = []
         for r in dz_rows:
@@ -716,7 +737,7 @@ class PostgresPathGuardRepository:
 
     async def list_care_access(self, user: DemoUserOut, elder_id: int) -> list[CareAccessOut]:
         """查询 care_access 授权记录。"""
-        if user.role not in ("elder", "family", "doctor"):
+        if user.role not in ("elder", "family"):
             raise HTTPException(status_code=403, detail="无权查看照护授权记录")
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
@@ -756,8 +777,8 @@ class PostgresPathGuardRepository:
         target = await self.lookup_user(payload.user_id)
         if not target:
             raise HTTPException(404, "授权对象不存在")
-        if target.role != ("doctor" if payload.scope == "health" else "family"):
-            raise HTTPException(422, "角色与授权范围不匹配")
+        if target.role != "family":
+            raise HTTPException(422, "仅可向家属账号授予照护权限")
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
@@ -808,7 +829,7 @@ class PostgresPathGuardRepository:
         self, user: DemoUserOut, elder_id: int | None = None, *, alert_id: int | None = None, active_only: bool = False
     ) -> list[AlertOut]:
         """单条推送和总览在数据库内过滤。网格员无 geom 列读取权限。"""
-        if user.role in ("doctor", "admin"):
+        if user.role == "admin":
             return []
         geometry = sql.SQL("NULL") if user.role == "worker" else sql.SQL(
             """CASE WHEN sw.fn_can_view_elder_latest(a.elder_id)
@@ -850,7 +871,7 @@ class PostgresPathGuardRepository:
 
     async def get_alert_history(self, user: DemoUserOut, alert_id: int) -> list[AlertHistoryOut]:
         """查询 alert_history 时间线。"""
-        if user.role in ("doctor", "admin"):
+        if user.role == "admin":
             raise HTTPException(status_code=403, detail="当前角色无权查看告警时间线")
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
@@ -899,8 +920,8 @@ class PostgresPathGuardRepository:
 
     async def list_health_events(self, user: DemoUserOut, elder_id: int) -> list[HealthEventOut]:
         """从 security_invoker 视图 v_health_events 读取健康记录（不含任何空间坐标）。"""
-        if user.role not in ("elder", "doctor"):
-            raise HTTPException(status_code=403, detail="仅老人本人或获授权医生可查看健康事件")
+        if user.role not in ("elder", "family"):
+            raise HTTPException(status_code=403, detail="仅老人本人或获健康授权的家属可查看健康事件")
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
                 """
@@ -962,7 +983,7 @@ class PostgresPathGuardRepository:
         elder_id: int | None = None, active_only: bool = False,
     ) -> list[AssistTaskOut]:
         """查询任务列表，并使用 ST_Azimuth / ST_ClosestPoint / KNN <-> 为接单人计算指引。"""
-        if user.role in ("doctor", "admin"):
+        if user.role == "admin":
             return []
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
@@ -1254,3 +1275,307 @@ class PostgresPathGuardRepository:
         tasks = await self.list_tasks(user, task_id=task_id)
         match = tasks[0] if tasks else None
         return match.model_dump(mode="json") if match else None
+
+    async def get_nearby_workers(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        *,
+        radius_m: float = DEFAULT_NEARBY_RADIUS_M,
+        force: bool = False,
+        assigned_worker_id: int | None = None,
+    ) -> NearbyWorkersResponse:
+        """使用 PostGIS ST_DWithin（EPSG:4549）查询老人周边网格员，含 30 秒重算窗口。"""
+        if user.role == "family":
+            scopes = await self.get_user_effective_permissions(user, elder_id)
+            if not any(s in scopes for s in ("location", "alert", "assist")):
+                raise HTTPException(status_code=403, detail="无权查看该老人周边网格员")
+        elif user.role == "elder" and user.elder_id != elder_id:
+            raise HTTPException(status_code=403, detail="仅可查看本人周边网格员")
+
+        cache_key = (elder_id, int(round(radius_m)))
+        now_mono = time.monotonic()
+        cached = self._nearby_cache.get(cache_key)
+        if not force and cached is not None:
+            cached_at, cached_resp = cached
+            elapsed = now_mono - cached_at
+            if elapsed < NEARBY_REFRESH_SECONDS:
+                secs_left = max(1, int(math.ceil(NEARBY_REFRESH_SECONDS - elapsed)))
+                return cached_resp.model_copy(update={"next_refresh_seconds": secs_left})
+
+        if self.demo_replay:
+            try:
+                skip_ids = [assigned_worker_id] if assigned_worker_id is not None else []
+                async with self.pool.connection() as conn:
+                    await conn.execute(
+                        "SELECT sw.demo_tick_workers(%s::double precision, %s::bigint[])",
+                        (10.0, skip_ids),
+                    )
+            except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable):
+                pass
+
+        async with self.scoped_cursor(user) as cur:
+            await cur.execute(
+                """
+                WITH origin AS (
+                    SELECT COALESCE(
+                        (SELECT geom FROM sw.elder_latest_state WHERE elder_id = %s AND geom IS NOT NULL),
+                        (SELECT geom FROM sw.familiar_place WHERE elder_id = %s AND place_type = 'home' LIMIT 1)
+                    ) AS geom
+                )
+                SELECT
+                    ST_X(ST_Transform(o.geom, 4326)) AS elder_lon,
+                    ST_Y(ST_Transform(o.geom, 4326)) AS elder_lat,
+                    wl.user_id, u.name, u.community, wl.on_duty, wl.recorded_at,
+                    ST_X(wl.geom) AS wx, ST_Y(wl.geom) AS wy,
+                    ST_X(ST_Transform(wl.geom, 4326)) AS wlon,
+                    ST_Y(ST_Transform(wl.geom, 4326)) AS wlat,
+                    ST_Distance(wl.geom, o.geom) AS distance_m
+                FROM origin o
+                JOIN sw.worker_location wl ON (
+                    o.geom IS NOT NULL AND (
+                        ST_DWithin(wl.geom, o.geom, %s)
+                        OR (%s::bigint IS NOT NULL AND wl.user_id = %s::bigint)
+                    )
+                )
+                JOIN sw.app_user u ON u.user_id = wl.user_id
+                ORDER BY (wl.user_id = %s::bigint) DESC, distance_m ASC
+                """,
+                (elder_id, elder_id, radius_m, assigned_worker_id, assigned_worker_id, assigned_worker_id),
+            )
+            rows = list(await cur.fetchall())
+
+            # 若该老人无可见位置（例如未开始或网格员视角），回退到熟悉地点或首页中心。
+            elder_lon: float
+            elder_lat: float
+            if rows:
+                elder_lon = float(rows[0]["elder_lon"])
+                elder_lat = float(rows[0]["elder_lat"])
+            else:
+                await cur.execute(
+                    """
+                    SELECT ST_X(ST_Transform(geom, 4326)) AS lon, ST_Y(ST_Transform(geom, 4326)) AS lat
+                    FROM sw.familiar_place WHERE elder_id = %s AND place_type = 'home' LIMIT 1
+                    """,
+                    (elder_id,),
+                )
+                home_row = await cur.fetchone()
+                if home_row:
+                    elder_lon, elder_lat = float(home_row["lon"]), float(home_row["lat"])
+                else:
+                    elder_lon, elder_lat = 120.132773, 30.308495
+
+        items: list[NearbyWorkerItem] = []
+        for r in rows:
+            uid = int(r["user_id"])
+            wx, wy = float(r["wx"]), float(r["wy"])
+            prev = self._last_worker_pos.get(uid)
+            heading = 0.0
+            if prev is not None and math.hypot(wx - prev[0], wy - prev[1]) > 0.5:
+                from shapely.geometry import Point as ShpPoint
+
+                heading = round(azimuth_deg(ShpPoint(*prev), ShpPoint(wx, wy)), 1)
+            self._last_worker_pos[uid] = (wx, wy)
+            items.append(
+                NearbyWorkerItem(
+                    user_id=uid,
+                    name=str(r["name"]),
+                    community=str(r["community"]),
+                    on_duty=bool(r["on_duty"]),
+                    lon=round(float(r["wlon"]), 6),
+                    lat=round(float(r["wlat"]), 6),
+                    distance_m=round(float(r["distance_m"]), 1),
+                    recorded_at=r["recorded_at"],
+                    heading_deg=heading,
+                    assigned=(assigned_worker_id is not None and uid == assigned_worker_id),
+                )
+            )
+
+        now_dt = datetime.now().astimezone()
+        resp = NearbyWorkersResponse(
+            elder_id=elder_id,
+            elder_lon=round(elder_lon, 6),
+            elder_lat=round(elder_lat, 6),
+            radius_m=radius_m,
+            computed_at=now_dt,
+            next_refresh_at=now_dt + timedelta(seconds=NEARBY_REFRESH_SECONDS),
+            next_refresh_seconds=NEARBY_REFRESH_SECONDS,
+            refresh_interval_seconds=NEARBY_REFRESH_SECONDS,
+            workers=items,
+        )
+        self._nearby_cache[cache_key] = (now_mono, resp)
+        return resp
+
+    async def get_hospitals_in_bbox(
+        self,
+        user: DemoUserOut,
+        west: float,
+        south: float,
+        east: float,
+        north: float,
+        zoom: int,
+    ) -> GeoJSONFeatureCollection:
+        """按缩放级别与视窗返回杭州医院 POI（zoom < 13 返回空集合）。"""
+        if zoom < 13:
+            return GeoJSONFeatureCollection(features=[])
+        q_west = max(west, 119.5)
+        q_south = max(south, 29.8)
+        q_east = min(east, 121.0)
+        q_north = min(north, 30.8)
+        if q_west >= q_east or q_south >= q_north:
+            return GeoJSONFeatureCollection(features=[])
+        try:
+            async with self.scoped_cursor(user) as cur:
+                await cur.execute(
+                    """
+                    SELECT id, name, district, address, category, kind, source,
+                           ST_X(ST_Transform(geom, 4326)) AS lon,
+                           ST_Y(ST_Transform(geom, 4326)) AS lat
+                    FROM hangzhou_osm.hospital
+                    WHERE ST_Intersects(geom, ST_Transform(ST_MakeEnvelope(%s,%s,%s,%s,4326),4549))
+                    ORDER BY id
+                    LIMIT 200
+                    """,
+                    (q_west, q_south, q_east, q_north),
+                )
+                rows = list(await cur.fetchall())
+            if not rows:
+                return query_local_hospitals_bbox(q_west, q_south, q_east, q_north, zoom)
+            return GeoJSONFeatureCollection(
+                features=[
+                    GeoJSONFeature(
+                        id=str(r["id"]),
+                        geometry=GeoJSONGeometry(type="Point", coordinates=[round(float(r["lon"]), 6), round(float(r["lat"]), 6)]),
+                        properties={
+                            "id": str(r["id"]),
+                            "name": str(r["name"]),
+                            "district": str(r["district"] or ""),
+                            "address": str(r["address"] or ""),
+                            "kind": str(r["kind"] or "医院"),
+                            "category": str(r["category"] or "hospital"),
+                            "source": str(r["source"] or "osm"),
+                        },
+                    )
+                    for r in rows
+                ]
+            )
+        except (
+            psycopg.errors.UndefinedTable,
+            psycopg.errors.InvalidSchemaName,
+            psycopg.errors.InsufficientPrivilege,
+        ):
+            return query_local_hospitals_bbox(q_west, q_south, q_east, q_north, zoom)
+
+    async def get_nearest_hospitals(
+        self,
+        user: DemoUserOut,
+        *,
+        elder_id: int | None = None,
+        lon: float | None = None,
+        lat: float | None = None,
+        limit: int = 3,
+        emergency_only: bool = False,
+    ) -> NearestHospitalsResponse:
+        """使用 PostGIS KNN <-> 在 EPSG:4549 下查询最近杭州医院。"""
+        origin_lon = lon
+        origin_lat = lat
+        if (origin_lon is None or origin_lat is None) and elder_id is not None:
+            async with self.scoped_cursor(user) as cur:
+                await cur.execute(
+                    """
+                    SELECT ST_X(ST_Transform(geom, 4326)) AS lon, ST_Y(ST_Transform(geom, 4326)) AS lat
+                    FROM sw.elder_latest_state WHERE elder_id = %s AND geom IS NOT NULL
+                    """,
+                    (elder_id,),
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    await cur.execute(
+                        """
+                        SELECT ST_X(ST_Transform(geom, 4326)) AS lon, ST_Y(ST_Transform(geom, 4326)) AS lat
+                        FROM sw.familiar_place WHERE elder_id = %s AND place_type = 'home' LIMIT 1
+                        """,
+                        (elder_id,),
+                    )
+                    row = await cur.fetchone()
+                if row is not None:
+                    origin_lon, origin_lat = float(row["lon"]), float(row["lat"])
+        if origin_lon is None or origin_lat is None:
+            raise HTTPException(status_code=422, detail="请提供 elder_id 或经纬度坐标")
+        safe_limit = max(1, min(limit, 20))
+        try:
+            rows: list[dict[str, Any]] = []
+            async with self.scoped_cursor(user) as cur:
+                if emergency_only:
+                    await cur.execute(
+                        """
+                        WITH origin AS (
+                            SELECT ST_Transform(ST_SetSRID(ST_MakePoint(%s, %s), 4326), 4549) AS geom
+                        )
+                        SELECT h.id, h.name, h.district, h.address, h.kind,
+                               ST_X(ST_Transform(h.geom, 4326)) AS lon,
+                               ST_Y(ST_Transform(h.geom, 4326)) AS lat,
+                               ST_Distance(h.geom, o.geom) AS distance_m
+                        FROM hangzhou_osm.hospital h CROSS JOIN origin o
+                        WHERE h.kind IN ('综合医院', '中医院')
+                          AND h.name !~ '美容|整形|口腔|牙科|眼科|皮肤|医美|妇产|妇幼|儿童|精神|心理|耳鼻喉|康复|肛肠|生殖|不孕|植发|体检|月子|护理|宠物|兽医'
+                        ORDER BY h.geom <-> o.geom
+                        LIMIT %s
+                        """,
+                        (origin_lon, origin_lat, safe_limit),
+                    )
+                    rows = list(await cur.fetchall())
+                if not rows:
+                    await cur.execute(
+                        """
+                        WITH origin AS (
+                            SELECT ST_Transform(ST_SetSRID(ST_MakePoint(%s, %s), 4326), 4549) AS geom
+                        )
+                        SELECT h.id, h.name, h.district, h.address, h.kind,
+                               ST_X(ST_Transform(h.geom, 4326)) AS lon,
+                               ST_Y(ST_Transform(h.geom, 4326)) AS lat,
+                               ST_Distance(h.geom, o.geom) AS distance_m
+                        FROM hangzhou_osm.hospital h CROSS JOIN origin o
+                        ORDER BY h.geom <-> o.geom
+                        LIMIT %s
+                        """,
+                        (origin_lon, origin_lat, safe_limit),
+                    )
+                    rows = list(await cur.fetchall())
+            if not rows:
+                return NearestHospitalsResponse(
+                    origin_lon=round(origin_lon, 6),
+                    origin_lat=round(origin_lat, 6),
+                    hospitals=query_local_nearest_hospitals(
+                        origin_lon, origin_lat, safe_limit, emergency_only=emergency_only
+                    ),
+                )
+            return NearestHospitalsResponse(
+                origin_lon=round(origin_lon, 6),
+                origin_lat=round(origin_lat, 6),
+                hospitals=[
+                    NearestHospitalItem(
+                        id=str(r["id"]),
+                        name=str(r["name"]),
+                        district=str(r["district"] or ""),
+                        address=str(r["address"] or ""),
+                        kind=str(r["kind"] or "医院"),
+                        lon=round(float(r["lon"]), 6),
+                        lat=round(float(r["lat"]), 6),
+                        distance_m=round(float(r["distance_m"]), 1),
+                    )
+                    for r in rows
+                ],
+            )
+        except (
+            psycopg.errors.UndefinedTable,
+            psycopg.errors.InvalidSchemaName,
+            psycopg.errors.InsufficientPrivilege,
+        ):
+            return NearestHospitalsResponse(
+                origin_lon=round(origin_lon, 6),
+                origin_lat=round(origin_lat, 6),
+                hospitals=query_local_nearest_hospitals(
+                    origin_lon, origin_lat, safe_limit, emergency_only=emergency_only
+                ),
+            )

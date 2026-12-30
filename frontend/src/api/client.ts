@@ -13,8 +13,13 @@ import type {
   MapLayersResponse,
   MeResponse,
   SimulationState,
+  GeoFeatureCollection,
   GeoPoint,
-  TracksResponse
+  HospitalPoi,
+  NearestHospitalsResponse,
+  NearbyWorkersResponse,
+  TracksResponse,
+  WalkerSummaryItem
 } from '@/types/api'
 
 export class ApiError extends Error {
@@ -29,7 +34,7 @@ export class ApiError extends Error {
   }
 }
 
-let activeUserId = 201
+let activeUserId = 202
 let demo = false
 let session: { uid: number; token: string; until: number } | null = null
 let pending: { uid: number; login: Promise<string> } | null = null
@@ -160,6 +165,12 @@ export interface WalkerState {
 }
 export const api = {
   walkers: () => request<WalkerState[]>('/api/manage/walkers'),
+  walkersSummary: () => request<WalkerSummaryItem[]>('/api/demo/walkers-summary'),
+  simulationDemoAll: (payload: { action: 'start' | 'pause' | 'reset'; speed?: number; mixed?: boolean }) =>
+    request<{ ok: boolean; message?: string; walkers?: WalkerSummaryItem[] }>('/api/simulation/demo-all', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
   osm: (layer: string, bounds: string, signal: AbortSignal) =>
     request<GeoJSON.FeatureCollection & { truncated: boolean }>('/api/manage/osm/' + layer + '?' + bounds, {
       signal
@@ -257,6 +268,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
+  nearbyWorkers: (elderId: number, radiusM = 5000, force = false) =>
+    request<NearbyWorkersResponse>(
+      `/api/elders/${elderId}/nearby-workers?radius_m=${radiusM}&force=${force ? 'true' : 'false'}`
+    ),
+  hospitals: (bbox: string, zoom: number, signal?: AbortSignal) =>
+    request<GeoFeatureCollection<GeoPoint, Omit<HospitalPoi, 'lon' | 'lat'>>>(
+      `/api/hospitals?bbox=${encodeURIComponent(bbox)}&zoom=${zoom}`,
+      signal ? { signal } : undefined
+    ),
+  nearestHospitals: (params: { elder_id?: number; lon?: number; lat?: number; limit?: number }) => {
+    const qs = new URLSearchParams()
+    if (params.elder_id !== undefined) qs.set('elder_id', String(params.elder_id))
+    if (params.lon !== undefined) qs.set('lon', String(params.lon))
+    if (params.lat !== undefined) qs.set('lat', String(params.lat))
+    if (params.limit !== undefined) qs.set('limit', String(params.limit))
+    return request<NearestHospitalsResponse>(`/api/hospitals/nearest?${qs.toString()}`)
+  },
   simulationInject: (type: InjectionType, elder_id: number) =>
     request<{ message: string; data: SimulationState }>('/api/simulation/inject', {
       method: 'POST',

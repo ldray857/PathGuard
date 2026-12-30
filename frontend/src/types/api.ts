@@ -1,11 +1,86 @@
 export type DataMode = 'mock' | 'postgres'
-export type UserRole = 'elder' | 'family' | 'worker' | 'doctor' | 'admin'
+export type UserRole = 'elder' | 'family' | 'worker' | 'admin'
 export type QualityFlag = 'valid' | 'pending' | 'drift'
 export type AlertLevel = 1 | 2 | 3
 export type AlertStatus = 'open' | 'active' | 'closed' | string
 export type SimulationStatus = 'idle' | 'running' | 'playing' | 'paused' | 'finished' | 'completed' | string
-export type InjectionType = 'drift' | 'disconnect' | 'reconnect' | 'sos' | 'fall' | 'return_corridor'
+export type InjectionType = 'drift' | 'disconnect' | 'reconnect' | 'assist' | 'sos' | 'fall' | 'return_corridor'
 export type AccessScope = 'location' | 'tracks' | 'health' | 'assist' | 'alert' | string
+
+export type RescuePhase =
+  | 'none'
+  | 'waiting_worker'
+  | 'escorting_home'
+  | 'taxi_to_hospital'
+  | 'completed_home'
+  | 'arrived_hospital'
+
+export type RescueAssistType = 'none' | 'normal' | 'sos'
+
+export interface RescueState {
+  phase: RescuePhase
+  assist_type: RescueAssistType
+  worker_id: number | null
+  worker_name: string | null
+  worker_lon: number | null
+  worker_lat: number | null
+  destination_type: 'home' | 'hospital' | null
+  destination_name: string | null
+  destination_lon: number | null
+  destination_lat: number | null
+  transport: 'walk' | 'taxi' | null
+  eta_seconds: number | null
+  remaining_m: number | null
+  route_coords: [number, number][]
+  completed_at: string | null
+  message: string | null
+}
+
+export interface NearbyWorker {
+  user_id: number
+  name: string
+  community?: string | null
+  on_duty: boolean
+  lon: number
+  lat: number
+  distance_m: number
+  recorded_at?: string | null
+  heading_deg?: number | null
+  assigned?: boolean
+}
+
+export interface NearbyWorkersResponse {
+  elder_id: number
+  elder_lon: number | null
+  elder_lat: number | null
+  radius_m: number
+  computed_at: string
+  next_refresh_at?: string | null
+  next_refresh_seconds?: number
+  refresh_interval_seconds: number
+  workers: NearbyWorker[]
+}
+
+export interface HospitalPoi {
+  id: string
+  osm_type?: string
+  osm_id?: number
+  name: string
+  district?: string | null
+  address?: string | null
+  category?: string
+  kind?: string | null
+  lon: number
+  lat: number
+  source?: string
+  distance_m?: number | null
+}
+
+export interface NearestHospitalsResponse {
+  origin_lon: number
+  origin_lat: number
+  hospitals: HospitalPoi[]
+}
 
 export interface GeoPoint {
   type: 'Point'
@@ -52,6 +127,22 @@ export interface AppUser {
   community?: string | null
   elder_id?: number | null
   description?: string
+  switchable?: boolean
+}
+
+export interface WalkerSummaryItem {
+  elder_id: number
+  name: string
+  community?: string | null
+  status: SimulationStatus
+  scenario: number
+  current_index: number
+  total_points: number
+  sim_time: string | null
+  active_alert_level: AlertLevel | null
+  offline: boolean
+  rescue?: RescueState | null
+  point?: GeoPoint | null
 }
 
 export interface UserPermissions {
@@ -183,6 +274,7 @@ export interface ElderOverview {
   familiar_places: GeoFeatureCollection<GeoPoint, FamiliarPlaceProps>
   active_alert: AlertItem | null
   active_task: AssistTask | null
+  rescue?: RescueState | null
   permissions: UserPermissions
 }
 
@@ -285,6 +377,7 @@ export interface SimulationState {
   circular_fence_area_m2: number | null
   corridor_area_m2: number | null
   active_alert_level: AlertLevel | null
+  rescue?: RescueState | null
 }
 
 export interface ConcurrentAcceptOutcome {

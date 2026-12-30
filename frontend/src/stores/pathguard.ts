@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { useIntervalFn } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { ApiError, api, setApiUserId, type WalkerState } from '@/api/client'
 import { PathGuardSseClient } from '@/api/sse'
@@ -15,15 +16,34 @@ import type {
   ElderInfo,
   ElderOverview,
   HealthEvent,
+  HospitalPoi,
   InjectionType,
   MapLayersResponse,
+  NearbyWorker,
+  RescueState,
   SimulationState,
   TracksResponse,
-  UserPermissions
+  UserPermissions,
+  WalkerSummaryItem
 } from '@/types/api'
 
 export type BasemapId = 'local_light' | 'osm' | 'osm_hot' | 'esri_imagery'
 export type MapPopoverKey = 'layers' | 'compare' | 'simulate' | 'legend' | null
+export type ModalKey =
+  | null
+  | 'alerts'
+  | 'tasks'
+  | 'health'
+  | 'corridors'
+  | 'places'
+  | 'access'
+  | 'duty'
+  | 'spatial'
+  | 'devices'
+  | 'users'
+  | 'fleet'
+  | 'compare'
+  | 'settings'
 
 export interface LayerVisibility {
   road: boolean
@@ -39,6 +59,9 @@ export interface LayerVisibility {
   tracks: boolean
   workers: boolean
   guidance: boolean
+  nearbyWorkers: boolean
+  nearbyRadius: boolean
+  hospitals: boolean
 }
 
 export interface ToastMessage {
@@ -48,13 +71,15 @@ export interface ToastMessage {
 }
 
 const FALLBACK_USERS: AppUser[] = [
-  { user_id: 102, name: '陈奶奶', role: 'elder', community: '拱墅区', elder_id: 2 },
-  { user_id: 201, name: '家属', role: 'family', community: '拱墅区' },
-  { user_id: 311, name: '网格员甲', role: 'worker', community: '拱墅区' },
-  { user_id: 312, name: '网格员乙', role: 'worker', community: '拱墅区' },
-  { user_id: 313, name: '网格员丙', role: 'worker', community: '拱墅区' },
-  { user_id: 401, name: '陈医生', role: 'doctor', community: '拱墅区' },
-  { user_id: 501, name: '系统管理员', role: 'admin', community: '拱墅区' }
+  { user_id: 202, name: '陈奶奶家属', role: 'family', community: '拱墅区', elder_id: 2, switchable: true },
+  { user_id: 203, name: '李爷爷家属', role: 'family', community: '上城区', elder_id: 3, switchable: true },
+  { user_id: 204, name: '周奶奶家属', role: 'family', community: '西湖区', elder_id: 4, switchable: true },
+  { user_id: 205, name: '吴爷爷家属', role: 'family', community: '滨江区', elder_id: 5, switchable: true },
+  { user_id: 102, name: '陈奶奶', role: 'elder', community: '拱墅区', elder_id: 2, switchable: true },
+  { user_id: 103, name: '李爷爷', role: 'elder', community: '上城区', elder_id: 3, switchable: true },
+  { user_id: 104, name: '周奶奶', role: 'elder', community: '西湖区', elder_id: 4, switchable: true },
+  { user_id: 105, name: '吴爷爷', role: 'elder', community: '滨江区', elder_id: 5, switchable: true },
+  { user_id: 501, name: '系统管理员', role: 'admin', community: '杭州市', switchable: true }
 ]
 
 const EMPTY_PERMISSIONS: UserPermissions = {
@@ -78,23 +103,41 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const sseState = ref<'connecting' | 'open' | 'reconnecting' | 'closed'>('closed')
 
   const users = ref<AppUser[]>(FALLBACK_USERS)
-  const currentUserId = ref(201)
-  const currentUser = ref<AppUser>(FALLBACK_USERS[1])
+  const currentUserId = ref(202)
+  const currentUser = ref<AppUser>(FALLBACK_USERS[0])
   const permissions = ref<UserPermissions>({ ...EMPTY_PERMISSIONS })
 
   const elders = ref<ElderInfo[]>([])
   const selectedElderId = ref<number>(2)
   const walkers = shallowRef<WalkerState[]>([])
+  const walkersSummary = shallowRef<WalkerSummaryItem[]>([])
+  const totalHospitalCount = ref<number>(230)
   const showAll = ref(false)
   let fleetVersion = 0
   async function refreshWalkers() {
     const version = ++fleetVersion
-    if (currentRole.value !== 'family' || dataMode.value !== 'postgres') return
+    if (dataMode.value !== 'postgres') return
+    if (currentRole.value !== 'family' && currentRole.value !== 'admin') return
     try {
-      const rows = await api.walkers()
-      if (version === fleetVersion) walkers.value = rows
+      const [rows, summary] = await Promise.all([
+        api.walkers().catch(() => [] as WalkerState[]),
+        api.walkersSummary().catch(() => [] as WalkerSummaryItem[])
+      ])
+      if (version === fleetVersion) {
+        walkers.value = rows
+        if (summary.length) walkersSummary.value = summary
+      }
     } catch {
       if (version === fleetVersion) walkers.value = []
+    }
+  }
+
+  async function refreshWalkersSummary() {
+    try {
+      const rows = await api.walkersSummary()
+      if (Array.isArray(rows)) walkersSummary.value = rows
+    } catch {
+      // keep previous summary
     }
   }
 
@@ -113,8 +156,43 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const healthEvents = ref<HealthEvent[]>([])
 
   const simState = ref<SimulationState | null>(null)
+  const rescue = computed<RescueState | null>(
+    () => simState.value?.rescue ?? overview.value?.rescue ?? null
+  )
 
-  // RLS status flags for explicit UI explanation
+  // Nearby 5km dynamic grid workers (30s refresh cadence)
+  const nearbyWorkers = shallowRef<NearbyWorker[]>([])
+  const nearbyRadiusM = ref(5000)
+  const nearbyComputedAt = ref<string | null>(null)
+  const nearbySecondsLeft = ref(30)
+  const nearbyElderAnchor = ref<[number, number] | null>(null)
+  const nearbyLoading = ref(false)
+  let nearbyVersion = 0
+
+  // Hangzhou hospital POIs (shown at zoom >= 13)
+  const hospitals = shallowRef<HospitalPoi[]>([])
+  const hospitalLoading = ref(false)
+  let hospitalAbort: AbortController | null = null
+
+  // Modal & Demo panel coordination
+  const activeModal = ref<ModalKey>(null)
+  const demoPanelOpen = ref(false)
+  const modalPickingHint = ref('')
+
+  function openModal(key: Exclude<ModalKey, null>) {
+    activeModal.value = key
+    demoPanelOpen.value = false
+    activeMapPopover.value = null
+  }
+
+  function closeModal() {
+    activeModal.value = null
+    pickPlaceMode.value = false
+    drawPolygon.value = false
+    modalPickingHint.value = ''
+  }
+
+  // Permission flags for explicit UI explanation
   const tracksDeniedReason = ref<string | null>(null)
   const healthDeniedReason = ref<string | null>(null)
   const accessDeniedReason = ref<string | null>(null)
@@ -147,7 +225,10 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     walkways: false,
     tracks: true,
     workers: false,
-    guidance: true
+    guidance: true,
+    nearbyWorkers: true,
+    nearbyRadius: true,
+    hospitals: true
   })
 
   function toggleMapPopover(key: Exclude<MapPopoverKey, null>) {
@@ -207,6 +288,11 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     accessList.value = []
     permissions.value = { ...EMPTY_PERMISSIONS }
     concurrentDemoResult.value = null
+    nearbyVersion++
+    nearbyWorkers.value = []
+    nearbyComputedAt.value = null
+    nearbyElderAnchor.value = null
+    nearbySecondsLeft.value = 30
   }
 
   let refreshTimer: number | null = null
@@ -260,7 +346,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   })
 
   const canSeeElderLocation = computed(() => {
-    if (currentRole.value === 'doctor' || currentRole.value === 'admin') return false
+    if (currentRole.value === 'admin') return false
     if (currentRole.value === 'worker') {
       return Boolean(acceptedTaskWithGuidance.value?.elder_latest?.geom)
     }
@@ -271,11 +357,86 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     if (currentRole.value === 'worker') {
       return acceptedTaskWithGuidance.value?.elder_latest ?? null
     }
-    if (currentRole.value === 'doctor' || currentRole.value === 'admin') {
+    if (currentRole.value === 'admin') {
       return null
     }
     return overview.value?.latest_state ?? null
   })
+
+  async function refreshNearbyWorkers(force = false) {
+    const elderId = selectedElderId.value
+    if (!initialized.value && !elders.value.length) return
+    if (!elderId || !elders.value.length) return
+    if (currentRole.value === 'admin') return
+    if (currentRole.value === 'family' && !overview.value?.permissions?.can_view_location && !force) return
+    const version = ++nearbyVersion
+    nearbyLoading.value = true
+    try {
+      const res = await api.nearbyWorkers(elderId, nearbyRadiusM.value, force)
+      if (version !== nearbyVersion) return
+      nearbyWorkers.value = Array.isArray(res.workers) ? res.workers : []
+      nearbyComputedAt.value = res.computed_at ?? new Date().toISOString()
+      nearbySecondsLeft.value = Math.max(
+        1,
+        Math.min(30, Math.round(res.next_refresh_seconds ?? res.refresh_interval_seconds ?? 30))
+      )
+      if (res.elder_lon != null && res.elder_lat != null) {
+        nearbyElderAnchor.value = [res.elder_lon, res.elder_lat]
+      }
+    } catch {
+      if (version === nearbyVersion) {
+        nearbySecondsLeft.value = 30
+      }
+    } finally {
+      if (version === nearbyVersion) nearbyLoading.value = false
+    }
+  }
+
+  async function fetchHospitals(bbox: string, zoom: number) {
+    if (zoom < 13) {
+      hospitalAbort?.abort()
+      hospitalAbort = null
+      hospitals.value = []
+      return
+    }
+    hospitalAbort?.abort()
+    const controller = new AbortController()
+    hospitalAbort = controller
+    hospitalLoading.value = true
+    try {
+      const res = await api.hospitals(bbox, zoom, controller.signal)
+      if (controller.signal.aborted) return
+      const list: HospitalPoi[] = (res.features ?? [])
+        .filter((f) => f.geometry?.type === 'Point' && Array.isArray(f.geometry.coordinates))
+        .map((f) => ({
+          ...f.properties,
+          id: String(f.properties?.id ?? ''),
+          name: String(f.properties?.name ?? '医院'),
+          lon: f.geometry.coordinates[0],
+          lat: f.geometry.coordinates[1]
+        }))
+      hospitals.value = list
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return
+    } finally {
+      if (hospitalAbort === controller) {
+        hospitalAbort = null
+        hospitalLoading.value = false
+      }
+    }
+  }
+
+  // 30-second countdown & auto-refresh for nearby 5km workers via @vueuse/core
+  useIntervalFn(() => {
+    if (!initialized.value || document.hidden) return
+    if (!elders.value.length || currentRole.value === 'admin') return
+    if (nearbySecondsLeft.value > 1) {
+      nearbySecondsLeft.value -= 1
+    } else {
+      nearbySecondsLeft.value = 30
+      void refreshNearbyWorkers(true)
+    }
+  }, 1000)
 
   // Escalation notification via vue-sonner when active alert level rises
   watch(
@@ -445,7 +606,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
         p.reason === 'access_changed' ||
         (p.reason === 'data_changed' &&
           !elders.value.length &&
-          ['family', 'doctor', 'elder'].includes(currentRole.value))
+          ['family', 'elder'].includes(currentRole.value))
       ) {
         void loadAllForCurrentUser()
         return
@@ -551,7 +712,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }
     if (Array.isArray(eldersRes)) {
       elders.value = eldersRes
-      if (!eldersRes.length && ['family', 'elder', 'doctor'].includes(currentRole.value)) {
+      if (!eldersRes.length && ['family', 'elder'].includes(currentRole.value)) {
         invalidatePrivateData()
         return
       }
@@ -572,6 +733,12 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }
 
     await refreshDynamicData(true)
+    if (currentRole.value === 'admin' && dataMode.value === 'postgres') {
+      void refreshWalkersSummary()
+    }
+    if (currentRole.value !== 'admin' && elders.value.length) {
+      void refreshNearbyWorkers(true)
+    }
   }
 
   async function loadTrack(eldId: number, full: boolean): Promise<TracksResponse> {
@@ -616,7 +783,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
     const personal = role === 'elder' || role === 'family'
     const requests: Promise<unknown>[] = []
-    if ((personal || role === 'doctor') && !elders.value.length) return
+    if (personal && !elders.value.length) return
     if (personal && simState.value?.playback_enabled)
       requests.push(
         api
@@ -724,7 +891,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       )
 
     // Duty changes and zone edits send data_changed. Regular ticks only move people.
-    if (role !== 'doctor' && (includeStaticOverview || !mapLayers.value))
+    if (includeStaticOverview || !mapLayers.value)
       requests.push(
         api
           .mapLayers()
@@ -735,8 +902,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
           .catch(() => undefined)
       )
 
-    // Health events are only visible to elders and authorized doctors.
-    if (role === 'elder' || role === 'doctor') {
+    // Health events are visible to elders and granted family members.
+    if (role === 'elder' || role === 'family') {
       requests.push(
         api
           .healthEvents(elderId)
@@ -749,13 +916,13 @@ export const usePathGuardStore = defineStore('pathguard', () => {
             if (version !== refreshVersion) return
             healthEvents.value = []
             if (err instanceof ApiError && err.status === 403) {
-              healthDeniedReason.value = err.detail || '当前角色无健康记录访问权限'
+              healthDeniedReason.value = err.detail || '暂无健康记录查看权限'
             }
           })
       )
     } else {
       healthEvents.value = []
-      healthDeniedReason.value = '该角色未授权访问健康事件'
+      healthDeniedReason.value = '当前身份不查看健康记录'
     }
 
     // Access list (elder, family)
@@ -809,7 +976,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       if (action === 'seek' || action === 'start') concurrentDemoResult.value = null
       if (action === 'reset') {
         concurrentDemoResult.value = null
-        notify('已重置回放至 08:00:00 起点', 'info')
+        notify('已重置到 08:00:00 起点', 'info')
+        void refreshNearbyWorkers(true)
       }
       await refreshDynamicData(true)
     } catch (err) {
@@ -823,10 +991,16 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       const result = await api.simulationInject(type, selectedElderId.value)
       if (requested !== session) return
       simState.value = result.data
-      notify(result.message, type === 'sos' || type === 'fall' ? 'warning' : 'info')
+      notify(
+        result.message,
+        type === 'sos' || type === 'fall' ? 'error' : type === 'assist' ? 'warning' : 'info'
+      )
       await refreshDynamicData(true)
+      if (type === 'assist' || type === 'sos' || type === 'fall') {
+        void refreshNearbyWorkers(true)
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : '事件注入失败', 'error')
+      notify(err instanceof Error ? err.message : '事件触发失败', 'error')
     }
   }
 
@@ -1002,7 +1176,10 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     selectedElderId,
     switchingScene,
     walkers,
+    walkersSummary,
+    totalHospitalCount,
     refreshWalkers,
+    refreshWalkersSummary,
     controlGroup,
     focusPerson,
     showAll,
@@ -1021,6 +1198,22 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     accessList,
     healthEvents,
     simState,
+    rescue,
+    nearbyWorkers,
+    nearbyRadiusM,
+    nearbyComputedAt,
+    nearbySecondsLeft,
+    nearbyElderAnchor,
+    nearbyLoading,
+    refreshNearbyWorkers,
+    hospitals,
+    hospitalLoading,
+    fetchHospitals,
+    activeModal,
+    demoPanelOpen,
+    modalPickingHint,
+    openModal,
+    closeModal,
     tracksDeniedReason,
     healthDeniedReason,
     accessDeniedReason,

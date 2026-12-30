@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, shape
+from shapely.ops import unary_union
 
 from app.constants import (
     BEIJING_TZ,
@@ -34,66 +35,63 @@ class SimulatedTrackPoint:
     battery: int
 
 
+_GONGSHU_WORKERS: list[tuple[int, str, float, float, bool, float]] = [
+    (311, "张明", 320.0, 30.0, True, 5.5),
+    (312, "李伟", 1100.0, 115.0, True, 6.2),
+    (313, "王静", 2250.0, 205.0, True, 6.8),
+    (314, "陈涛", 3450.0, 295.0, True, 7.2),
+    (315, "刘芳", 4820.0, 65.0, True, 8.0),
+    (316, "周强", 5180.0, 160.0, True, 8.5),
+    (317, "赵琳", 6050.0, 250.0, False, 0.0),
+]
+
+
 def get_demo_users() -> list[DemoUserOut]:
-    """返回系统规定的 7 个演示账号。"""
-    return [
+    """返回系统演示账号（拱墅区含 7 名仅作派单/救援目标的网格员）。"""
+    users = [
         DemoUserOut(
             user_id=102,
             name="陈奶奶",
             role="elder",
             community=DEMO_COMMUNITY,
             elder_id=DEMO_ELDER_ID,
-            description="老人本人，已开启三级告警自动协助授权",
+            description="老人本人，已开启三级告警自动协助",
+            switchable=True,
         ),
         DemoUserOut(
-            user_id=201,
-            name="家属",
+            user_id=202,
+            name="陈奶奶家属",
             role="family",
             community=DEMO_COMMUNITY,
             elder_id=DEMO_ELDER_ID,
-            description="家属，获授权查看位置、告警并代办协助申请",
+            description="拱墅区家属，仅查看陈奶奶的位置、告警与健康记录",
+            switchable=True,
         ),
-        DemoUserOut(
-            user_id=311,
-            name="网格员甲",
-            role="worker",
-            community=DEMO_COMMUNITY,
-            elder_id=None,
-            description="拱墅区值班网格员",
-        ),
-        DemoUserOut(
-            user_id=312,
-            name="网格员乙",
-            role="worker",
-            community=DEMO_COMMUNITY,
-            elder_id=None,
-            description="拱墅区值班网格员",
-        ),
-        DemoUserOut(
-            user_id=313,
-            name="网格员丙",
-            role="worker",
-            community=DEMO_COMMUNITY,
-            elder_id=None,
-            description="拱墅区值班网格员",
-        ),
-        DemoUserOut(
-            user_id=401,
-            name="陈医生",
-            role="doctor",
-            community=DEMO_COMMUNITY,
-            elder_id=None,
-            description="社区医生，仅获授权查看心率与跌倒记录，无位置权限",
-        ),
+    ]
+    for uid, name, _dist, _angle, on_duty, _speed in _GONGSHU_WORKERS:
+        users.append(
+            DemoUserOut(
+                user_id=uid,
+                name=name,
+                role="worker",
+                community=DEMO_COMMUNITY,
+                elder_id=None,
+                description="拱墅区值班网格员" if on_duty else "拱墅区网格员（休息中）",
+                switchable=False,
+            )
+        )
+    users.append(
         DemoUserOut(
             user_id=501,
             name="系统管理员",
             role="admin",
-            community=DEMO_COMMUNITY,
+            community="杭州",
             elder_id=None,
-            description="运维管理员，管理用户/设备/公共地图，无个人轨迹权限",
-        ),
-    ]
+            description="系统管理员，维护账号、设备与公共空间设施",
+            switchable=True,
+        )
+    )
+    return users
 
 
 def build_endpoints() -> tuple[Point, Point]:
@@ -105,9 +103,61 @@ def build_walkway_line() -> LineString:
     return LineString([lonlat_to_metric(lon, lat) for lat, lon in WALK["normal"]["line"]])
 
 
-def build_worker_initial_positions() -> dict[int, Point]:
+def build_mock_patrol_roads() -> list[LineString]:
+    """从拱墅区本地 OSM 切片加载陆地道路折线（剔除与水体相交路段）。"""
+    district_file = _SOURCE.parent / f"{DEMO_COMMUNITY}.json"
+    if not district_file.is_file():
+        return [build_walkway_line()]
+    fc = json.loads(district_file.read_text(encoding="utf-8"))
+    waters = []
+    roads: list[LineString] = []
+    for feat in fc.get("features", []):
+        layer = (feat.get("properties") or {}).get("layer")
+        geom_raw = feat.get("geometry")
+        if not geom_raw:
+            continue
+        geom = shape(geom_raw)
+        if layer == "water":
+            waters.append(geom)
+        elif layer == "road":
+            if geom.geom_type == "LineString":
+                roads.append(geom)
+            elif hasattr(geom, "geoms"):
+                roads.extend(g for g in geom.geoms if g.geom_type == "LineString")
+    water_union = unary_union(waters) if waters else None
+    metric_roads: list[LineString] = []
+    for road in roads:
+        if water_union is not None and road.intersects(water_union):
+            continue
+        coords = [(float(p.x), float(p.y)) for p in (lonlat_to_metric(lon, lat) for lon, lat in road.coords)]
+        if len(coords) >= 2:
+            ls = LineString(coords)
+            if ls.length >= 25.0:
+                metric_roads.append(ls)
+    return metric_roads or [build_walkway_line()]
+
+
+def build_worker_initial_states() -> dict[int, tuple[Point, bool, float, float]]:
+    """返回拱墅区 7 名网格员的初始陆地道路位置、值班状态、航向角及巡逻速度。"""
     home, _ = build_endpoints()
-    return {312 + i: Point(home.x + i * 90, home.y + 60) for i in (-1, 0, 1)}
+    roads = build_mock_patrol_roads()
+    used: set[int] = set()
+    result: dict[int, tuple[Point, bool, float, float]] = {}
+    for uid, _name, dist_m, _angle_deg, on_duty, speed_mps in _GONGSHU_WORKERS:
+        candidates = [i for i in range(len(roads)) if i not in used] or list(range(len(roads)))
+        best_idx = min(
+            candidates,
+            key=lambda i: abs(roads[i].interpolate(0.5, normalized=True).distance(home) - min(dist_m, 1400.0)),
+        )
+        used.add(best_idx)
+        pt = roads[best_idx].interpolate(0.5, normalized=True)
+        heading = float((uid * 57 + 62) % 360)
+        result[uid] = (Point(float(pt.x), float(pt.y)), on_duty, heading, speed_mps)
+    return result
+
+
+def build_worker_initial_positions() -> dict[int, Point]:
+    return {uid: state[0] for uid, state in build_worker_initial_states().items()}
 
 
 def build_habit_sample_lines() -> list[tuple[int, datetime, datetime, LineString]]:
@@ -127,7 +177,7 @@ def build_demo_trajectory(mode: str = "normal") -> list[SimulatedTrackPoint]:
 
 
 def build_initial_health_events() -> list[dict[str, object]]:
-    """构建医生与老人可见的初始健康事件记录（不含位置坐标）。"""
+    """构建老人与获授权家属可见的初始健康事件记录（不含位置坐标）。"""
     sim_day = date.fromisoformat(SIM_DATE_STR)
     return [
         {

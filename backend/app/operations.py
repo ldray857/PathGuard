@@ -3,7 +3,7 @@
 from typing import Annotated, Any, Literal
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg import sql
 from pydantic import BaseModel, Field
 
@@ -56,7 +56,22 @@ def operations(
 
     @router.get("/walkers")
     async def walkers(actor: Actor) -> list[dict[str, Any]]:
-        """Only return current positions and alerts permitted by this family's RLS policies."""
+        """家属仅返回本人授权老人；演示模式下管理员可查四位老人总览。"""
+        if actor.role == "admin" and repo.demo_replay:
+            async with repo.pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT elder_id, point, level, offline FROM sw.demo_walkers_overview()")
+                rows = await cur.fetchall()
+            return [
+                {
+                    "elder_id": r[0],
+                    "point": r[1],
+                    "level": r[2],
+                    "offline": bool(r[3]),
+                    **simulators[r[0]].public_progress(),
+                }
+                for r in rows
+                if r[0] in simulators
+            ]
         require(actor, "family")
         async with repo.scoped_cursor(actor) as cur:
             await cur.execute("""
@@ -82,15 +97,136 @@ def operations(
         south: float = 30.2965,
         east: float = 120.1468,
         north: float = 30.3205,
+        zoom: int | None = Query(default=None, ge=0, le=22),
     ) -> dict[str, Any]:
-        """只读参考图层。区界返回全区概览，其余图层按地图视窗查询。"""
+        """只读参考图层。区界返回全区概览；其余图层按视窗查询，传入低缩放 zoom 时返回分级简化骨架。"""
         if not (-180 <= west < east <= 180 and -85 <= south < north <= 85):
             raise HTTPException(422, "无效的经纬度范围")
-        if layer != "boundary" and (east - west > 0.25 or north - south > 0.25):
+        if layer != "boundary" and (zoom is None or zoom >= 15) and (east - west > 0.25 or north - south > 0.25):
             raise HTTPException(422, "请放大后查看详细图层")
-        if actor.role == "doctor":
-            raise HTTPException(403, "医生不可查询空间参考图层")
-        viewport = sql.SQL("") if layer == "boundary" else sql.SQL("WHERE ST_Intersects(geom,win.geom_window)")
+
+        # EPSG:4549 为 120°E 三度带高斯投影；将极大视窗裁剪到杭州周边安全范围，避免远距离投影畸变或报错。
+        if layer == "boundary":
+            q_west, q_south, q_east, q_north = 119.5, 29.8, 121.0, 30.8
+        else:
+            q_west = max(west, 119.5)
+            q_south = max(south, 29.8)
+            q_east = min(east, 121.0)
+            q_north = min(north, 30.8)
+            if q_west >= q_east or q_south >= q_north:
+                return {"type": "FeatureCollection", "truncated": False, "snapshot_at": None, "features": []}
+
+        conditions: list[sql.Composable] = []
+        if layer != "boundary":
+            conditions.append(sql.SQL("ST_Intersects(geom,win.geom_window)"))
+
+        tolerance = 0.0
+        precision = 7
+        order_by = sql.SQL("district,osm_type,osm_id")
+        limit = 4000
+
+        if zoom is not None and zoom < 15:
+            if layer == "boundary":
+                tolerance = 60.0 if zoom <= 10 else 15.0 if zoom <= 13 else 0.0
+                precision = 5 if zoom <= 13 else 7
+            elif layer == "road":
+                order_by = sql.SQL(
+                    """CASE category
+                        WHEN 'motorway' THEN 1
+                        WHEN 'trunk' THEN 2
+                        WHEN 'trunk_link' THEN 3
+                        WHEN 'primary' THEN 4
+                        WHEN 'primary_link' THEN 5
+                        WHEN 'secondary' THEN 6
+                        WHEN 'secondary_link' THEN 7
+                        WHEN 'tertiary' THEN 8
+                        ELSE 9
+                    END, district, osm_type, osm_id"""
+                )
+                if zoom <= 10:
+                    conditions.append(sql.SQL("category IN ('motorway','trunk')"))
+                    tolerance = 120.0 if zoom <= 7 else 60.0
+                    precision = 5
+                elif zoom == 11:
+                    conditions.append(sql.SQL("category IN ('motorway','trunk','primary')"))
+                    tolerance = 25.0
+                    precision = 5
+                elif zoom == 12:
+                    conditions.append(sql.SQL("category IN ('motorway','trunk','trunk_link','primary','secondary')"))
+                    tolerance = 12.0
+                    precision = 5
+                elif zoom == 13:
+                    conditions.append(
+                        sql.SQL(
+                            "category IN ('motorway','motorway_link','trunk','trunk_link',"
+                            "'primary','primary_link','secondary','secondary_link','tertiary')"
+                        )
+                    )
+                    tolerance = 6.0
+                    precision = 6
+                else:
+                    if east - west > 0.25 or north - south > 0.25:
+                        conditions.append(
+                            sql.SQL(
+                                "category NOT IN ('footway','steps','path','track','cycleway','service')"
+                            )
+                        )
+                        tolerance = 4.0
+                    else:
+                        tolerance = 1.5
+                    precision = 6
+            elif layer == "water":
+                order_by = sql.SQL("ST_Area(geom) DESC, district, osm_type, osm_id")
+                if zoom <= 11:
+                    conditions.append(sql.SQL("ST_Area(geom) >= 10000"))
+                    tolerance = 60.0 if zoom <= 8 else 30.0
+                    precision = 5
+                elif zoom <= 13:
+                    conditions.append(sql.SQL("ST_Area(geom) >= 2000"))
+                    tolerance = 10.0
+                    precision = 5
+                else:
+                    tolerance = 2.0
+                    precision = 6
+            elif layer == "waterway":
+                order_by = sql.SQL("ST_Length(geom) DESC, district, osm_type, osm_id")
+                if zoom <= 11:
+                    conditions.append(sql.SQL("category IN ('river','canal') AND ST_Length(geom) >= 300"))
+                    tolerance = 35.0
+                    precision = 5
+                elif zoom <= 13:
+                    conditions.append(sql.SQL("category IN ('river','canal')"))
+                    tolerance = 12.0
+                    precision = 5
+                else:
+                    tolerance = 2.0
+                    precision = 6
+            elif layer == "poi":
+                if zoom <= 12:
+                    conditions.append(
+                        sql.SQL(
+                            "name IS NOT NULL AND category IN ('hospital','park','station','university','museum','attraction')"
+                        )
+                    )
+                    limit = 180
+                    precision = 5
+                else:
+                    conditions.append(
+                        sql.SQL(
+                            "name IS NOT NULL AND category IN ('hospital','clinic','park','station','university','school','museum','attraction','mall')"
+                        )
+                    )
+                    limit = 600
+                    precision = 6
+
+        where_clause = (
+            sql.SQL("WHERE ") + sql.SQL(" AND ").join(conditions) if conditions else sql.SQL("")
+        )
+        geom_expr = (
+            sql.SQL("ST_SimplifyPreserveTopology(geom,{})").format(sql.Literal(tolerance))
+            if tolerance > 0
+            else sql.SQL("geom")
+        )
         try:
             async with repo.scoped_cursor(actor) as cur:
                 await cur.execute(
@@ -98,21 +234,30 @@ def operations(
                     WITH win AS (
                         SELECT ST_Transform(ST_MakeEnvelope(%s,%s,%s,%s,4326),4549) AS geom_window
                     ), items AS (
-                        SELECT district,osm_type,osm_id,name,category,snapshot_at,geom
+                        SELECT district,osm_type,osm_id,name,category,snapshot_at,{} AS geom
                         FROM {} CROSS JOIN win {}
-                        ORDER BY district,osm_type,osm_id LIMIT 4001
+                        ORDER BY {} LIMIT {}
                     )
                     SELECT jsonb_build_object(
-                        'type','FeatureCollection','truncated',(SELECT count(*)>4000 FROM items),
+                        'type','FeatureCollection','truncated',(SELECT count(*)> {} FROM items),
                         'snapshot_at',max(snapshot_at),
                         'features',coalesce(jsonb_agg(jsonb_build_object(
                             'type','Feature','id',district||'/'||osm_type||'/'||osm_id,
                             'properties',jsonb_build_object('name',name,'category',category,'district',district),
-                            'geometry',ST_AsGeoJSON(ST_Transform(geom,4326),7)::jsonb
+                            'geometry',ST_AsGeoJSON(ST_Transform(geom,4326),{})::jsonb
                         )), '[]'::jsonb)
-                    ) FROM (SELECT * FROM items LIMIT 4000) limited
-                """).format(sql.Identifier("hangzhou_osm", layer), viewport),
-                    (west, south, east, north),
+                    ) FROM (SELECT * FROM items LIMIT {}) limited
+                """).format(
+                        geom_expr,
+                        sql.Identifier("hangzhou_osm", layer),
+                        where_clause,
+                        order_by,
+                        sql.Literal(limit + 1),
+                        sql.Literal(limit),
+                        sql.Literal(precision),
+                        sql.Literal(limit),
+                    ),
+                    (q_west, q_south, q_east, q_north),
                 )
                 row = await cur.fetchone()
         except (

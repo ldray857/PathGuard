@@ -6,10 +6,12 @@
 
 import asyncio
 import json
+import math
+import time as monotonic_time
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from shapely.geometry import LineString, Point
@@ -17,9 +19,11 @@ from shapely.geometry import LineString, Point
 from app.constants import (
     BEIJING_TZ,
     CORRIDOR_BUFFER_M,
+    DEFAULT_NEARBY_RADIUS_M,
     DEMO_COMMUNITY,
     DEMO_DEVICE_ID,
     DEMO_ELDER_ID,
+    NEARBY_REFRESH_SECONDS,
     SIM_INTERVAL_SECONDS,
     TASK_CANDIDATE_COUNT,
 )
@@ -58,6 +62,9 @@ from app.schemas import (
     HealthEventOut,
     LatestStateOut,
     MapLayersResponse,
+    NearbyWorkerItem,
+    NearbyWorkersResponse,
+    NearestHospitalsResponse,
     TracksResponse,
     TrackSummaryOut,
 )
@@ -67,17 +74,21 @@ from app.seed_data import (
     build_endpoints,
     build_habit_sample_lines,
     build_initial_health_events,
+    build_mock_patrol_roads,
     build_walkway_line,
-    build_worker_initial_positions,
+    build_worker_initial_states,
     get_demo_users,
 )
+from app.services.rescue import query_local_hospitals_bbox, query_local_nearest_hospitals
 from app.spatial import (
+    azimuth_deg,
     build_habit_corridor_geometry,
     circle_area_m2,
     compute_guidance,
     lonlat_to_metric,
     metric_geom_to_geojson,
     metric_point_to_geojson,
+    metric_to_lonlat,
 )
 
 DEMO_LIVE_TRIP_ID = 6
@@ -153,6 +164,11 @@ class _WorkerLocationRecord:
     recorded_at: datetime
     geom: Point
     on_duty: bool = True
+    heading_deg: float = 0.0
+    speed_mps: float = 6.0
+    road_idx: int = 0
+    progress: float = 0.5
+    forward: bool = True
 
 
 @dataclass
@@ -202,7 +218,7 @@ class _TaskRecord:
 
 @dataclass
 class _HealthEventRecord:
-    """健康与设备事件（不向医生暴露坐标）。"""
+    """健康与设备事件（不含坐标）。"""
 
     event_id: int
     binding_id: int
@@ -240,6 +256,7 @@ class MockPathGuardRepository:
             for i,z in enumerate(zones,1) if z["district"]==DEMO_COMMUNITY
         ]
         self._walkways: list[_WalkwayRecord] = [_WalkwayRecord(path_id=1, name="路口步道", geom=build_walkway_line())]
+        self._patrol_roads: list[LineString] = build_mock_patrol_roads()
         self._habit_sample_lines = build_habit_sample_lines()
         forbidden = [z.geom for z in self._danger_zones if z.is_forbidden]
         corridor_geom = build_habit_corridor_geometry(
@@ -285,8 +302,17 @@ class MockPathGuardRepository:
         self._next_history_id = 1
         self._next_task_id = 1
         self._next_event_id = 1
+        self._nearby_cache: dict[tuple[int, int], tuple[float, NearbyWorkersResponse]] = {}
 
         self.reset_runtime_state()
+
+    def invalidate_nearby_cache(self, elder_id: int | None = None) -> None:
+        """清空周边网格员 30 秒缓存。"""
+        if elder_id is None:
+            self._nearby_cache.clear()
+            return
+        for key in [k for k in self._nearby_cache if k[0] == elder_id]:
+            self._nearby_cache.pop(key, None)
 
     @property
     def trajectory(self) -> list[SimulatedTrackPoint]:
@@ -323,10 +349,10 @@ class MockPathGuardRepository:
             )
         }
         self._access_grants = [
-            _AccessGrant(DEMO_ELDER_ID, 201, "location", base_grant_time),
-            _AccessGrant(DEMO_ELDER_ID, 201, "alert", base_grant_time),
-            _AccessGrant(DEMO_ELDER_ID, 201, "assist", base_grant_time),
-            _AccessGrant(DEMO_ELDER_ID, 401, "health", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 202, "location", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 202, "alert", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 202, "assist", base_grant_time),
+            _AccessGrant(DEMO_ELDER_ID, 202, "health", base_grant_time),
         ]
         self._familiar_places = [
             FamiliarPlaceSpec(1, "长征桥", "home", self._home_point, 25.0),
@@ -335,11 +361,28 @@ class MockPathGuardRepository:
         self._familiar_place_owners = {1: 102, 2: 102}
         self._next_place_id = 3
 
-        worker_positions = build_worker_initial_positions()
-        self._worker_locations = {
-            uid: _WorkerLocationRecord(user_id=uid, recorded_at=base_grant_time, geom=pt, on_duty=True)
-            for uid, pt in worker_positions.items()
-        }
+        worker_states = build_worker_initial_states()
+        self._worker_locations = {}
+        for uid, (pt, on_duty, heading, speed) in worker_states.items():
+            best_road = min(
+                range(len(self._patrol_roads)),
+                key=lambda i: self._patrol_roads[i].distance(pt),
+            )
+            road = self._patrol_roads[best_road]
+            proj = float(road.project(pt, normalized=True))
+            snapped = road.interpolate(proj, normalized=True)
+            self._worker_locations[uid] = _WorkerLocationRecord(
+                user_id=uid,
+                recorded_at=base_grant_time,
+                geom=Point(float(snapped.x), float(snapped.y)),
+                on_duty=on_duty,
+                heading_deg=heading,
+                speed_mps=speed,
+                road_idx=best_road,
+                progress=proj,
+                forward=(uid % 2 == 1),
+            )
+        self._nearby_cache.clear()
 
         self._location_logs = []
         self._segment_valid_samples = []
@@ -402,11 +445,11 @@ class MockPathGuardRepository:
             return self._has_active_grant(user.user_id, elder_id, "location")
         if user.role == "worker":
             return self._is_active_assignee(user.user_id, elder_id)
-        # 医生和系统管理员严禁查看老人坐标
+        # 系统管理员严禁查看老人坐标
         return False
 
     def _can_view_tracks(self, user: DemoUserOut, elder_id: int) -> bool:
-        """判断是否可查看老人历史轨迹（网格员、医生、管理员一律禁止）。"""
+        """判断是否可查看老人历史轨迹（网格员、管理员一律禁止）。"""
         elder = self._elders.get(elder_id)
         if elder is None:
             return False
@@ -423,7 +466,7 @@ class MockPathGuardRepository:
             return False
         if user.role == "elder":
             return elder.user_id == user.user_id
-        if user.role == "doctor":
+        if user.role == "family":
             return self._has_active_grant(user.user_id, elder_id, "health")
         return False
 
@@ -1042,7 +1085,7 @@ class MockPathGuardRepository:
     # ------------------------------------------------------------------
 
     async def list_users(self) -> list[DemoUserOut]:
-        """列出 7 个演示账号。"""
+        """列出全部演示账号。"""
         return list(self._users)
 
     async def get_user_effective_permissions(self, user: DemoUserOut) -> list[str]:
@@ -1051,7 +1094,7 @@ class MockPathGuardRepository:
         if user.role == "elder":
             return ["location", "tracks", "alert", "assist", "health", "manage_access", "sos"]
         if user.role == "family":
-            for scope in ("location", "alert", "assist"):
+            for scope in ("location", "alert", "assist", "health"):
                 if self._has_active_grant(user.user_id, DEMO_ELDER_ID, scope):
                     perms.append(scope)
                     if scope == "location":
@@ -1061,10 +1104,6 @@ class MockPathGuardRepository:
             perms.append("view_invited_tasks")
             if self._is_active_assignee(user.user_id, DEMO_ELDER_ID):
                 perms.append("view_assigned_latest_location")
-            return perms
-        if user.role == "doctor":
-            if self._has_active_grant(user.user_id, DEMO_ELDER_ID, "health"):
-                perms.append("health")
             return perms
         if user.role == "admin":
             return ["manage_users", "manage_devices", "manage_public_map"]
@@ -1082,11 +1121,10 @@ class MockPathGuardRepository:
                     self._has_active_grant(user.user_id, elder.elder_id, "location")
                     or self._has_active_grant(user.user_id, elder.elder_id, "alert")
                     or self._has_active_grant(user.user_id, elder.elder_id, "assist")
+                    or self._has_active_grant(user.user_id, elder.elder_id, "health")
                 )
                 or user.role == "worker"
                 and self._is_active_assignee(user.user_id, elder.elder_id)
-                or user.role == "doctor"
-                and self._has_active_grant(user.user_id, elder.elder_id, "health")
                 or user.role == "admin"
             ):
                 result.append(self._build_elder_summary(elder))
@@ -1359,8 +1397,8 @@ class MockPathGuardRepository:
         target = self._user_map.get(payload.user_id)
         if target is None:
             raise HTTPException(status_code=404, detail=f"未找到目标用户: {payload.user_id}")
-        if target.role != ("doctor" if payload.scope == "health" else "family"):
-            raise HTTPException(422, "角色与授权范围不匹配")
+        if target.role != "family":
+            raise HTTPException(422, "仅可向家属账号授予照护权限")
         valid_from = payload.valid_from or self._current_sim_time or self._trajectory[0].recorded_at
         # 若已存在同一主键授权则更新有效期
         for grant in self._access_grants:
@@ -1489,7 +1527,7 @@ class MockPathGuardRepository:
             return self._build_alert_out(alert, include_geom=self._can_view_elder_latest(user, alert.elder_id))
 
     async def list_health_events(self, user: DemoUserOut, elder_id: int) -> list[HealthEventOut]:
-        """查询健康与设备事件（对医生严格不含任何位置坐标）。"""
+        """查询健康与设备事件（不含位置坐标）。"""
         self._get_elder_or_404(elder_id)
         if not self._can_view_health(user, elder_id):
             raise HTTPException(status_code=403, detail="无权查看健康事件记录")
@@ -1562,8 +1600,220 @@ class MockPathGuardRepository:
                 self._can_request_assist(user, task.elder_id) or self._can_view_alerts(user, task.elder_id)
             ):
                 results.append(self._build_task_out(user, task))
-            # 医生与系统管理员不可见协助任务
+            # 系统管理员不可见协助任务
         return results
+
+    def tick_workers(self, step_seconds: float = 10.0, skip_user_ids: list[int] | None = None) -> None:
+        """沿真实陆地道路折线平滑推进在岗网格员位置。"""
+        skip = set(skip_user_ids or [])
+        now_ts = self._current_sim_time or self._trajectory[0].recorded_at
+        for uid, wloc in self._worker_locations.items():
+            if not wloc.on_duty or uid in skip:
+                continue
+            road = self._patrol_roads[wloc.road_idx]
+            length = max(1.0, float(road.length))
+            delta = (wloc.speed_mps * step_seconds) / length
+            prog = wloc.progress + (delta if wloc.forward else -delta)
+            if prog >= 1.0:
+                prog = 1.0
+                wloc.forward = False
+            elif prog <= 0.0:
+                prog = 0.0
+                wloc.forward = True
+            p_pos = road.interpolate(prog, normalized=True)
+            p_a = road.interpolate(max(0.0, prog - 0.05) if wloc.forward else min(1.0, prog + 0.05), normalized=True)
+            p_b = road.interpolate(min(1.0, prog + 0.05) if wloc.forward else max(0.0, prog - 0.05), normalized=True)
+            wloc.progress = prog
+            wloc.heading_deg = round(azimuth_deg(p_a, p_b), 1)
+            wloc.geom = Point(float(p_pos.x), float(p_pos.y))
+            wloc.recorded_at = now_ts
+
+    async def trigger_assist_alert(self, elder_id: int = DEMO_ELDER_ID) -> dict[str, Any]:
+        """触发普通求助（2 级告警并派单，不强制打车送医）。"""
+        async with self._lock:
+            elder = self._get_elder_or_404(elder_id)
+            ts = self._current_sim_time or self._trajectory[0].recorded_at
+            geom = self._latest_state.geom or self._home_point
+            alert_id, task_id = self._upsert_alert_for_reasons(
+                elder_id, ["assist"], geom, ts, actor_id=elder.user_id, note="老人发起普通求助"
+            )
+            active = self._get_active_alert(elder_id)
+            if active is not None and task_id is None:
+                task = self._create_assist_task_internal(active, requested_by=elder.user_id, created_at=ts)
+                task_id = task.task_id if task is not None else None
+            return {"alert_id": alert_id or (active.alert_id if active else None), "task_id": task_id}
+
+    def set_elder_and_worker_pos(
+        self,
+        elder_xy: tuple[float, float] | None,
+        worker_id: int | None,
+        worker_xy: tuple[float, float] | None,
+        step_seconds: float = 10.0,
+    ) -> datetime:
+        """救援护送/打车阶段直接更新老人与指派网格员位置。"""
+        base = self._current_sim_time or self._trajectory[0].recorded_at
+        new_ts = base + timedelta(seconds=max(0.0, step_seconds))
+        self._current_sim_time = new_ts
+        self._disconnected = False
+        if elder_xy is not None:
+            self._latest_state.geom = Point(elder_xy[0], elder_xy[1])
+            self._latest_state.last_reported_at = new_ts
+            self._latest_state.last_valid_at = new_ts
+            self._latest_state.quality_flag = "valid"
+        if worker_id is not None and worker_xy is not None and worker_id in self._worker_locations:
+            wloc = self._worker_locations[worker_id]
+            wloc.geom = Point(worker_xy[0], worker_xy[1])
+            wloc.recorded_at = new_ts
+        return new_ts
+
+    def fetch_rescue_context(
+        self,
+        assist_type: Literal["normal", "sos"],
+        preferred_worker_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """构建 mock 模式下的救援上下文（最近网格员 + 家/最近杭州医院）。"""
+        elder_pt = self._latest_state.geom or self._home_point
+        elder_xy = (float(elder_pt.x), float(elder_pt.y))
+        chosen = self._worker_locations.get(preferred_worker_id) if preferred_worker_id is not None else None
+        if chosen is None:
+            candidates = [w for w in self._worker_locations.values() if w.on_duty]
+            if not candidates:
+                return None
+            chosen = min(candidates, key=lambda w: w.geom.distance(elder_pt))
+        worker_xy = (float(chosen.geom.x), float(chosen.geom.y))
+        worker_name = self._user_map[chosen.user_id].name
+
+        dest_type: Literal["home", "hospital"]
+        if assist_type == "sos":
+            dest_type = "hospital"
+            elon, elat = metric_to_lonlat(*elder_xy)
+            nearest = query_local_nearest_hospitals(elon, elat, 1, emergency_only=True)
+            if nearest:
+                dest_name = nearest[0].name
+                dpt = lonlat_to_metric(nearest[0].lon, nearest[0].lat)
+                dest_xy = (float(dpt.x), float(dpt.y))
+            else:
+                dest_name = "附近医院"
+                dest_xy = (elder_xy[0] + 1500.0, elder_xy[1] + 900.0)
+        else:
+            dest_type = "home"
+            dest_name = self._familiar_places[0].name if self._familiar_places else "家中"
+            dest_xy = (float(self._home_point.x), float(self._home_point.y))
+
+        return {
+            "elder_xy": elder_xy,
+            "worker_id": chosen.user_id,
+            "worker_name": worker_name,
+            "worker_xy": worker_xy,
+            "destination_type": dest_type,
+            "destination_name": dest_name,
+            "destination_xy": dest_xy,
+            "approach_route": None,
+            "transport_route": None,
+        }
+
+    async def get_nearby_workers(
+        self,
+        user: DemoUserOut,
+        elder_id: int,
+        *,
+        radius_m: float = DEFAULT_NEARBY_RADIUS_M,
+        force: bool = False,
+        assigned_worker_id: int | None = None,
+    ) -> NearbyWorkersResponse:
+        """查询 mock 模式下老人周边网格员（含 30 秒缓存窗口）。"""
+        self._get_elder_or_404(elder_id)
+        if user.role == "family" and not (
+            self._has_active_grant(user.user_id, elder_id, "location")
+            or self._has_active_grant(user.user_id, elder_id, "alert")
+            or self._has_active_grant(user.user_id, elder_id, "assist")
+        ):
+            raise HTTPException(status_code=403, detail="无权查看该老人周边网格员")
+        if user.role == "elder" and user.elder_id != elder_id:
+            raise HTTPException(status_code=403, detail="仅可查看本人周边网格员")
+
+        cache_key = (elder_id, int(round(radius_m)))
+        now_mono = monotonic_time.monotonic()
+        cached = self._nearby_cache.get(cache_key)
+        if not force and cached is not None:
+            cached_at, cached_resp = cached
+            elapsed = now_mono - cached_at
+            if elapsed < NEARBY_REFRESH_SECONDS:
+                secs_left = max(1, int(math.ceil(NEARBY_REFRESH_SECONDS - elapsed)))
+                return cached_resp.model_copy(update={"next_refresh_seconds": secs_left})
+
+        skip = [assigned_worker_id] if assigned_worker_id is not None else []
+        self.tick_workers(10.0, skip_user_ids=skip)
+        origin = self._latest_state.geom or self._home_point
+        elon, elat = metric_to_lonlat(float(origin.x), float(origin.y))
+        items: list[NearbyWorkerItem] = []
+        for uid, wloc in self._worker_locations.items():
+            dist = float(wloc.geom.distance(origin))
+            is_assigned = assigned_worker_id is not None and uid == assigned_worker_id
+            if dist <= radius_m or is_assigned:
+                wlon, wlat = metric_to_lonlat(float(wloc.geom.x), float(wloc.geom.y))
+                u = self._user_map[uid]
+                items.append(
+                    NearbyWorkerItem(
+                        user_id=uid,
+                        name=u.name,
+                        community=u.community,
+                        on_duty=wloc.on_duty,
+                        lon=round(wlon, 6),
+                        lat=round(wlat, 6),
+                        distance_m=round(dist, 1),
+                        recorded_at=wloc.recorded_at,
+                        heading_deg=wloc.heading_deg,
+                        assigned=is_assigned,
+                    )
+                )
+        items.sort(key=lambda w: (not w.assigned, w.distance_m))
+        now_dt = datetime.now().astimezone()
+        resp = NearbyWorkersResponse(
+            elder_id=elder_id,
+            elder_lon=round(elon, 6),
+            elder_lat=round(elat, 6),
+            radius_m=radius_m,
+            computed_at=now_dt,
+            next_refresh_at=now_dt + timedelta(seconds=NEARBY_REFRESH_SECONDS),
+            next_refresh_seconds=NEARBY_REFRESH_SECONDS,
+            refresh_interval_seconds=NEARBY_REFRESH_SECONDS,
+            workers=items,
+        )
+        self._nearby_cache[cache_key] = (now_mono, resp)
+        return resp
+
+    async def get_hospitals_in_bbox(
+        self,
+        _user: DemoUserOut,
+        west: float,
+        south: float,
+        east: float,
+        north: float,
+        zoom: int,
+    ) -> GeoJSONFeatureCollection:
+        return query_local_hospitals_bbox(west, south, east, north, zoom)
+
+    async def get_nearest_hospitals(
+        self,
+        _user: DemoUserOut,
+        *,
+        elder_id: int | None = None,
+        lon: float | None = None,
+        lat: float | None = None,
+        limit: int = 3,
+        emergency_only: bool = False,
+    ) -> NearestHospitalsResponse:
+        if (lon is None or lat is None) and elder_id is not None:
+            origin = self._latest_state.geom or self._home_point
+            lon, lat = metric_to_lonlat(float(origin.x), float(origin.y))
+        if lon is None or lat is None:
+            raise HTTPException(status_code=422, detail="请提供 elder_id 或经纬度坐标")
+        return NearestHospitalsResponse(
+            origin_lon=round(lon, 6),
+            origin_lat=round(lat, 6),
+            hospitals=query_local_nearest_hospitals(lon, lat, limit, emergency_only=emergency_only),
+        )
 
     async def request_assist(self, user: DemoUserOut, alert_id: int) -> AssistTaskOut:
         """人工发起社区协助申请。"""

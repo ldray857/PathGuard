@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -28,16 +28,22 @@ from app.schemas import (
     CareAccessGrantCreate,
     CareAccessOut,
     ConcurrentAcceptDemoResponse,
+    DemoAllControlRequest,
     DemoUserOut,
+    DemoWalkerSummaryOut,
     ElderOverviewOut,
     ElderSettingsUpdate,
     ElderSummaryOut,
     FamiliarPlaceCreate,
     FamiliarPlaceOut,
+    GeoJSONFeatureCollection,
     HealthEventOut,
     HealthResponse,
     MapLayersResponse,
     MeResponse,
+    NearbyWorkersResponse,
+    NearestHospitalsResponse,
+    RescueStateOut,
     SimulationControlRequest,
     SimulationInjectRequest,
     SimulationStateOut,
@@ -183,7 +189,7 @@ def create_app() -> FastAPI:
             return [
                 u
                 for u in users
-                if u.user_id == user.user_id or (user.role == "elder" and u.role in ("family", "doctor"))
+                if u.user_id == user.user_id or (user.role == "elder" and u.role == "family")
             ]
         return users
 
@@ -208,8 +214,79 @@ def create_app() -> FastAPI:
     ) -> ElderOverviewOut:
         """获取老人总览信息（严格按角色与实时授权裁剪）。"""
         if isinstance(repo, PostgresPathGuardRepository):
-            return await repo.get_elder_overview(user, elder_id, include_activity=include_activity)
-        return await repo.get_elder_overview(user, elder_id)
+            overview = await repo.get_elder_overview(user, elder_id, include_activity=include_activity)
+        else:
+            overview = await repo.get_elder_overview(user, elder_id)
+        sim = container.simulators.get(elder_id)
+        if sim is not None and overview.permissions.can_view_location:
+            overview = overview.model_copy(update={"rescue": sim.rescue.to_schema()})
+        return overview
+
+    @app.get("/api/elders/{elder_id}/nearby-workers", response_model=NearbyWorkersResponse, tags=["elders"])
+    async def get_nearby_workers(
+        elder_id: int,
+        user: CurrentUserDep,
+        repo: RepoDep,
+        radius_m: float = Query(default=5000.0, ge=100.0, le=50000.0),
+        force: bool = Query(default=False),
+    ) -> NearbyWorkersResponse:
+        """查询老人周边动态移动的网格员（默认 5km，30 秒重算窗口）。"""
+        sim = container.simulators.get(elder_id)
+        assigned_id = sim.rescue.worker_id if (sim is not None and sim.rescue.active) else None
+        if isinstance(repo, PostgresPathGuardRepository):
+            return await repo.get_nearby_workers(
+                user, elder_id, radius_m=radius_m, force=force, assigned_worker_id=assigned_id
+            )
+        assert isinstance(repo, MockPathGuardRepository)
+        return await repo.get_nearby_workers(
+            user, elder_id, radius_m=radius_m, force=force, assigned_worker_id=assigned_id
+        )
+
+    @app.get("/api/hospitals", response_model=GeoJSONFeatureCollection, tags=["map"])
+    async def list_hospitals(
+        user: CurrentUserDep,
+        repo: RepoDep,
+        bbox: str | None = Query(default=None, description="minLon,minLat,maxLon,maxLat"),
+        zoom: int = Query(default=14, ge=0, le=22),
+    ) -> GeoJSONFeatureCollection:
+        """按视窗与缩放级别查询杭州医院 POI（zoom < 13 返回空集合）。"""
+        if zoom < 13:
+            return GeoJSONFeatureCollection(features=[])
+        west, south, east, north = 119.8, 29.95, 120.5, 30.5
+        if bbox:
+            try:
+                parts = [float(x) for x in bbox.split(",")]
+                if len(parts) != 4:
+                    raise ValueError
+                west, south, east, north = parts
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="bbox 格式应为 minLon,minLat,maxLon,maxLat") from exc
+            if not (-180 <= west < east <= 180 and -85 <= south < north <= 85):
+                raise HTTPException(status_code=422, detail="无效的经纬度范围")
+        if isinstance(repo, PostgresPathGuardRepository):
+            return await repo.get_hospitals_in_bbox(user, west, south, east, north, zoom)
+        assert isinstance(repo, MockPathGuardRepository)
+        return await repo.get_hospitals_in_bbox(user, west, south, east, north, zoom)
+
+    @app.get("/api/hospitals/nearest", response_model=NearestHospitalsResponse, tags=["map"])
+    async def nearest_hospitals(
+        user: CurrentUserDep,
+        repo: RepoDep,
+        elder_id: int | None = Query(default=None),
+        lon: float | None = Query(default=None, ge=-180.0, le=180.0),
+        lat: float | None = Query(default=None, ge=-85.0, le=85.0),
+        limit: int = Query(default=3, ge=1, le=20),
+        emergency_only: bool = Query(default=False),
+    ) -> NearestHospitalsResponse:
+        """查询距离老人或指定坐标最近的杭州医院（emergency_only=true 优先综合医院/中医院）。"""
+        if isinstance(repo, PostgresPathGuardRepository):
+            return await repo.get_nearest_hospitals(
+                user, elder_id=elder_id, lon=lon, lat=lat, limit=limit, emergency_only=emergency_only
+            )
+        assert isinstance(repo, MockPathGuardRepository)
+        return await repo.get_nearest_hospitals(
+            user, elder_id=elder_id, lon=lon, lat=lat, limit=limit, emergency_only=emergency_only
+        )
 
     @app.get("/api/elders/{elder_id}/tracks", response_model=TracksResponse, tags=["elders"])
     async def get_elder_tracks(
@@ -330,20 +407,30 @@ def create_app() -> FastAPI:
 
     @app.get("/api/elders/{elder_id}/health-events", response_model=list[HealthEventOut], tags=["health"])
     async def list_health_events(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> list[HealthEventOut]:
-        """查询心率、跌倒、SOS 健康事件（医生无任何坐标字段）。"""
+        """查询心率、跌倒、SOS 健康事件（不含坐标）。"""
         return await repo.list_health_events(user, elder_id)
 
     @app.post("/api/elders/{elder_id}/sos", response_model=AlertOut, tags=["health"])
     async def trigger_sos(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
-        """触发一键 SOS 求助（立即三级告警）。"""
+        """触发一键 SOS 求助（立即三级告警，并启动网格员汇合打车送医）。"""
         alert = await repo.trigger_device_event(user, elder_id, "sos")
+        sim = container.simulators.get(elder_id)
+        if sim is not None:
+            await sim.start_rescue("sos", auto_run=False)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(elder_id)
         await broadcast_alert_and_task(alert.alert_id, alert.task_id)
         return alert
 
     @app.post("/api/elders/{elder_id}/fall", response_model=AlertOut, tags=["health"])
     async def trigger_fall(elder_id: int, user: CurrentUserDep, repo: RepoDep) -> AlertOut:
-        """上报跌倒事件（立即三级告警）。"""
+        """上报跌倒事件（立即三级告警，并启动网格员汇合打车送医）。"""
         alert = await repo.trigger_device_event(user, elder_id, "fall")
+        sim = container.simulators.get(elder_id)
+        if sim is not None:
+            await sim.start_rescue("sos", auto_run=False)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(elder_id)
         await broadcast_alert_and_task(alert.alert_id, alert.task_id)
         return alert
 
@@ -358,8 +445,14 @@ def create_app() -> FastAPI:
 
     @app.post("/api/alerts/{alert_id}/request-assist", response_model=AssistTaskOut, tags=["tasks"])
     async def request_assist(alert_id: int, user: CurrentUserDep, repo: RepoDep) -> AssistTaskOut:
-        """人工发起社区协助申请。"""
+        """人工发起社区协助申请（自动启动动态救援，不再沿原路线前行）。"""
         task = await repo.request_assist(user, alert_id)
+        sim = container.simulators.get(task.elder_id)
+        if sim is not None and not sim.rescue.active:
+            assist_kind: Literal["normal", "sos"] = "sos" if any(r in ("sos", "fall") for r in task.alert_reason) else "normal"
+            await sim.start_rescue(assist_kind, auto_run=False)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(task.elder_id)
         await broadcast_alert_and_task(task.alert_id, task.task_id)
         return task
 
@@ -367,6 +460,12 @@ def create_app() -> FastAPI:
     async def accept_task(task_id: int, user: CurrentUserDep, repo: RepoDep) -> AssistTaskOut:
         """原子接单（仅受邀候选网格员，先到先得）。"""
         task = await repo.accept_task(user, task_id)
+        sim = container.simulators.get(task.elder_id)
+        if sim is not None:
+            assist_kind: Literal["normal", "sos"] = "sos" if any(r in ("sos", "fall") for r in task.alert_reason) else "normal"
+            await sim.start_rescue(assist_kind, preferred_worker_id=user.user_id, auto_run=False)
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache(task.elder_id)
         await broadcast_alert_and_task(task.alert_id, task.task_id)
         return task
 
@@ -435,8 +534,133 @@ def create_app() -> FastAPI:
                 "offline": False,
                 "corridor_area_m2": 0.0,
                 "circular_fence_area_m2": 0.0,
+                "rescue": RescueStateOut(),
             }
         )
+
+    @app.get("/api/demo/walkers-summary", response_model=list[DemoWalkerSummaryOut], tags=["simulation"])
+    async def demo_walkers_summary(user: CurrentUserDep, repo: RepoDep) -> list[DemoWalkerSummaryOut]:
+        """演示模式下返回老人实时汇总（家属严格仅返回本人授权老人，管理员可查看四位老人）。"""
+        if not (container.settings.demo_replay or container.settings.data_mode == "mock"):
+            raise HTTPException(status_code=404, detail="仅演示模式可用")
+        if user.role == "worker":
+            raise HTTPException(status_code=403, detail="无权查看老人全局汇总")
+        allowed_ids: set[int]
+        if user.role == "admin":
+            allowed_ids = set(container.simulators.keys())
+        elif user.role == "elder":
+            allowed_ids = {user.elder_id} if user.elder_id in container.simulators else set()
+        else:
+            elders = await repo.list_elders(user)
+            allowed_ids = {e.elder_id for e in elders if e.elder_id in container.simulators}
+
+        items: list[DemoWalkerSummaryOut] = []
+        if isinstance(repo, PostgresPathGuardRepository):
+            async with repo.pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT elder_id, name, community, point, level, offline FROM sw.demo_walkers_overview()"
+                )
+                rows = await cur.fetchall()
+            for eid, name, community, pt_json, alert_level, is_off in rows:
+                if eid not in allowed_ids:
+                    continue
+                sim = container.simulators[eid]
+                st = sim.get_state()
+                from app.schemas import GeoJSONGeometry
+
+                geom = GeoJSONGeometry(type=pt_json["type"], coordinates=pt_json["coordinates"]) if pt_json else None
+                items.append(
+                    DemoWalkerSummaryOut(
+                        elder_id=int(eid),
+                        name=str(name),
+                        community=str(community),
+                        status=st.status,
+                        scenario=st.scenario,
+                        current_index=st.current_index,
+                        total_points=st.total_points,
+                        sim_time=st.sim_time,
+                        active_alert_level=int(alert_level) if alert_level is not None else None,
+                        offline=bool(is_off) if is_off is not None else False,
+                        rescue=st.rescue,
+                        point=geom,
+                    )
+                )
+            return items
+
+        assert isinstance(repo, MockPathGuardRepository)
+        for eid in sorted(allowed_ids):
+            sim = container.simulators[eid]
+            st = sim.get_state()
+            latest = repo._build_latest_state_out()
+            items.append(
+                DemoWalkerSummaryOut(
+                    elder_id=eid,
+                    name="陈奶奶",
+                    community="拱墅区",
+                    status=st.status,
+                    scenario=st.scenario,
+                    current_index=st.current_index,
+                    total_points=st.total_points,
+                    sim_time=st.sim_time,
+                    active_alert_level=st.active_alert_level,
+                    offline=st.offline,
+                    rescue=st.rescue,
+                    point=latest.geom if latest else None,
+                )
+            )
+        return items
+
+    @app.post("/api/simulation/demo-all", response_model=ActionMessageResponse, tags=["simulation"])
+    async def control_demo_all(payload: DemoAllControlRequest, user: CurrentUserDep, repo: RepoDep) -> ActionMessageResponse:
+        """演示模式一键并发启动/暂停/重置四位老人（不放宽家属 RLS 读取权限）。"""
+        if not (container.settings.demo_replay or container.settings.data_mode == "mock"):
+            raise HTTPException(status_code=403, detail="仅演示模式可用")
+        if user.role == "worker":
+            raise HTTPException(status_code=403, detail="无权控制全局演示")
+        sim_items = sorted(container.simulators.items())
+        if payload.action == "reset":
+            await asyncio.gather(
+                *(
+                    sim.control(SimulationControlRequest(action="reset", elder_id=eid))
+                    for eid, sim in sim_items
+                )
+            )
+            msg = "已重置全部演示老人"
+        elif payload.action == "pause":
+            await asyncio.gather(
+                *(
+                    sim.control(SimulationControlRequest(action="pause", elder_id=eid))
+                    for eid, sim in sim_items
+                )
+            )
+            msg = "已暂停全部演示老人"
+        else:
+            if payload.mixed and isinstance(repo, PostgresPathGuardRepository):
+                await asyncio.gather(
+                    *(
+                        sim.control(
+                            SimulationControlRequest(
+                                action="scene", elder_id=eid, scenario=(eid - 2) % 4
+                            )
+                        )
+                        for eid, sim in sim_items
+                    )
+                )
+            await asyncio.gather(
+                *(
+                    sim.control(
+                        SimulationControlRequest(
+                            action="start", elder_id=eid, speed=payload.speed or 60.0
+                        )
+                    )
+                    for eid, sim in sim_items
+                )
+            )
+            msg = "已启动四人并发演示" if len(sim_items) >= 4 else "已启动演示回放"
+        if isinstance(repo, (PostgresPathGuardRepository, MockPathGuardRepository)):
+            repo.invalidate_nearby_cache()
+        walkers = [sim.public_progress() for _, sim in sim_items]
+        return ActionMessageResponse(ok=True, message=msg, data={"walkers": walkers})
 
     @app.get("/api/simulation/state", response_model=SimulationStateOut, tags=["simulation"])
     async def get_simulation_state(user: CurrentUserDep, elder_id: int = DEMO_ELDER_ID) -> SimulationStateOut:
@@ -467,17 +691,26 @@ def create_app() -> FastAPI:
             user.role not in ("elder", "family") or "location" not in await permissions_for(user, payload.elder_id)
         ):
             raise HTTPException(403, "仅本人或有定位授权的家属可控制该回放")
-        return await visible_state(user, await container.for_elder(payload.elder_id).control(payload))
+        result = await container.for_elder(payload.elder_id).control(payload)
+        if payload.action in ("reset", "scene", "seek") and isinstance(
+            container.repo, (PostgresPathGuardRepository, MockPathGuardRepository)
+        ):
+            container.repo.invalidate_nearby_cache(payload.elder_id)
+        return await visible_state(user, result)
 
     @app.post("/api/simulation/inject", response_model=ActionMessageResponse, tags=["simulation"])
     async def inject_simulation_event(payload: SimulationInjectRequest, user: CurrentUserDep) -> ActionMessageResponse:
-        """注入演示事件（drift/disconnect/reconnect/sos/fall/return_corridor）。"""
+        """注入演示事件（drift/disconnect/reconnect/assist/sos/fall/return_corridor）。"""
         if container.simulator is None:
             raise HTTPException(status_code=501, detail="postgres 模式下请通过数据写入脚本注入事件")
         person = payload.elder_id
         if user.role not in ("elder", "family") or "location" not in await permissions_for(user, person):
             raise HTTPException(status_code=403, detail="仅老人或已授权定位的家属可注入演示事件")
         message, state = await container.for_elder(person).inject(payload, person)
+        if payload.type in ("assist", "sos", "fall") and isinstance(
+            container.repo, (PostgresPathGuardRepository, MockPathGuardRepository)
+        ):
+            container.repo.invalidate_nearby_cache(person)
         return ActionMessageResponse(
             ok=True, message=message, data=(await visible_state(user, state)).model_dump(mode="json")
         )

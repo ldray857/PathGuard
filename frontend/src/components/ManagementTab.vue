@@ -72,10 +72,25 @@ watch(
   },
   { immediate: true }
 )
+function togglePickDuty() {
+  store.pickPlaceMode = !store.pickPlaceMode
+  store.modalPickingHint = store.pickPlaceMode ? '点击地图更新值班位置' : ''
+}
+
+watch(
+  () => store.pickedCoord,
+  (coord) => {
+    if (coord && !family.value && !admin.value) {
+      store.pickPlaceMode = false
+      store.modalPickingHint = ''
+    }
+  }
+)
+
 onUnmounted(() => {
   store.sampleLine = null
   store.pickPlaceMode = false
-  store.pickedCoord = null
+  store.modalPickingHint = ''
 })
 
 async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', data?: object) {
@@ -185,7 +200,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             size="xs"
             :pill="false"
             :variant="store.pickPlaceMode ? 'primary' : 'secondary'"
-            @click="store.pickPlaceMode = !store.pickPlaceMode"
+            @click="togglePickDuty"
           >
             <Crosshair class="h-3 w-3" aria-hidden="true" />
             <span>{{ store.pickPlaceMode ? '取消选点' : '地图选点' }}</span>
