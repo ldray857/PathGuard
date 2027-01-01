@@ -45,6 +45,13 @@
     --pg-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
     --pg-shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
 
+    /* 统一排版字号令牌（5 档 rem 阶梯，遵循无单位行高） */
+    --pg-text-xs: 0.75rem;
+    --pg-text-sm: 0.8125rem;
+    --pg-text-base: 0.875rem;
+    --pg-text-lg: 1rem;
+    --pg-text-xl: 1.125rem;
+
     /* 兼容旧变量别名 */
     --zju-sky: #14509b;
     --zju-ice: #eef4fb;
@@ -82,6 +89,11 @@
     accent-color: var(--zju-blue);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    font-size: var(--pg-text-sm);
+    line-height: 1.5;
   }
 
   button,
@@ -205,7 +217,7 @@
 
   /* Clean form input */
   .apple-input {
-    @apply rounded-lg border border-pg-border-strong bg-white px-2.5 text-xs text-pg-ink placeholder:text-slate-400 transition-colors;
+    @apply rounded-lg border border-pg-border-strong bg-white px-2.5 text-pg-sm text-pg-ink placeholder:text-slate-400 transition-colors;
   }
 
   .apple-input:hover {
@@ -296,7 +308,7 @@
   background: var(--pg-surface) !important;
   color: var(--pg-ink) !important;
   box-shadow: var(--pg-shadow-md) !important;
-  font-size: 12px !important;
+  font-size: var(--pg-text-xs) !important;
   font-weight: 500 !important;
 }
 
@@ -353,7 +365,7 @@
 }
 
 .leaflet-control-attribution {
-  font-size: 10px !important;
+  font-size: var(--pg-text-xs) !important;
   background: rgba(255, 255, 255, 0.92) !important;
   color: var(--pg-ink-muted) !important;
   padding: 2px 8px !important;
@@ -376,7 +388,7 @@
   width: 32px !important;
   height: 32px !important;
   line-height: 30px !important;
-  font-size: 15px !important;
+  font-size: var(--pg-text-lg) !important;
   font-weight: 500;
   transition: background-color 140ms ease, color 140ms ease;
 }
@@ -400,7 +412,7 @@
 
 .leaflet-popup-content {
   margin: 10px 12px !important;
-  font-size: 12px !important;
+  font-size: var(--pg-text-xs) !important;
   line-height: 1.5 !important;
 }
 
@@ -409,7 +421,7 @@
   border: 1px solid var(--pg-border-strong);
   border-radius: 6px;
   color: var(--pg-ink);
-  font-size: 11px;
+  font-size: var(--pg-text-xs);
   font-weight: 600;
   padding: 2px 8px;
   box-shadow: var(--pg-shadow-sm);

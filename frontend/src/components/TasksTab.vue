@@ -46,11 +46,11 @@ async function sendFeedback(taskId: number) {
 </script>
 
 <template>
-  <div data-tasks class="space-y-4 text-[13px]">
+  <div data-tasks class="space-y-4 text-pg-sm">
     <!-- Concurrent Accept Result -->
     <section
       v-if="store.concurrentDemoResult"
-      class="pg-group-list p-4 text-[12px]"
+      class="pg-group-list p-4 text-pg-sm"
       aria-label="并发接单测试结果"
     >
       <div class="flex items-center justify-between gap-2">
@@ -78,33 +78,33 @@ async function sendFeedback(taskId: number) {
         >
           <div class="flex items-center justify-between font-medium">
             <span>{{ r.name || `#${r.user_id}` }}</span>
-            <span class="font-mono text-[10px]">
+            <span class="font-mono text-pg-xs">
               {{ r.status_code ?? (r.accepted || r.success ? 200 : 409) }}
             </span>
           </div>
-          <p class="mt-0.5 text-[11px]">{{ r.accepted || r.success ? '接单成功' : '已被他人接单' }}</p>
+          <p class="mt-0.5 text-pg-xs">{{ r.accepted || r.success ? '接单成功' : '已被他人接单' }}</p>
         </div>
       </div>
     </section>
 
     <div
       v-if="!store.tasks.length"
-      class="pg-group-list px-4 py-10 text-center text-[12px] text-pg-ink-muted"
+      class="pg-group-list px-4 py-10 text-center text-pg-xs text-pg-ink-muted"
     >
       <Users class="mx-auto mb-2 h-6 w-6 text-slate-300" aria-hidden="true" />
-      <p class="font-medium text-pg-ink-secondary">{{ isWorker ? '暂无待处理工单' : '暂无协助工单' }}</p>
+      <p class="text-pg-sm font-medium text-pg-ink-secondary">{{ isWorker ? '暂无待处理工单' : '暂无协助工单' }}</p>
       <p class="mt-1 text-pg-ink-muted">发起协助或触发求助后，工单会在这里实时显示。</p>
     </div>
 
     <div v-else class="pg-group-list overflow-hidden">
-      <article v-for="task in store.tasks" :key="task.task_id" class="p-4 text-[12px]">
+      <article v-for="task in store.tasks" :key="task.task_id" class="p-4 text-pg-sm">
         <div class="flex items-start justify-between gap-2">
           <div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-[13px] font-semibold text-pg-ink">工单 #{{ task.task_id }}</span>
+              <span class="text-pg-base font-semibold text-pg-ink">工单 #{{ task.task_id }}</span>
               <span
                 v-if="task.level"
-                class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
+                class="rounded border px-1.5 py-0.5 font-mono text-pg-xs font-bold leading-none"
                 :class="ALERT_LEVEL_META[task.level]?.chipClass"
               >
                 L{{ task.level }}
@@ -113,17 +113,17 @@ async function sendFeedback(taskId: number) {
                 {{ task.end_time ? '已完成' : task.assignee_id ? '处理中' : '待接单' }}
               </StatusPill>
             </div>
-            <p class="mt-1 text-pg-ink-muted">
+            <p class="mt-1 text-pg-xs text-pg-ink-muted">
               {{ task.community }} · 告警 #{{ task.alert_id }}
               <span v-if="task.reasons?.length">（{{ task.reasons.map(formatReason).join('、') }}）</span>
             </p>
           </div>
-          <span v-if="task.created_at" class="tabular shrink-0 font-mono text-[11px] text-pg-ink-muted">
+          <span v-if="task.created_at" class="tabular shrink-0 font-mono text-pg-xs text-pg-ink-muted">
             {{ formatDateTimeCompact(task.created_at) }}
           </span>
         </div>
 
-        <dl class="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-pg-border/70 bg-pg-subtle px-3 py-2">
+        <dl class="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-pg-border/70 bg-pg-subtle px-3 py-2 text-pg-xs">
           <div>
             <dt class="inline text-pg-ink-muted">发起：</dt>
             <dd class="inline font-medium text-pg-ink">
@@ -142,15 +142,15 @@ async function sendFeedback(taskId: number) {
           v-if="task.guidance && !task.end_time"
           class="mt-3 rounded-lg border border-zju-200 bg-zju-50 p-3 text-pg-ink"
         >
-          <div class="flex items-center gap-1.5 text-[11px] font-semibold text-zju-800">
+          <div class="flex items-center gap-1.5 text-pg-xs font-semibold text-zju-800">
             <Compass class="h-3.5 w-3.5" aria-hidden="true" />
             <span>前往路线</span>
           </div>
-          <p class="mt-1 text-[12px] font-medium">{{ task.guidance.summary_text }}</p>
-          <p v-if="task.guidance.walk_path" class="mt-0.5 text-[11px] font-medium text-zju-700">
+          <p class="mt-1 text-pg-sm font-medium">{{ task.guidance.summary_text }}</p>
+          <p v-if="task.guidance.walk_path" class="mt-0.5 text-pg-xs font-medium text-zju-700">
             步行参考路径约 {{ formatMeters(task.guidance.walk_path_m) }}
           </p>
-          <div class="mt-2 grid grid-cols-3 divide-x divide-zju-200 border-t border-zju-200 pt-2 text-[11px]">
+          <div class="mt-2 grid grid-cols-3 divide-x divide-zju-200 border-t border-zju-200 pt-2 text-pg-xs">
             <div class="pr-2">
               <div class="text-pg-ink-muted">方向</div>
               <div class="tabular font-semibold">{{ task.guidance.direction_zh }} {{ task.guidance.azimuth_deg.toFixed(0) }}°</div>
@@ -164,7 +164,7 @@ async function sendFeedback(taskId: number) {
               <div class="tabular font-semibold">{{ formatMeters(task.guidance.distance_to_walkway_m) }}</div>
             </div>
           </div>
-          <p v-if="task.guidance.nearest_walkway_name" class="mt-1.5 flex items-center gap-1 text-[11px] text-pg-ink-secondary">
+          <p v-if="task.guidance.nearest_walkway_name" class="mt-1.5 flex items-center gap-1 text-pg-xs text-pg-ink-secondary">
             <Navigation class="h-3 w-3 text-zju-800" aria-hidden="true" />
             {{ task.guidance.nearest_walkway_name }}
           </p>
@@ -203,7 +203,7 @@ async function sendFeedback(taskId: number) {
 
           <span
             v-if="task.assignee_id && !task.end_time && !isCurrentUserAssignee(task.assignee_id) && isWorker"
-            class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700"
+            class="inline-flex items-center gap-1 text-pg-xs font-medium text-amber-700"
           >
             <ShieldAlert class="h-3.5 w-3.5" />
             已有其他网格员接单
@@ -227,7 +227,7 @@ async function sendFeedback(taskId: number) {
           </AppleButton>
         </form>
 
-        <p v-if="task.result" class="mt-2.5 rounded-lg border border-pg-border/70 bg-pg-subtle px-3 py-2 text-[12px] text-pg-ink-secondary">
+        <p v-if="task.result" class="mt-2.5 rounded-lg border border-pg-border/70 bg-pg-subtle px-3 py-2 text-pg-xs text-pg-ink-secondary">
           <span class="font-medium text-pg-ink-muted">现场反馈：</span>{{ task.result }}
         </p>
       </article>

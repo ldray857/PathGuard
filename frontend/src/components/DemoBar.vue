@@ -498,7 +498,7 @@ watch(arrowLeft, (v) => {
       :aria-controls="isOpen ? 'pg-demo-console-panel' : undefined"
       :aria-label="isOpen ? '收起演示控制面板' : '打开演示控制面板'"
       :title="isOpen ? '点击收起演示控制台' : '点击打开演示控制台'"
-      class="apple-press flex h-11 items-center gap-2.5 rounded-xl border px-4 text-[14px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88]"
+      class="apple-press flex h-11 items-center gap-2.5 rounded-xl border px-4 text-pg-base font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88]"
       :class="
         isOpen
           ? 'border-[#002F6C] bg-[#003F88] text-white shadow-[0_6px_18px_rgba(0,63,136,0.28)] hover:bg-[#003371]'
@@ -525,7 +525,7 @@ watch(arrowLeft, (v) => {
       <span>演示</span>
       <span
         v-if="auto.isRunning"
-        class="rounded px-1.5 py-0.5 text-[11px] font-semibold leading-none"
+        class="rounded px-1.5 py-0.5 text-pg-xs font-semibold leading-none"
         :class="isOpen ? 'bg-white/20 text-white' : 'bg-[#EEF4FB] text-[#003F88] border border-[#C5D7EE]'"
       >
         自动
@@ -583,17 +583,17 @@ watch(arrowLeft, (v) => {
             <GripHorizontal class="h-4 w-4" aria-hidden="true" />
           </button>
           <div class="min-w-0">
-            <h2 class="truncate text-[15px] font-semibold leading-tight text-[#0F172A]">
+            <h2 class="truncate text-pg-base font-semibold leading-tight text-[#0F172A]">
               演示控制台
             </h2>
-            <p class="mt-0.5 truncate text-[12px] leading-tight text-[#64748B]">
+            <p class="mt-0.5 truncate text-pg-xs leading-tight text-[#64748B]">
               拖动标题栏调整位置，再次点击左下角「演示」收起
             </p>
           </div>
         </div>
 
         <span
-          class="shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold leading-none"
+          class="shrink-0 rounded-md border px-2 py-1 text-pg-xs font-semibold leading-none"
           :class="
             auto.isRunning
               ? 'border-[#003F88] bg-[#003F88] text-white'
@@ -616,14 +616,14 @@ watch(arrowLeft, (v) => {
             <TabsTrigger
               value="manual"
               data-testid="demo-tab-manual"
-              class="h-8 rounded-md text-[13px] font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
+              class="h-8 rounded-md text-pg-sm font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
             >
               手动模式
             </TabsTrigger>
             <TabsTrigger
               value="auto"
               data-testid="demo-tab-auto"
-              class="h-8 rounded-md text-[13px] font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
+              class="h-8 rounded-md text-pg-sm font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
             >
               自动模式
             </TabsTrigger>
@@ -634,7 +634,7 @@ watch(arrowLeft, (v) => {
             <!-- 实时救援状态条 -->
             <div
               v-if="activeRescue && rescue"
-              class="rounded-lg border px-3.5 py-2.5 text-[13px]"
+              class="rounded-lg border px-3.5 py-2.5 text-pg-sm"
               :class="rescueMeta.badgeClass"
             >
               <div class="flex items-center justify-between gap-2 font-semibold">
@@ -643,11 +643,11 @@ watch(arrowLeft, (v) => {
                   <span v-else class="h-2 w-2 rounded-full" :class="rescueMeta.dotClass" />
                   {{ rescueMeta.label }}
                 </span>
-                <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-[12px] opacity-85">
+                <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-pg-xs opacity-85">
                   约 {{ formatEta(rescue.eta_seconds) }}
                 </span>
               </div>
-              <p class="mt-1 text-[12px] leading-relaxed opacity-90">
+              <p class="mt-1 text-pg-xs leading-relaxed opacity-90">
                 {{
                   rescue.message ||
                   (rescue.destination_name
@@ -661,16 +661,16 @@ watch(arrowLeft, (v) => {
 
             <!-- 场景与对象选择 -->
             <section v-if="canPickElderInDemo || canPickScene" class="space-y-2.5">
-              <h3 class="text-[12px] font-semibold text-[#334155]">场景选择</h3>
+              <h3 class="text-pg-xs font-semibold text-[#334155]">场景选择</h3>
               <div class="grid grid-cols-2 gap-3">
                 <label v-if="canPickElderInDemo" class="block">
-                  <span class="mb-1.5 block text-[12px] text-[#64748B]">当前老人</span>
+                  <span class="mb-1.5 block text-pg-xs text-[#64748B]">当前老人</span>
                   <select
                     data-testid="demo-elder-select"
                     aria-label="演示老人"
                     :value="store.selectedElderId"
                     :disabled="store.switchingScene"
-                    class="h-10 w-full rounded-lg border border-[#D8E1EC] bg-white px-3 text-[13px] text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
+                    class="h-10 w-full rounded-lg border border-[#D8E1EC] bg-white px-3 text-pg-sm text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
                     @change="
                       (ev) => {
                         const v = Number((ev.target as HTMLSelectElement).value)
@@ -689,13 +689,13 @@ watch(arrowLeft, (v) => {
                   class="block"
                   :class="!canPickElderInDemo ? 'col-span-2' : ''"
                 >
-                  <span class="mb-1.5 block text-[12px] text-[#64748B]">出行场景</span>
+                  <span class="mb-1.5 block text-pg-xs text-[#64748B]">出行场景</span>
                   <select
                     data-testid="demo-scene-select"
                     aria-label="选择场景"
                     :value="store.simState?.scenario ?? 0"
                     :disabled="store.switchingScene"
-                    class="h-10 w-full rounded-lg border border-[#D8E1EC] bg-white px-3 text-[13px] text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
+                    class="h-10 w-full rounded-lg border border-[#D8E1EC] bg-white px-3 text-pg-sm text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
                     @change="
                       (ev) => {
                         const el = ev.target as HTMLSelectElement
@@ -714,8 +714,8 @@ watch(arrowLeft, (v) => {
             <!-- 播放与进度时间轴 -->
             <section class="space-y-2.5 border-t border-[#E2E8F0] pt-3.5">
               <div class="flex items-center justify-between">
-                <h3 class="text-[12px] font-semibold text-[#334155]">播放与进度时间轴</h3>
-                <time class="tabular font-mono text-[12px] font-medium text-[#003F88]">
+                <h3 class="text-pg-xs font-semibold text-[#334155]">播放与进度时间轴</h3>
+                <time class="tabular font-mono text-pg-xs font-medium text-[#003F88]">
                   {{ store.simState?.sim_time ? formatTimeShort(store.simState.sim_time) : '08:00:00' }}
                 </time>
               </div>
@@ -724,7 +724,7 @@ watch(arrowLeft, (v) => {
                 <button
                   type="button"
                   data-testid="demo-play-toggle"
-                  class="apple-press flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#003F88] px-4 text-[13px] font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
+                  class="apple-press flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#003F88] px-4 text-pg-sm font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
                   :disabled="store.switchingScene || store.showAll"
                   @click="togglePlay"
                 >
@@ -757,7 +757,7 @@ watch(arrowLeft, (v) => {
                   data-testid="demo-speed-select"
                   aria-label="播放倍速"
                   :value="prefs.playbackSpeed"
-                  class="h-10 rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-[13px] font-medium text-[#0F172A] hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+                  class="h-10 rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-pg-sm font-medium text-[#0F172A] hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
                   @change="setSpeed(Number(($event.target as HTMLSelectElement).value))"
                 >
                   <option v-for="n in [1, 5, 15, 30, 60]" :key="n" :value="n">{{ n }}×</option>
@@ -785,7 +785,7 @@ watch(arrowLeft, (v) => {
                     class="block h-4 w-4 rounded-full border-2 border-[#003F88] bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-[#003F88]/30"
                   />
                 </SliderRoot>
-                <div class="mt-1 flex items-center justify-between text-[12px] text-[#64748B]">
+                <div class="mt-1 flex items-center justify-between text-pg-xs text-[#64748B]">
                   <span>轨迹采样点</span>
                   <span class="tabular font-mono font-medium text-[#334155]">
                     {{ sliderValue[0] }} / {{ maxIndex }}
@@ -795,18 +795,18 @@ watch(arrowLeft, (v) => {
 
               <!-- 快速跳转点 -->
               <div v-if="milestones.length" data-testid="demo-milestones" class="space-y-2">
-                <div class="text-[12px] text-[#64748B]">快速跳转点</div>
+                <div class="text-pg-xs text-[#64748B]">快速跳转点</div>
                 <div class="flex flex-wrap gap-2">
                   <button
                     v-for="m in milestones"
                     :key="m.label"
                     type="button"
-                    class="apple-press inline-flex h-8 items-center gap-1.5 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-3 text-[12px] font-medium text-[#003F88] hover:border-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
+                    class="apple-press inline-flex h-8 items-center gap-1.5 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-3 text-pg-xs font-medium text-[#003F88] hover:border-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
                     :disabled="store.switchingScene || store.showAll"
                     @click="runWithConfirm(() => void store.controlSim('seek', { index: m.index }))"
                   >
                     <span>{{ m.label }}</span>
-                    <span class="tabular font-mono text-[11px] opacity-75">{{ m.time }}</span>
+                    <span class="tabular font-mono text-pg-xs opacity-75">{{ m.time }}</span>
                   </button>
                 </div>
               </div>
@@ -814,14 +814,14 @@ watch(arrowLeft, (v) => {
 
             <!-- 异常事件模拟 -->
             <section class="space-y-2 border-t border-[#E2E8F0] pt-3.5">
-              <h3 class="text-[12px] font-semibold text-[#334155]">异常事件模拟</h3>
+              <h3 class="text-pg-xs font-semibold text-[#334155]">异常事件模拟</h3>
               <div class="grid grid-cols-2 gap-2">
                 <button
                   v-for="item in quickInjections"
                   :key="item.type"
                   type="button"
                   :data-testid="`demo-inject-${item.type}`"
-                  class="apple-press flex h-9 items-center gap-2 rounded-lg border px-3 text-[13px] font-medium disabled:opacity-50"
+                  class="apple-press flex h-9 items-center gap-2 rounded-lg border px-3 text-pg-sm font-medium disabled:opacity-50"
                   :class="[item.tone, item.type === 'reconnect' ? 'col-span-2 justify-center' : '']"
                   :disabled="store.switchingScene || store.showAll || isActionBusy"
                   @click="void runSimAction(() => store.injectEvent(item.type))"
@@ -838,31 +838,31 @@ watch(arrowLeft, (v) => {
             <!-- 当前自动演示阶段状态 -->
             <div
               v-if="auto.currentStage"
-              class="rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] p-3.5 text-[13px]"
+              class="rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] p-3.5 text-pg-sm"
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="font-semibold text-[#002F6C]">{{ auto.currentStage.label }}</span>
                 <span
-                  class="tabular rounded-md border border-[#C5D7EE] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-[#003F88]"
+                  class="tabular rounded-md border border-[#C5D7EE] bg-white px-2 py-0.5 font-mono text-pg-xs font-semibold text-[#003F88]"
                 >
                   {{ auto.currentStage.index }} / {{ auto.currentStage.total }}
                 </span>
               </div>
-              <p class="mt-1.5 text-[12px] leading-relaxed text-[#334155]">
+              <p class="mt-1.5 text-pg-xs leading-relaxed text-[#334155]">
                 {{ auto.currentStage.detail }}
               </p>
               <div class="mt-3 flex items-center gap-2">
                 <button
                   v-if="auto.mode === 'single'"
                   type="button"
-                  class="h-9 flex-1 rounded-lg border border-[#C5D7EE] bg-white text-[13px] font-medium text-[#003F88] hover:bg-[#E3EDF9]"
+                  class="h-9 flex-1 rounded-lg border border-[#C5D7EE] bg-white text-pg-sm font-medium text-[#003F88] hover:bg-[#E3EDF9]"
                   @click="auto.togglePause()"
                 >
                   {{ auto.paused ? '继续' : '暂停' }}
                 </button>
                 <button
                   type="button"
-                  class="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F172A] text-[13px] font-medium text-white hover:bg-[#1E293B]"
+                  class="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F172A] text-pg-sm font-medium text-white hover:bg-[#1E293B]"
                   @click="auto.mode === 'fleet' ? auto.pauseFleet() : auto.stop()"
                 >
                   <Square class="h-3.5 w-3.5" aria-hidden="true" />
@@ -874,8 +874,8 @@ watch(arrowLeft, (v) => {
             <!-- 单老人多场景自动演示 -->
             <section class="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-4">
               <div>
-                <h3 class="text-[14px] font-semibold text-[#0F172A]">单老人多场景</h3>
-                <p class="mt-1 text-[12px] leading-relaxed text-[#64748B]">
+                <h3 class="text-pg-base font-semibold text-[#0F172A]">单老人多场景</h3>
+                <p class="mt-1 text-pg-xs leading-relaxed text-[#64748B]">
                   依次演示日常出行、偏离后普通求助（护送回家）、SOS 打车送往最近医院。
                 </p>
               </div>
@@ -884,7 +884,7 @@ watch(arrowLeft, (v) => {
                   v-if="canPickElderInDemo"
                   v-model.number="autoElderId"
                   aria-label="自动演示老人"
-                  class="h-10 flex-1 rounded-lg border border-[#D8E1EC] bg-white px-3 text-[13px] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+                  class="h-10 flex-1 rounded-lg border border-[#D8E1EC] bg-white px-3 text-pg-sm text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
                 >
                   <option v-for="e in store.elders" :key="e.elder_id" :value="e.elder_id">
                     {{ e.name }}（{{ e.community }}）
@@ -893,7 +893,7 @@ watch(arrowLeft, (v) => {
                 <button
                   type="button"
                   data-testid="demo-auto-single-btn"
-                  class="apple-press flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-[#003F88] px-4 text-[13px] font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
+                  class="apple-press flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-[#003F88] px-4 text-pg-sm font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
                   :class="!canPickElderInDemo ? 'w-full' : ''"
                   :disabled="store.switchingScene"
                   @click="auto.startSingleSequence(autoElderId)"
@@ -910,11 +910,11 @@ watch(arrowLeft, (v) => {
               class="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-4"
             >
               <div>
-                <h3 class="flex items-center gap-2 text-[14px] font-semibold text-[#0F172A]">
+                <h3 class="flex items-center gap-2 text-pg-base font-semibold text-[#0F172A]">
                   <Users class="h-4 w-4 text-[#003F88]" aria-hidden="true" />
                   <span>四人并发演示</span>
                 </h3>
-                <p class="mt-1 text-[12px] leading-relaxed text-[#64748B]">
+                <p class="mt-1 text-pg-xs leading-relaxed text-[#64748B]">
                   同时运行 4 位老人：日常出行、走错路求助、SOS 送医、沿路徘徊，同步展示周边 5km 网格员响应。
                 </p>
               </div>
@@ -922,7 +922,7 @@ watch(arrowLeft, (v) => {
                 <button
                   type="button"
                   data-testid="demo-auto-fleet-btn"
-                  class="apple-press flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#002F6C] px-4 text-[13px] font-semibold text-white hover:bg-[#002454] disabled:opacity-50"
+                  class="apple-press flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#002F6C] px-4 text-pg-sm font-semibold text-white hover:bg-[#002454] disabled:opacity-50"
                   :disabled="store.switchingScene"
                   @click="auto.startFleetConcurrent()"
                 >
@@ -932,7 +932,7 @@ watch(arrowLeft, (v) => {
                 <button
                   type="button"
                   data-testid="demo-auto-fleet-pause-btn"
-                  class="h-10 rounded-lg border border-[#D8E1EC] bg-white px-4 text-[13px] font-medium text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88]"
+                  class="h-10 rounded-lg border border-[#D8E1EC] bg-white px-4 text-pg-sm font-medium text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88]"
                   @click="auto.pauseFleet()"
                 >
                   全部暂停

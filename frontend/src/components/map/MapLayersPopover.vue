@@ -173,7 +173,7 @@ function setCorePreset() {
         <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
           <Layers class="h-4 w-4" aria-hidden="true" />
         </div>
-        <h3 class="text-xs font-semibold text-[#0F172A]">底图与图层</h3>
+        <h3 class="text-pg-base font-semibold text-[#0F172A]">底图与图层</h3>
       </div>
       <div class="flex items-center gap-1">
         <button
@@ -201,7 +201,7 @@ function setCorePreset() {
         v-for="bm in basemapOptions"
         :key="bm.id"
         type="button"
-        class="apple-press rounded-md py-1 text-[11px] font-semibold transition-colors"
+        class="apple-press rounded-md py-1 text-pg-xs font-semibold transition-colors"
         :class="
           store.basemap === bm.id
             ? 'border border-[#C5D7EE] bg-white text-[#003F88] shadow-[0_1px_2px_rgba(0,63,136,0.08)]'
@@ -220,7 +220,7 @@ function setCorePreset() {
     </div>
 
     <div v-if="store.dataMode === 'postgres'" class="mt-2.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
-      <div class="flex items-center justify-between text-[11px] font-medium">
+      <div class="flex items-center justify-between text-pg-xs font-medium">
         <button type="button" class="font-semibold text-[#003F88] hover:underline" @click="locate(null)">四区</button>
         <button
           v-for="(point, district) in districtViews"
@@ -242,10 +242,10 @@ function setCorePreset() {
       >
         <div class="flex min-w-0 items-center gap-2">
           <span class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
-          <span class="truncate text-xs font-medium text-[#1E293B]">{{ item.label }}</span>
+          <span class="truncate text-pg-sm font-medium text-[#1E293B]">{{ item.label }}</span>
           <span
             v-if="'hint' in item && item.hint"
-            class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]"
+            class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-pg-xs font-medium text-[#64748B]"
           >
             {{ item.hint }}
           </span>
@@ -276,7 +276,7 @@ function setCorePreset() {
           <TooltipContent
             side="left"
             :side-offset="8"
-            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
           >
             图层
           </TooltipContent>
@@ -296,7 +296,7 @@ function setCorePreset() {
               <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
                 <Layers class="h-4 w-4" aria-hidden="true" />
               </div>
-              <h3 class="text-xs font-semibold text-[#0F172A]">底图与图层</h3>
+              <h3 class="text-pg-base font-semibold text-[#0F172A]">底图与图层</h3>
             </div>
             <div class="flex items-center gap-1">
               <button
@@ -322,7 +322,7 @@ function setCorePreset() {
               v-for="bm in basemapOptions"
               :key="bm.id"
               type="button"
-              class="apple-press rounded-md py-1 text-[11px] font-semibold transition-colors"
+              class="apple-press rounded-md py-1 text-pg-xs font-semibold transition-colors"
               :class="
                 store.basemap === bm.id
                   ? 'border border-[#C5D7EE] bg-white text-[#003F88] shadow-[0_1px_2px_rgba(0,63,136,0.08)]'
@@ -341,7 +341,7 @@ function setCorePreset() {
           </div>
 
           <div v-if="store.dataMode === 'postgres'" class="mt-2.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
-            <div class="flex items-center justify-between text-[11px] font-medium">
+            <div class="flex items-center justify-between text-pg-xs font-medium">
               <button type="button" class="font-semibold text-[#003F88] hover:underline" @click="locate(null)">四区</button>
               <button
                 v-for="(point, district) in districtViews"
@@ -363,10 +363,10 @@ function setCorePreset() {
             >
               <div class="flex min-w-0 items-center gap-2">
                 <span class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
-                <span class="truncate text-xs font-medium text-[#1E293B]">{{ item.label }}</span>
+                <span class="truncate text-pg-sm font-medium text-[#1E293B]">{{ item.label }}</span>
                 <span
                   v-if="'hint' in item && item.hint"
-                  class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]"
+                  class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-pg-xs font-medium text-[#64748B]"
                 >
                   {{ item.hint }}
                 </span>

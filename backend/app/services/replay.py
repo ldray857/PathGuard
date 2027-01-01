@@ -1,14 +1,24 @@
 """仅供独立演示库使用的事务式轨迹回放。"""
 
 import json
+import math
 from typing import Any, Literal
 
 import psycopg
+import shapely
 from fastapi import HTTPException
 from psycopg.errors import NoDataFound
 from psycopg_pool import AsyncConnectionPool
 
 from app.services.rescue import query_local_nearest_hospitals
+from app.services.road_routing import (
+    DRIVE_ROAD_CATEGORIES,
+    WALK_ROAD_CATEGORIES,
+    RouteMode,
+    attach_endpoints,
+    route_from_local_osm,
+    route_from_road_geoms,
+)
 from app.spatial import lonlat_to_metric, metric_to_lonlat
 
 
@@ -219,7 +229,7 @@ class PostgresReplay:
                 dest_name = home_name
                 dest_xy = home_xy
 
-            # 4) 尝试用 pgRouting 计算步行路径（失败则回退插值折线）
+            # 4) 尝试用 pgRouting（局部步行图）与 PostGIS hangzhou_osm.road（全四区路网）计算真实沿路折线
             async def try_walk_path(orig: tuple[float, float], dst: tuple[float, float]) -> list[tuple[float, float]] | None:
                 try:
                     async with conn.transaction():
@@ -232,7 +242,8 @@ class PostgresReplay:
                         if prow and prow[0]:
                             obj = json.loads(prow[0])
                             if obj.get("type") == "LineString" and len(obj.get("coordinates", [])) >= 2:
-                                return [(float(c[0]), float(c[1])) for c in obj["coordinates"]]
+                                coords = [(float(c[0]), float(c[1])) for c in obj["coordinates"]]
+                                return attach_endpoints(coords, orig, dst)
                 except (
                     psycopg.errors.UndefinedFunction,
                     psycopg.errors.UndefinedTable,
@@ -241,8 +252,63 @@ class PostgresReplay:
                     pass
                 return None
 
-            approach = await try_walk_path(worker_xy, elder_xy)
-            transport = await try_walk_path(elder_xy, dest_xy) if dest_type == "home" else None
+            async def try_road_path(
+                orig: tuple[float, float],
+                dst: tuple[float, float],
+                *,
+                mode: RouteMode,
+            ) -> list[tuple[float, float]] | None:
+                straight = math.hypot(dst[0] - orig[0], dst[1] - orig[1])
+                if straight <= 25.0:
+                    return [orig, dst]
+                base_margin = max(1200.0, min(3000.0, straight * 0.5))
+                cats = list(DRIVE_ROAD_CATEGORIES if mode == "drive" else WALK_ROAD_CATEGORIES)
+                for margin in (base_margin, min(6000.0, base_margin * 2.0)):
+                    try:
+                        async with conn.transaction():
+                            await cur.execute("SET LOCAL ROLE sw_worker")
+                            await cur.execute(
+                                """
+                                SELECT r.category, ST_AsEWKB(r.geom)
+                                FROM hangzhou_osm.road r
+                                WHERE r.geom && ST_Expand(
+                                    ST_Envelope(
+                                        ST_MakeLine(
+                                            ST_SetSRID(ST_MakePoint(%s, %s), 4549),
+                                            ST_SetSRID(ST_MakePoint(%s, %s), 4549)
+                                        )
+                                    ),
+                                    %s
+                                )
+                                  AND r.category = ANY(%s)
+                                  AND coalesce(r.tags->>'access', '') <> 'no'
+                                """,
+                                (orig[0], orig[1], dst[0], dst[1], margin, cats),
+                            )
+                            rows = await cur.fetchall()
+                    except (
+                        psycopg.errors.UndefinedTable,
+                        psycopg.errors.InvalidSchemaName,
+                        psycopg.errors.InsufficientPrivilege,
+                    ):
+                        return route_from_local_osm(orig, dst, mode=mode)
+                    if not rows:
+                        continue
+                    geoms = [(str(cat), shapely.from_wkb(bytes(wkb))) for cat, wkb in rows if wkb is not None]
+                    route = route_from_road_geoms(geoms, orig, dst, mode=mode)
+                    if route is not None:
+                        return route
+                return route_from_local_osm(orig, dst, mode=mode)
+
+            approach = (await try_walk_path(worker_xy, elder_xy)) or (
+                await try_road_path(worker_xy, elder_xy, mode="walk")
+            )
+            if dest_type == "hospital":
+                transport = await try_road_path(elder_xy, dest_xy, mode="drive")
+            else:
+                transport = (await try_walk_path(elder_xy, dest_xy)) or (
+                    await try_road_path(elder_xy, dest_xy, mode="walk")
+                )
 
             return {
                 "elder_xy": elder_xy,

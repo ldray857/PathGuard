@@ -104,14 +104,14 @@ const groupedNav = computed(() => {
                 v-model="query"
                 type="text"
                 placeholder="筛选功能"
-                class="w-full min-w-0 bg-transparent text-[12px] text-pg-ink placeholder:text-slate-400 focus:outline-none"
+                class="w-full min-w-0 bg-transparent text-pg-sm text-pg-ink placeholder:text-slate-400 focus:outline-none"
               />
             </label>
           </div>
 
           <nav class="pg-scroll flex-1 overflow-y-auto px-2.5 py-2 space-y-4" aria-label="面板导航">
             <div v-for="section in groupedNav" :key="section.group">
-              <div class="mb-1 px-2.5 text-[11px] font-medium text-pg-ink-muted">
+              <div class="mb-1 px-2.5 text-pg-xs font-medium text-pg-ink-muted">
                 {{ section.group }}
               </div>
               <div class="space-y-0.5">
@@ -120,7 +120,7 @@ const groupedNav = computed(() => {
                   :key="item.key"
                   type="button"
                   :aria-current="item.key === activeKey ? 'page' : undefined"
-                  class="flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] transition-colors"
+                  class="flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left text-pg-sm transition-colors"
                   :class="
                     item.key === activeKey
                       ? 'border-zju-200 bg-zju-50 font-semibold text-zju-800'
@@ -137,7 +137,7 @@ const groupedNav = computed(() => {
                   <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
                   <span
                     v-if="item.badge !== undefined && item.badge !== null && item.badge !== '' && item.badge !== 0"
-                    class="tabular shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    class="tabular shrink-0 rounded-full px-1.5 py-0.5 text-pg-xs font-semibold leading-none"
                     :class="
                       item.badgeTone === 'danger'
                         ? 'bg-red-100 text-red-700'
@@ -151,7 +151,7 @@ const groupedNav = computed(() => {
                 </button>
               </div>
             </div>
-            <p v-if="!groupedNav.length" class="px-2.5 py-4 text-center text-xs text-pg-ink-muted">
+            <p v-if="!groupedNav.length" class="px-2.5 py-4 text-center text-pg-xs text-pg-ink-muted">
               无匹配项
             </p>
           </nav>
@@ -165,10 +165,10 @@ const groupedNav = computed(() => {
         <div class="relative flex min-h-0 flex-col bg-white">
           <div class="flex shrink-0 items-start justify-between gap-4 border-b border-pg-border px-6 py-4 md:px-8 md:py-5">
             <div class="min-w-0">
-              <DialogTitle class="text-[18px] font-semibold tracking-tight text-pg-ink leading-snug">
+              <DialogTitle class="text-pg-xl font-semibold tracking-tight text-pg-ink leading-snug">
                 {{ title }}
               </DialogTitle>
-              <DialogDescription v-if="subtitle" class="mt-0.5 text-[13px] text-pg-ink-muted">
+              <DialogDescription v-if="subtitle" class="mt-0.5 text-pg-sm text-pg-ink-muted">
                 {{ subtitle }}
               </DialogDescription>
               <DialogDescription v-else class="sr-only">{{ title }}</DialogDescription>
@@ -191,7 +191,7 @@ const groupedNav = computed(() => {
               :key="item.key"
               type="button"
               :aria-current="item.key === activeKey ? 'page' : undefined"
-              class="shrink-0 rounded-lg border px-3 py-1 text-xs font-medium transition-colors"
+              class="shrink-0 rounded-lg border px-3 py-1 text-pg-xs font-medium transition-colors"
               :class="
                 item.key === activeKey
                   ? 'border-zju-800 bg-zju-800 text-white'

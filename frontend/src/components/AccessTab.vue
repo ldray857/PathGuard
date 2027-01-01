@@ -117,7 +117,7 @@ function togglePickOnMap() {
 </script>
 
 <template>
-  <div class="space-y-5 text-[13px]">
+  <div class="space-y-5 text-pg-sm">
     <!-- Auto-assist toggle -->
     <section
       v-if="props.mode !== 'places' && canManageAccess"
@@ -125,7 +125,7 @@ function togglePickOnMap() {
     >
       <div class="min-w-0">
         <div class="font-medium text-pg-ink">紧急告警自动呼叫协助</div>
-        <p class="mt-0.5 text-[12px] text-pg-ink-muted">
+        <p class="mt-0.5 text-pg-xs text-pg-ink-muted">
           触发三级告警时，自动通知附近在岗网格员前往
         </p>
       </div>
@@ -139,13 +139,13 @@ function togglePickOnMap() {
     <!-- Access Grants -->
     <section v-if="props.mode !== 'places' && canManageAccess" class="space-y-2.5">
       <div class="flex items-center justify-between">
-        <h3 class="text-[13px] font-semibold text-pg-ink">授权记录</h3>
-        <span class="tabular text-[12px] text-pg-ink-muted">{{ store.accessList.length }} 项</span>
+        <h3 class="text-pg-base font-semibold text-pg-ink">授权记录</h3>
+        <span class="tabular text-pg-xs text-pg-ink-muted">{{ store.accessList.length }} 项</span>
       </div>
 
       <div
         v-if="!store.accessList.length"
-        class="pg-group-list px-4 py-6 text-center text-[12px] text-pg-ink-muted"
+        class="pg-group-list px-4 py-6 text-center text-pg-xs text-pg-ink-muted"
       >
         {{ store.accessDeniedReason || '暂无对外授权' }}
       </div>
@@ -159,9 +159,9 @@ function togglePickOnMap() {
           <div class="min-w-0">
             <div class="font-medium text-pg-ink">
               {{ item.user_name || `#${item.user_id}` }}
-              <span class="ml-1 tabular font-mono text-[11px] font-normal text-pg-ink-muted">#{{ item.user_id }}</span>
+              <span class="ml-1 tabular font-mono text-pg-xs font-normal text-pg-ink-muted">#{{ item.user_id }}</span>
             </div>
-            <div class="mt-0.5 text-[12px] text-pg-ink-muted">{{ formatScope(item.scope) }}</div>
+            <div class="mt-0.5 text-pg-xs text-pg-ink-muted">{{ formatScope(item.scope) }}</div>
           </div>
 
           <ConfirmDialog
@@ -182,7 +182,7 @@ function togglePickOnMap() {
       </ul>
 
       <CollapsibleRoot v-model:open="grantFormOpen">
-        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-[12px] font-medium text-zju-800 hover:text-zju-hover">
+        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-pg-xs font-medium text-zju-800 hover:text-zju-hover">
           <Plus class="h-3.5 w-3.5" aria-hidden="true" />
           <span>新增授权</span>
           <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="grantFormOpen ? 'rotate-180' : ''" aria-hidden="true" />
@@ -212,10 +212,10 @@ function togglePickOnMap() {
     >
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-[13px] font-semibold text-pg-ink">常去地点</h3>
-          <p class="mt-0.5 text-[12px] text-pg-ink-muted">在常去地点附近停留不会触发陌生滞留告警</p>
+          <h3 class="text-pg-base font-semibold text-pg-ink">常去地点</h3>
+          <p class="mt-0.5 text-pg-xs text-pg-ink-muted">在常去地点附近停留不会触发陌生滞留告警</p>
         </div>
-        <span class="tabular text-[12px] text-pg-ink-muted">{{ familiarPlaces.length }} 处</span>
+        <span class="tabular text-pg-xs text-pg-ink-muted">{{ familiarPlaces.length }} 处</span>
       </div>
 
       <ul v-if="familiarPlaces.length" class="pg-group-list overflow-hidden">
@@ -227,11 +227,11 @@ function togglePickOnMap() {
           <div class="min-w-0">
             <div class="flex items-center gap-2 font-medium text-pg-ink">
               <span class="truncate">{{ f.properties.name }}</span>
-              <span class="rounded-md border border-zju-200 bg-zju-50 px-1.5 py-0.5 text-[10px] font-medium text-zju-800">
+              <span class="rounded-md border border-zju-200 bg-zju-50 px-1.5 py-0.5 text-pg-xs font-medium text-zju-800">
                 {{ formatPlaceType(f.properties.place_type) }}
               </span>
             </div>
-            <p class="mt-0.5 tabular font-mono text-[11px] text-pg-ink-muted">
+            <p class="mt-0.5 tabular font-mono text-pg-xs text-pg-ink-muted">
               半径 {{ f.properties.radius_m }} m · {{ f.geometry.coordinates[0].toFixed(4) }},
               {{ f.geometry.coordinates[1].toFixed(4) }}
             </p>
@@ -258,7 +258,7 @@ function togglePickOnMap() {
       </ul>
 
       <CollapsibleRoot v-model:open="placeFormOpen">
-        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-[12px] font-medium text-zju-800 hover:text-zju-hover">
+        <CollapsibleTrigger class="flex items-center gap-1 py-1 text-pg-xs font-medium text-zju-800 hover:text-zju-hover">
           <Plus class="h-3.5 w-3.5" aria-hidden="true" />
           <span>添加常去地点</span>
           <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="placeFormOpen ? 'rotate-180' : ''" aria-hidden="true" />
@@ -266,7 +266,7 @@ function togglePickOnMap() {
         <CollapsibleContent>
           <form class="pg-group-list mt-2 space-y-2.5 bg-pg-subtle p-3.5" @submit.prevent="submitPlace">
             <div class="flex items-center justify-between">
-              <span class="text-[12px] text-pg-ink-muted">点击地图可直接拾取坐标</span>
+              <span class="text-pg-xs text-pg-ink-muted">点击地图可直接拾取坐标</span>
               <AppleButton
                 size="xs"
                 :pill="false"
@@ -288,9 +288,9 @@ function togglePickOnMap() {
               </select>
             </div>
             <div class="grid grid-cols-3 gap-2">
-              <input v-model="placeLon" type="text" placeholder="经度" aria-label="经度" class="apple-input tabular h-9 font-mono text-[12px]" />
-              <input v-model="placeLat" type="text" placeholder="纬度" aria-label="纬度" class="apple-input tabular h-9 font-mono text-[12px]" />
-              <input v-model="placeRadius" type="number" min="5" max="200" placeholder="半径(m)" aria-label="半径" class="apple-input tabular h-9 font-mono text-[12px]" />
+              <input v-model="placeLon" type="text" placeholder="经度" aria-label="经度" class="apple-input tabular h-9 font-mono text-pg-sm" />
+              <input v-model="placeLat" type="text" placeholder="纬度" aria-label="纬度" class="apple-input tabular h-9 font-mono text-pg-sm" />
+              <input v-model="placeRadius" type="number" min="5" max="200" placeholder="半径(m)" aria-label="半径" class="apple-input tabular h-9 font-mono text-pg-sm" />
             </div>
             <AppleButton type="submit" variant="primary" size="sm" :pill="false" block>保存</AppleButton>
           </form>

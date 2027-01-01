@@ -30,10 +30,10 @@ const classes = computed(() => {
   const width = props.block ? 'w-full' : ''
 
   const sizeMap: Record<ButtonSize, string> = {
-    xs: 'h-7 px-2.5 text-[11px] gap-1',
-    sm: 'h-8 px-3 text-xs gap-1.5',
-    md: 'h-9 px-3.5 text-xs gap-1.5',
-    lg: 'h-10 px-4 text-[13px] gap-2'
+    xs: 'h-7 px-2.5 text-pg-xs gap-1',
+    sm: 'h-8 px-3 text-pg-sm gap-1.5',
+    md: 'h-9 px-3.5 text-pg-sm gap-1.5',
+    lg: 'h-10 px-4 text-pg-base gap-2'
   }
 
   let tone = ''

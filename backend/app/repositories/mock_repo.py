@@ -80,6 +80,7 @@ from app.seed_data import (
     get_demo_users,
 )
 from app.services.rescue import query_local_hospitals_bbox, query_local_nearest_hospitals
+from app.services.road_routing import route_from_local_osm
 from app.spatial import (
     azimuth_deg,
     build_habit_corridor_geometry,
@@ -1707,6 +1708,11 @@ class MockPathGuardRepository:
             dest_name = self._familiar_places[0].name if self._familiar_places else "家中"
             dest_xy = (float(self._home_point.x), float(self._home_point.y))
 
+        approach_route = route_from_local_osm(worker_xy, elder_xy, mode="walk")
+        transport_route = route_from_local_osm(
+            elder_xy, dest_xy, mode="drive" if dest_type == "hospital" else "walk"
+        )
+
         return {
             "elder_xy": elder_xy,
             "worker_id": chosen.user_id,
@@ -1715,8 +1721,8 @@ class MockPathGuardRepository:
             "destination_type": dest_type,
             "destination_name": dest_name,
             "destination_xy": dest_xy,
-            "approach_route": None,
-            "transport_route": None,
+            "approach_route": approach_route,
+            "transport_route": transport_route,
         }
 
     async def get_nearby_workers(

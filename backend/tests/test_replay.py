@@ -209,6 +209,33 @@ async def test_demo_replay():
             await control("pause", elder_id=eid)
             assert response.json()["data"]["active_alert_level"] == 3
             assert response.json()["data"]["rescue"]["destination_type"] == "hospital"
+            # 核验 SOS 打车送医路径沿真实 PostGIS hangzhou_osm.road 路网规划（非直线）
+            sim_eid = app.state.container.for_elder(eid)
+            t_route = sim_eid.rescue.transport_route
+            assert len(t_route) >= 6, (eid, len(t_route))
+            straight_m = ((t_route[-1][0] - t_route[0][0]) ** 2 + (t_route[-1][1] - t_route[0][1]) ** 2) ** 0.5
+            road_m = sum(
+                ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for a, b in zip(t_route, t_route[1:], strict=False)
+            )
+            assert road_m > straight_m * 1.03, (eid, road_m, straight_m)
+            if len(t_route) > 2:
+                fam_u = await repo.lookup_user(200 + eid)
+                assert fam_u is not None
+                async with repo.scoped_cursor(fam_u) as cur:
+                    off_road_pts = 0
+                    for px, py in t_route[1:-1]:
+                        await cur.execute(
+                            """
+                            SELECT EXISTS (
+                                SELECT 1 FROM hangzhou_osm.road r
+                                WHERE public.ST_DWithin(r.geom, public.ST_SetSRID(public.ST_MakePoint(%s, %s), 4549), 2.0)
+                            ) AS on_road
+                            """,
+                            (px, py),
+                        )
+                        if not (await cur.fetchone())["on_road"]:
+                            off_road_pts += 1
+                    assert off_road_pts == 0, (eid, "off_road_pts", off_road_pts)
             tasks = (await client.get("/api/tasks", headers=fam_h)).json()
             assert [t["elder_id"] for t in tasks] == [eid]
             assert len(tasks[0]["candidate_ids"]) == 2

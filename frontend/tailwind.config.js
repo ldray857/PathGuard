@@ -59,6 +59,13 @@ export default {
           drift: '#475569'
         }
       },
+      fontSize: {
+        'pg-xs': ['var(--pg-text-xs)', { lineHeight: '1.45' }],
+        'pg-sm': ['var(--pg-text-sm)', { lineHeight: '1.5' }],
+        'pg-base': ['var(--pg-text-base)', { lineHeight: '1.5' }],
+        'pg-lg': ['var(--pg-text-lg)', { lineHeight: '1.4' }],
+        'pg-xl': ['var(--pg-text-xl)', { lineHeight: '1.35' }]
+      },
       fontFamily: {
         sans: [
           '-apple-system',

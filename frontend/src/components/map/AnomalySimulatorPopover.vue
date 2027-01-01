@@ -62,7 +62,7 @@ function trigger(type: string) {
         <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
           <Zap class="h-4 w-4" aria-hidden="true" />
         </div>
-        <h3 class="text-xs font-semibold text-[#0F172A]">事件模拟</h3>
+        <h3 class="text-pg-base font-semibold text-[#0F172A]">事件模拟</h3>
       </div>
       <button
         type="button"
@@ -83,8 +83,8 @@ function trigger(type: string) {
       >
         <HandHelping class="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
         <div class="min-w-0">
-          <div class="text-xs font-semibold text-amber-950">普通求助</div>
-          <div class="text-[11px] text-amber-700">护送回家</div>
+          <div class="text-pg-sm font-semibold text-amber-950">普通求助</div>
+          <div class="text-pg-xs text-amber-700">护送回家</div>
         </div>
       </button>
 
@@ -96,8 +96,8 @@ function trigger(type: string) {
       >
         <Siren class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
         <div class="min-w-0">
-          <div class="text-xs font-semibold text-red-950">SOS 求助</div>
-          <div class="text-[11px] text-red-700">打车送医</div>
+          <div class="text-pg-sm font-semibold text-red-950">SOS 求助</div>
+          <div class="text-pg-xs text-red-700">打车送医</div>
         </div>
       </button>
 
@@ -108,7 +108,7 @@ function trigger(type: string) {
         @click="trigger('fall')"
       >
         <Activity class="h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />
-        <span class="text-xs font-semibold text-orange-950">疑似跌倒</span>
+        <span class="text-pg-sm font-semibold text-orange-950">疑似跌倒</span>
       </button>
 
       <button
@@ -118,7 +118,7 @@ function trigger(type: string) {
         @click="trigger('drift')"
       >
         <Zap class="h-4 w-4 shrink-0 text-violet-600" aria-hidden="true" />
-        <span class="text-xs font-semibold text-violet-950">GPS 漂移</span>
+        <span class="text-pg-sm font-semibold text-violet-950">GPS 漂移</span>
       </button>
 
       <button
@@ -133,7 +133,7 @@ function trigger(type: string) {
       >
         <Wifi v-if="isOffline" class="h-4 w-4 shrink-0 text-[#003F88]" aria-hidden="true" />
         <WifiOff v-else class="h-4 w-4 shrink-0 text-[#475569]" aria-hidden="true" />
-        <span class="text-xs font-semibold">{{ isOffline ? '恢复重连' : '手表断联' }}</span>
+        <span class="text-pg-sm font-semibold">{{ isOffline ? '恢复重连' : '手表断联' }}</span>
       </button>
 
       <button
@@ -143,7 +143,7 @@ function trigger(type: string) {
         @click="trigger('return_corridor')"
       >
         <CornerUpLeft class="h-4 w-4 shrink-0 text-[#003F88]" aria-hidden="true" />
-        <span class="text-xs font-semibold text-[#002F6C]">回归走廊</span>
+        <span class="text-pg-sm font-semibold text-[#002F6C]">回归走廊</span>
       </button>
     </div>
   </section>
@@ -164,7 +164,7 @@ function trigger(type: string) {
           <TooltipContent
             side="left"
             :side-offset="8"
-            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
           >
             事件模拟
           </TooltipContent>
@@ -184,7 +184,7 @@ function trigger(type: string) {
               <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
                 <Zap class="h-4 w-4" aria-hidden="true" />
               </div>
-              <h3 class="text-xs font-semibold text-[#0F172A]">事件模拟</h3>
+              <h3 class="text-pg-base font-semibold text-[#0F172A]">事件模拟</h3>
             </div>
             <PopoverClose
               class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
@@ -203,8 +203,8 @@ function trigger(type: string) {
             >
               <HandHelping class="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
               <div class="min-w-0">
-                <div class="text-xs font-semibold text-amber-950">普通求助</div>
-                <div class="text-[11px] text-amber-700">护送回家</div>
+                <div class="text-pg-sm font-semibold text-amber-950">普通求助</div>
+                <div class="text-pg-xs text-amber-700">护送回家</div>
               </div>
             </button>
 
@@ -216,8 +216,8 @@ function trigger(type: string) {
             >
               <Siren class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
               <div class="min-w-0">
-                <div class="text-xs font-semibold text-red-950">SOS 求助</div>
-                <div class="text-[11px] text-red-700">打车送医</div>
+                <div class="text-pg-sm font-semibold text-red-950">SOS 求助</div>
+                <div class="text-pg-xs text-red-700">打车送医</div>
               </div>
             </button>
 
@@ -228,7 +228,7 @@ function trigger(type: string) {
               @click="trigger('fall')"
             >
               <Activity class="h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />
-              <span class="text-xs font-semibold text-orange-950">疑似跌倒</span>
+              <span class="text-pg-sm font-semibold text-orange-950">疑似跌倒</span>
             </button>
 
             <button
@@ -238,7 +238,7 @@ function trigger(type: string) {
               @click="trigger('drift')"
             >
               <Zap class="h-4 w-4 shrink-0 text-violet-600" aria-hidden="true" />
-              <span class="text-xs font-semibold text-violet-950">GPS 漂移</span>
+              <span class="text-pg-sm font-semibold text-violet-950">GPS 漂移</span>
             </button>
 
             <button
@@ -253,7 +253,7 @@ function trigger(type: string) {
             >
               <Wifi v-if="isOffline" class="h-4 w-4 shrink-0 text-[#003F88]" aria-hidden="true" />
               <WifiOff v-else class="h-4 w-4 shrink-0 text-[#475569]" aria-hidden="true" />
-              <span class="text-xs font-semibold">{{ isOffline ? '恢复重连' : '手表断联' }}</span>
+              <span class="text-pg-sm font-semibold">{{ isOffline ? '恢复重连' : '手表断联' }}</span>
             </button>
 
             <button
@@ -263,7 +263,7 @@ function trigger(type: string) {
               @click="trigger('return_corridor')"
             >
               <CornerUpLeft class="h-4 w-4 shrink-0 text-[#003F88]" aria-hidden="true" />
-              <span class="text-xs font-semibold text-[#002F6C]">回归走廊</span>
+              <span class="text-pg-sm font-semibold text-[#002F6C]">回归走廊</span>
             </button>
           </div>
         </PopoverContent>

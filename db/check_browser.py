@@ -145,15 +145,34 @@ def main(port: int) -> None:
         expect(family_nav).to_contain_text("心率与健康")
         expect(family_nav).to_contain_text("系统设置")
 
-        # 1c. Theme computed style check (Pure White + ZJU Blue #003F88)
+        # 1c. Theme & typography token computed style check (Pure White + ZJU Blue #003F88 + unified rem font scale)
         theme_info = page.evaluate(
             """() => {
                 const root = getComputedStyle(document.documentElement);
                 const header = document.querySelector('header');
                 const aside = document.querySelector('aside[aria-label="实时守护工作台"]');
                 const brandBadge = header?.querySelector('span');
+                const minFontViolations = [];
+                for (const sel of ['header', 'aside[aria-label="实时守护工作台"]']) {
+                    const container = document.querySelector(sel);
+                    if (!container) continue;
+                    for (const el of container.querySelectorAll('*')) {
+                        const txt = Array.from(el.childNodes).filter(n => n.nodeType === 3 && n.textContent.trim()).map(n => n.textContent.trim()).join('');
+                        if (!txt) continue;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width === 0 || rect.height === 0) continue;
+                        const fs = parseFloat(getComputedStyle(el).fontSize);
+                        if (fs < 11.5) minFontViolations.push({ sel, txt: txt.slice(0, 20), fs });
+                    }
+                }
                 return {
                     zjuBlueVar: root.getPropertyValue('--zju-blue').trim().toLowerCase(),
+                    textXsVar: root.getPropertyValue('--pg-text-xs').trim(),
+                    textSmVar: root.getPropertyValue('--pg-text-sm').trim(),
+                    textBaseVar: root.getPropertyValue('--pg-text-base').trim(),
+                    textLgVar: root.getPropertyValue('--pg-text-lg').trim(),
+                    textXlVar: root.getPropertyValue('--pg-text-xl').trim(),
+                    minFontViolations: minFontViolations.slice(0, 10),
                     headerBg: header ? getComputedStyle(header).backgroundColor : '',
                     asideBg: aside ? getComputedStyle(aside).backgroundColor : '',
                     brandBg: brandBadge ? getComputedStyle(brandBadge).backgroundColor : '',
@@ -161,6 +180,10 @@ def main(port: int) -> None:
             }"""
         )
         assert theme_info["zjuBlueVar"] == "#003f88", f"Unexpected --zju-blue: {theme_info}"
+        assert theme_info["textXsVar"] == "0.75rem" and theme_info["textSmVar"] == "0.8125rem", (
+            f"Missing unified font tokens: {theme_info}"
+        )
+        assert not theme_info["minFontViolations"], f"Found sub-12px panel text: {theme_info['minFontViolations']}"
         assert theme_info["headerBg"] == "rgb(255, 255, 255)", f"Header not white: {theme_info}"
         assert theme_info["asideBg"] == "rgb(255, 255, 255)", f"Right panel not white: {theme_info}"
         assert theme_info["brandBg"] == "rgb(0, 63, 136)", f"Brand badge not ZJU blue: {theme_info}"
@@ -382,16 +405,28 @@ def main(port: int) -> None:
         )
         snap(page, "08_demo_dragged.png")
 
-        # Trigger SOS taxi-to-hospital while panel is open
+        # Trigger SOS taxi-to-hospital while panel is open & verify road-network polyline
         page.get_by_test_id("demo-inject-sos").click()
         page.wait_for_timeout(900)
-        for _ in range(18):
-            page.request.post(
+        taxi_route_pts = 0
+        rescue_after = page.request.get(f"{api}/simulation/state?elder_id=2", headers=fam202).json()
+        for _ in range(30):
+            phase = rescue_after["rescue"]["phase"]
+            if phase == "taxi_to_hospital" and taxi_route_pts == 0:
+                coords = rescue_after["rescue"].get("route_coords") or []
+                taxi_route_pts = len(coords)
+                assert taxi_route_pts >= 6, f"Expected multi-vertex SOS road route, got {taxi_route_pts}"
+            if phase == "arrived_hospital":
+                break
+            rescue_after = page.request.post(
                 f"{api}/simulation/control",
                 data={"action": "step", "elder_id": 2},
                 headers=fam202,
-            )
-        rescue_after = page.request.get(f"{api}/simulation/state?elder_id=2", headers=fam202).json()
+            ).json()
+        assert taxi_route_pts >= 6, f"Never observed road-network taxi route: {rescue_after['rescue']}"
+        assert rescue_after["rescue"]["phase"] == "arrived_hospital", (
+            f"SOS taxi did not arrive at hospital within 30 steps: {rescue_after['rescue']}"
+        )
         page.wait_for_timeout(1000)
 
         # Only clicking bottom-left trigger button again collapses demo panel

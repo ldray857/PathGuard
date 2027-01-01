@@ -360,42 +360,42 @@ onUnmounted(() => {
             <ShieldCheck :size="22" />
           </div>
           <div>
-            <h1 class="text-[19px] font-semibold tracking-tight text-[#0F172A]">知归 PathGuard</h1>
-            <p class="mt-0.5 text-[12px] text-[#64748B]">
+            <h1 class="text-pg-xl font-semibold tracking-tight text-[#0F172A]">知归 PathGuard</h1>
+            <p class="mt-0.5 text-pg-xs text-[#64748B]">
               {{ loading ? '正在连接守护服务' : demo ? '演示环境连接' : '请输入账号信息登录' }}
             </p>
           </div>
         </div>
         <template v-if="!demo && !loading">
-          <label class="text-[12px] font-medium text-[#334155]">
+          <label class="text-pg-xs font-medium text-[#334155]">
             账号编号
             <input
               v-model.number="uid"
               type="number"
               min="1"
               required
-              class="mt-1.5 block w-full rounded-lg border border-[#D8E1EC] bg-white px-3 py-2 text-[13px] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+              class="mt-1.5 block w-full rounded-lg border border-[#D8E1EC] bg-white px-3 py-2 text-pg-sm text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
             />
           </label>
-          <label class="text-[12px] font-medium text-[#334155]">
+          <label class="text-pg-xs font-medium text-[#334155]">
             登录凭据
             <input
               v-model="credential"
               type="password"
               autocomplete="current-password"
               required
-              class="mt-1.5 block w-full rounded-lg border border-[#D8E1EC] bg-white px-3 py-2 text-[13px] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+              class="mt-1.5 block w-full rounded-lg border border-[#D8E1EC] bg-white px-3 py-2 text-pg-sm text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
             />
           </label>
         </template>
-        <p v-if="error" role="alert" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+        <p v-if="error" role="alert" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-pg-xs text-amber-800">
           {{ error }}
         </p>
         <button
           v-if="!loading"
           type="submit"
           :disabled="loading"
-          class="inline-flex h-10 w-full items-center justify-center rounded-lg bg-[#003F88] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[#003371] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88] disabled:opacity-60"
+          class="inline-flex h-10 w-full items-center justify-center rounded-lg bg-[#003F88] px-4 text-pg-base font-medium text-white transition-colors hover:bg-[#003371] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88] disabled:opacity-60"
         >
           {{ demo ? '重新连接' : '登录' }}
         </button>
@@ -413,8 +413,8 @@ onUnmounted(() => {
             <span class="flex h-7 w-7 items-center justify-center rounded-md bg-[#003F88] text-white">
               <ShieldCheck :size="16" />
             </span>
-            <span class="text-[15px] font-semibold tracking-tight">知归</span>
-            <span class="hidden text-[12px] font-normal text-[#64748B] sm:inline">PathGuard</span>
+            <span class="text-pg-lg font-semibold tracking-tight">知归</span>
+            <span class="hidden text-pg-xs font-normal text-[#64748B] sm:inline">PathGuard</span>
           </div>
 
           <span class="hidden h-4 w-px bg-[#E2E8F0] sm:inline-block" aria-hidden="true" />
@@ -422,17 +422,17 @@ onUnmounted(() => {
           <!-- Admin context badge -->
           <span
             v-if="admin"
-            class="shrink-0 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-2 py-0.5 text-[11px] font-medium text-[#003F88]"
+            class="shrink-0 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-2 py-0.5 text-pg-xs font-medium text-[#003F88]"
           >
             管理后台
           </span>
 
           <!-- Family / Elder active elder status -->
-          <div v-else-if="activeElder" class="flex min-w-0 items-center gap-2 text-[13px]">
+          <div v-else-if="activeElder" class="flex min-w-0 items-center gap-2 text-pg-sm">
             <span class="truncate font-medium text-[#0F172A]">{{ activeElder.name }}</span>
-            <span class="hidden truncate text-[12px] text-[#64748B] sm:inline">{{ activeElder.community }}</span>
+            <span class="hidden truncate text-pg-xs text-[#64748B] sm:inline">{{ activeElder.community }}</span>
             <span
-              class="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+              class="shrink-0 rounded-md border px-2 py-0.5 text-pg-xs font-medium"
               :class="
                 s.rescue && s.rescue.phase !== 'none'
                   ? 'border-rose-200 bg-rose-50 text-rose-700'
@@ -455,7 +455,7 @@ onUnmounted(() => {
           <button
             v-if="s.sseState !== 'open'"
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-[12px] font-medium text-amber-800 transition-colors hover:bg-amber-100"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-pg-xs font-medium text-amber-800 transition-colors hover:bg-amber-100"
             @click="s.bootstrap()"
           >
             <RefreshCw class="h-3.5 w-3.5" />
@@ -464,7 +464,7 @@ onUnmounted(() => {
 
           <button
             type="button"
-            class="flex h-8 items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-medium text-[#334155] transition-colors hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] md:hidden"
+            class="flex h-8 items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 text-pg-xs font-medium text-[#334155] transition-colors hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] md:hidden"
             :aria-pressed="mobilePanelOpen"
             @click="mobilePanelOpen = !mobilePanelOpen"
           >
@@ -489,13 +489,13 @@ onUnmounted(() => {
           <!-- Compact Top Banner While Minimized for Map Picking / Drawing -->
           <div
             v-if="isPickingOnMap"
-            class="absolute left-1/2 top-4 z-[600] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-[#C5D7EE] bg-white px-4 py-2 text-[12px] font-medium text-[#0F172A] shadow-[0_6px_20px_rgba(0,47,104,0.12)]"
+            class="absolute left-1/2 top-4 z-[600] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-[#C5D7EE] bg-white px-4 py-2 text-pg-sm font-medium text-[#0F172A] shadow-[0_6px_20px_rgba(0,47,104,0.12)]"
           >
             <Crosshair class="h-4 w-4 text-[#003F88]" />
             <span>{{ s.modalPickingHint || (s.drawPolygon ? '请在地图上绘制区域边界' : '请在地图上点击目标位置') }}</span>
             <button
               type="button"
-              class="rounded-md bg-[#003F88] px-3 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#003371]"
+              class="rounded-md bg-[#003F88] px-3 py-1 text-pg-xs font-medium text-white transition-colors hover:bg-[#003371]"
               @click="cancelMapPick"
             >
               返回窗口
@@ -569,7 +569,7 @@ onUnmounted(() => {
             "
             @pick-end="cancelMapPick"
           />
-          <p v-else class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-5 text-[13px] text-[#64748B]">
+          <p v-else class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-5 text-pg-sm text-[#64748B]">
             模拟模式仅展示公共地图，编辑空间设施需要连接 PostgreSQL。
           </p>
         </template>
@@ -582,7 +582,7 @@ onUnmounted(() => {
         </template>
         <template v-else-if="s.activeModal === 'fleet'">
           <div class="space-y-3">
-            <div class="flex items-center justify-between text-[12px] text-[#64748B]">
+            <div class="flex items-center justify-between text-pg-xs text-[#64748B]">
               <span>点击任意老人可切换视角并回到地图</span>
             </div>
             <div class="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white divide-y divide-[#E2E8F0]">
@@ -590,7 +590,7 @@ onUnmounted(() => {
                 v-for="w in s.walkersSummary"
                 :key="w.elder_id"
                 type="button"
-                class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] transition-colors hover:bg-[#EEF4FB]"
+                class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-pg-sm transition-colors hover:bg-[#EEF4FB]"
                 @click="
                   () => {
                     s.showAll = false
@@ -601,7 +601,7 @@ onUnmounted(() => {
               >
                 <div>
                   <div class="font-medium text-[#0F172A]">{{ w.name }}</div>
-                  <div class="mt-0.5 text-[12px] text-[#64748B]">
+                  <div class="mt-0.5 text-pg-xs text-[#64748B]">
                     {{ w.community }}
                     <span class="ml-2">
                       {{
@@ -618,7 +618,7 @@ onUnmounted(() => {
                 </div>
                 <div class="text-right">
                   <span
-                    class="rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                    class="rounded-md border px-2 py-0.5 text-pg-xs font-medium"
                     :class="
                       w.offline
                         ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
@@ -631,12 +631,12 @@ onUnmounted(() => {
                   >
                     {{ w.offline ? '离线' : w.active_alert_level ? `L${w.active_alert_level}` : '正常' }}
                   </span>
-                  <div class="mt-0.5 tabular text-[11px] text-[#64748B]">
+                  <div class="mt-0.5 tabular text-pg-xs text-[#64748B]">
                     {{ progressPercent(w.current_index, w.total_points) }}%
                   </div>
                 </div>
               </button>
-              <p v-if="!s.walkersSummary.length" class="px-4 py-6 text-center text-[12px] text-[#64748B]">
+              <p v-if="!s.walkersSummary.length" class="px-4 py-6 text-center text-pg-xs text-[#64748B]">
                 暂无并发行程数据。
               </p>
             </div>

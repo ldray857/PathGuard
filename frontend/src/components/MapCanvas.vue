@@ -372,9 +372,9 @@ function syncHospitals() {
     const metaParts = [h.district, h.kind].filter(Boolean).map((s) => escapeHtml(String(s)))
     const popupHtml = `
       <div class="font-bold text-rose-700">${escapeHtml(h.name)}${target ? '（目标医院）' : ''}</div>
-      ${metaParts.length ? `<div class="mt-0.5 text-[11px] text-slate-600">${metaParts.join(' · ')}</div>` : ''}
-      ${h.address ? `<div class="mt-0.5 text-[11px] text-slate-500">${escapeHtml(h.address)}</div>` : ''}
-      ${distM != null ? `<div class="mt-1 text-[11px] font-medium text-slate-700">距当前老人直线约 ${formatMeters(distM)}</div>` : ''}
+      ${metaParts.length ? `<div class="mt-0.5 text-pg-xs text-slate-600">${metaParts.join(' · ')}</div>` : ''}
+      ${h.address ? `<div class="mt-0.5 text-pg-xs text-slate-500">${escapeHtml(h.address)}</div>` : ''}
+      ${distM != null ? `<div class="mt-1 text-pg-xs font-medium text-slate-700">距当前老人直线约 ${formatMeters(distM)}</div>` : ''}
     `
 
     const marker = L.marker(ll, {
@@ -435,7 +435,7 @@ function syncNearbyRadius() {
       className: '',
       iconSize: [72, 20],
       iconAnchor: [36, 10],
-      html: `<span style="display:inline-flex;align-items:center;justify-content:center;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.94);border:1px solid rgba(74,111,165,0.42);color:#003F88;font-size:10px;font-weight:600;white-space:nowrap;">${(radiusM / 1000).toFixed(0)}km 范围</span>`
+      html: `<span style="display:inline-flex;align-items:center;justify-content:center;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.94);border:1px solid rgba(74,111,165,0.42);color:#003F88;font-size:var(--pg-text-xs);font-weight:600;white-space:nowrap;">${(radiusM / 1000).toFixed(0)}km 范围</span>`
     })
   }).addTo(groups.nearbyRadius)
 }
@@ -521,9 +521,9 @@ function syncNearbyWorkers() {
     const tooltipText = `${escapeHtml(w.name)} · ${formatMeters(w.distance_m)} · ${statusText}`
     const popupHtml = `
       <div class="font-bold text-slate-900">${escapeHtml(w.name)}${isAssigned ? ' · 正在响应' : ''}</div>
-      <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(w.community || '社区网格')} · ${statusText}</div>
-      <div class="mt-0.5 text-[11px] text-slate-600">距老人 ${formatMeters(w.distance_m)}</div>
-      ${w.recorded_at ? `<div class="mt-0.5 text-[11px] text-slate-500">更新于 ${formatTimeShort(w.recorded_at)}</div>` : ''}
+      <div class="mt-0.5 text-pg-xs text-slate-600">${escapeHtml(w.community || '社区网格')} · ${statusText}</div>
+      <div class="mt-0.5 text-pg-xs text-slate-600">距老人 ${formatMeters(w.distance_m)}</div>
+      ${w.recorded_at ? `<div class="mt-0.5 text-pg-xs text-slate-500">更新于 ${formatTimeShort(w.recorded_at)}</div>` : ''}
     `
 
     const icon = workerBadgeIcon(isAssigned, w.on_duty, r?.phase)
@@ -812,8 +812,8 @@ function syncRescueRoute() {
         })
         .bindPopup(
           `<div class="font-bold text-slate-900">${escapeHtml(label)}</div>
-           ${r.message ? `<div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(r.message)}</div>` : ''}
-           ${r.completed_at ? `<div class="mt-0.5 text-[11px] text-slate-500">时间 ${formatTimeShort(r.completed_at)}</div>` : ''}`
+           ${r.message ? `<div class="mt-0.5 text-pg-xs text-slate-600">${escapeHtml(r.message)}</div>` : ''}
+           ${r.completed_at ? `<div class="mt-0.5 text-pg-xs text-slate-500">时间 ${formatTimeShort(r.completed_at)}</div>` : ''}`
         )
         .addTo(groups.rescue)
     }
@@ -866,8 +866,8 @@ function syncCorridors() {
       const p = feature.properties ?? {}
       const html = `
         <div class="font-bold text-[#003F88]">${escapeHtml(String(p.route_name ?? '习惯走廊'))}</div>
-        <div class="mt-1 text-[11px] text-slate-600">${escapeHtml(String(p.start_time ?? ''))} - ${escapeHtml(String(p.end_time ?? ''))}</div>
-        <div class="text-[11px] text-slate-600">${formatAreaWan(Number(p.area_m2))}</div>
+        <div class="mt-1 text-pg-xs text-slate-600">${escapeHtml(String(p.start_time ?? ''))} - ${escapeHtml(String(p.end_time ?? ''))}</div>
+        <div class="text-pg-xs text-slate-600">${formatAreaWan(Number(p.area_m2))}</div>
       `
       layer.bindPopup(html)
     }
@@ -901,7 +901,7 @@ function syncDangerZones() {
       })
       layer.bindPopup(`
         <div class="font-bold text-red-700">${escapeHtml(title)}</div>
-        <div class="mt-0.5 text-[11px] text-slate-600">${p.is_forbidden ? '禁入区 · 进入即 L3' : '警示区 · 靠近提醒'}</div>
+        <div class="mt-0.5 text-pg-xs text-slate-600">${p.is_forbidden ? '禁入区 · 进入即 L3' : '警示区 · 靠近提醒'}</div>
       `)
     }
   }).addTo(groups.dangerZones)
@@ -947,7 +947,7 @@ function syncFamiliarPlaces() {
     const shortChar = p.place_type === 'home' ? '家' : p.name.slice(0, 1) || '点'
     const icon = L.divIcon({
       className: '',
-      html: `<div style="width:24px;height:24px;border-radius:999px;background:#2563A8;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(37,99,168,0.3);">${escapeHtml(shortChar)}</div>`,
+      html: `<div style="width:24px;height:24px;border-radius:999px;background:#2563A8;color:#fff;font-size:var(--pg-text-xs);font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(37,99,168,0.3);">${escapeHtml(shortChar)}</div>`,
       iconSize: [24, 24],
       iconAnchor: [12, 12]
     })
@@ -960,7 +960,7 @@ function syncFamiliarPlaces() {
       })
       .bindPopup(
         `<div class="font-bold text-[#003F88]">${escapeHtml(p.name)}</div>
-         <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(formatPlaceType(p.place_type))} · ${p.radius_m}m</div>`
+         <div class="mt-0.5 text-pg-xs text-slate-600">${escapeHtml(formatPlaceType(p.place_type))} · ${p.radius_m}m</div>`
       )
       .addTo(groups.familiarPlaces)
   }
@@ -1046,7 +1046,7 @@ function syncTracks() {
       L.marker(ll, { icon })
         .bindPopup(
           `<div class="font-bold text-violet-800">漂移点 · ${formatTimeShort(p.recorded_at)}</div>
-           <div class="mt-0.5 text-[11px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s · 已过滤</div>`
+           <div class="mt-0.5 text-pg-xs text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s · 已过滤</div>`
         )
         .addTo(groups.tracks)
     } else if (q === 'pending') {
@@ -1060,7 +1060,7 @@ function syncTracks() {
       })
         .bindPopup(
           `<div class="font-bold text-amber-800">待核点 · ${formatTimeShort(p.recorded_at)}</div>
-           <div class="mt-0.5 text-[11px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s</div>`
+           <div class="mt-0.5 text-pg-xs text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s</div>`
         )
         .addTo(groups.tracks)
     } else {
@@ -1073,8 +1073,8 @@ function syncTracks() {
       })
         .bindPopup(
           `<div class="font-bold text-[#003F88]">${formatTimeShort(p.recorded_at)}</div>
-           <div class="mt-0.5 text-[11px] text-slate-600">距走廊 ${formatMeters(p.distance_to_corridor_m)} · 距风险 ${formatMeters(p.distance_to_danger_m)}</div>
-           <div class="text-[11px] text-slate-600">对照圆 ${p.in_circular_fence == null ? '--' : p.in_circular_fence ? '内' : '外'} · ${p.speed_mps == null ? '--' : p.speed_mps.toFixed(1) + ' m/s'}</div>`
+           <div class="mt-0.5 text-pg-xs text-slate-600">距走廊 ${formatMeters(p.distance_to_corridor_m)} · 距风险 ${formatMeters(p.distance_to_danger_m)}</div>
+           <div class="text-pg-xs text-slate-600">对照圆 ${p.in_circular_fence == null ? '--' : p.in_circular_fence ? '内' : '外'} · ${p.speed_mps == null ? '--' : p.speed_mps.toFixed(1) + ' m/s'}</div>`
         )
         .addTo(groups.tracks)
     }
@@ -1130,7 +1130,7 @@ function syncWorkers() {
       .bindTooltip(escapeHtml(p.name))
       .bindPopup(
         `<div class="font-bold text-slate-900">${escapeHtml(p.name)}</div>
-         <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(p.community ?? '社区未知')} · ${p.on_duty ? '在岗' : '离岗'}</div>`
+         <div class="mt-0.5 text-pg-xs text-slate-600">${escapeHtml(p.community ?? '社区未知')} · ${p.on_duty ? '在岗' : '离岗'}</div>`
       )
       .addTo(groups.workers)
   }
@@ -1244,8 +1244,8 @@ function syncElderMarker() {
     })
     .bindPopup(
       `<div class="font-bold text-[#003F88]">${name}</div>
-       <div class="mt-0.5 text-[11px] text-slate-600">${timeText} · ${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}</div>
-       ${latest?.battery != null ? `<div class="text-[11px] text-slate-600">手表电量 ${latest.battery}%</div>` : ''}`
+       <div class="mt-0.5 text-pg-xs text-slate-600">${timeText} · ${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}</div>
+       ${latest?.battery != null ? `<div class="text-pg-xs text-slate-600">手表电量 ${latest.battery}%</div>` : ''}`
     )
     .addTo(groups.elder)
 }
@@ -1746,8 +1746,8 @@ onUnmounted(() => {
           <Navigation v-else class="h-4 w-4" aria-hidden="true" />
         </span>
         <div class="min-w-0">
-          <div class="truncate text-xs font-semibold">{{ rescueBannerMeta.title }}</div>
-          <div class="truncate text-[11px] text-[#475569]">{{ rescueBannerMeta.sub }}</div>
+          <div class="truncate text-pg-sm font-semibold">{{ rescueBannerMeta.title }}</div>
+          <div class="truncate text-pg-xs text-[#475569]">{{ rescueBannerMeta.sub }}</div>
         </div>
       </button>
     </Transition>
@@ -1762,7 +1762,7 @@ onUnmounted(() => {
     >
       <div
         v-if="store.layers.hospitals && currentZoom < HOSPITAL_MIN_ZOOM"
-        class="rounded-lg border border-[#D8E1EC] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
+        class="rounded-lg border border-[#D8E1EC] bg-white px-2.5 py-1 text-pg-xs font-medium text-[#475569] shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
       >
         Z{{ Math.round(currentZoom) }} · 放大至 13 级显示医院
       </div>
@@ -1792,7 +1792,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 定位老人
               </TooltipContent>
@@ -1815,7 +1815,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 查看全览
               </TooltipContent>
@@ -1858,7 +1858,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 放大
               </TooltipContent>
@@ -1882,7 +1882,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 缩小
               </TooltipContent>
@@ -1903,7 +1903,7 @@ onUnmounted(() => {
     >
       <div
         v-if="store.pickPlaceMode"
-        class="absolute left-1/2 top-4 z-[450] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#C5D7EE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#002F6C] shadow-[0_6px_20px_rgba(15,23,42,0.1)]"
+        class="absolute left-1/2 top-4 z-[450] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#C5D7EE] bg-white px-3.5 py-1.5 text-pg-sm font-semibold text-[#002F6C] shadow-[0_6px_20px_rgba(15,23,42,0.1)]"
       >
         <Crosshair class="h-3.5 w-3.5 text-[#003F88]" aria-hidden="true" />
         <span>点击地图选取坐标</span>
@@ -1921,7 +1921,7 @@ onUnmounted(() => {
     <!-- 离线底图提示（置于左上角，避免占用左下角演示按钮位置） -->
     <div
       v-if="tileErrorCount >= 4 && waitingForTiles && !(props.demo && store.dataMode === 'postgres')"
-      class="absolute left-5 top-4 z-[410] rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-[11px] font-medium text-amber-900 shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
+      class="absolute left-5 top-4 z-[410] rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-pg-xs font-medium text-amber-900 shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
     >
       底图暂不可用，已切换网格视图
     </div>

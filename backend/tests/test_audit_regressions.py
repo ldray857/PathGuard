@@ -165,3 +165,42 @@ async def test_auth_stream_cookie_remaining_ttl_and_strict_digits(async_client: 
     with pytest.raises(HTTPException) as exc:
         await verified(req, f"{bad_body}.{bad_sig}")
     assert exc.value.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_sos_taxi_route_follows_road_network(async_client: AsyncClient, app):
+    """SOS 打车送医应沿真实路网规划折线（多节点、非直线插值）而非两点直线。"""
+    import math
+
+    from app.spatial import lonlat_to_metric
+
+    await async_client.post("/api/simulation/control", json={"action": "seek", "index": 10})
+    r_sos = await async_client.post("/api/simulation/inject", json={"type": "sos"})
+    assert r_sos.status_code == 200
+    await async_client.post("/api/simulation/control", json={"action": "pause"})
+
+    sim = app.state.container.simulator
+    route = sim.rescue.transport_route
+    assert len(route) >= 6, f"Expected multi-vertex road route, got {len(route)} pts"
+    origin, dest = route[0], route[-1]
+    straight = math.hypot(dest[0] - origin[0], dest[1] - origin[1])
+    road_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(route, route[1:], strict=False))
+    assert road_len > straight * 1.03, f"Route looks like straight line: road={road_len:.1f}m straight={straight:.1f}m"
+
+    # 推进至打车送医阶段后，对外返回的 route_coords 亦应保留多节点路网折线
+    phase = sim.rescue.phase
+    for _ in range(15):
+        if phase == "taxi_to_hospital":
+            break
+        st = (await async_client.post("/api/simulation/control", json={"action": "step"})).json()
+        phase = st["rescue"]["phase"]
+    assert phase == "taxi_to_hospital"
+    st = (await async_client.get("/api/simulation/state")).json()
+    coords = st["rescue"]["route_coords"]
+    assert len(coords) >= 6
+    pts = [lonlat_to_metric(c[0], c[1]) for c in coords]
+    a, b = pts[0], pts[-1]
+    dx, dy = b.x - a.x, b.y - a.y
+    seg_len = math.hypot(dx, dy)
+    max_perp = max(abs(dx * (a.y - p.y) - (a.x - p.x) * dy) / seg_len for p in pts[1:-1])
+    assert max_perp > 15.0, f"SOS route points are nearly collinear (max deviation {max_perp:.1f}m)"

@@ -48,7 +48,7 @@ const isOpen = computed({
         <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
           <BookOpen class="h-4 w-4" aria-hidden="true" />
         </div>
-        <h3 class="text-xs font-semibold text-[#0F172A]">图例</h3>
+        <h3 class="text-pg-base font-semibold text-[#0F172A]">图例</h3>
       </div>
       <button
         type="button"
@@ -60,9 +60,9 @@ const isOpen = computed({
       </button>
     </div>
 
-    <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-xs text-[#334155]">
+    <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-pg-sm text-[#334155]">
       <div>
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">空间范围</div>
+        <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">空间范围</div>
         <ul class="space-y-1.5">
           <li class="flex items-center gap-2.5">
             <span class="inline-block h-3 w-4 shrink-0 rounded-sm border-2 border-[#003F88] bg-[#003F88]/15" />
@@ -92,7 +92,7 @@ const isOpen = computed({
       </div>
 
       <div class="border-t border-[#E2E8F0] pt-2.5">
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">人员与设施</div>
+        <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">人员与设施</div>
         <ul class="space-y-1.5">
           <li class="flex items-center gap-2.5">
             <span class="inline-block h-3 w-3 shrink-0 rounded-full bg-[#2563A8] ring-2 ring-[#C5D7EE]" />
@@ -116,7 +116,7 @@ const isOpen = computed({
       </div>
 
       <div class="border-t border-[#E2E8F0] pt-2.5">
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">救援路线</div>
+        <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">救援路线</div>
         <ul class="space-y-1.5">
           <li class="flex items-center gap-2.5">
             <span class="inline-block h-0.5 w-4 shrink-0 border-t-2 border-dashed border-amber-500" />
@@ -138,8 +138,8 @@ const isOpen = computed({
       </div>
 
       <div class="border-t border-[#E2E8F0] pt-2.5">
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">轨迹点状态</div>
-        <div class="flex items-center justify-between text-[11px]">
+        <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">轨迹点状态</div>
+        <div class="flex items-center justify-between text-pg-xs">
           <span class="inline-flex items-center gap-1.5">
             <span class="inline-block h-2.5 w-2.5 rounded-full bg-[#003F88]" />
             有效
@@ -177,7 +177,7 @@ const isOpen = computed({
           <TooltipContent
             side="left"
             :side-offset="8"
-            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-pg-xs font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
           >
             图例
           </TooltipContent>
@@ -197,7 +197,7 @@ const isOpen = computed({
               <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
                 <BookOpen class="h-4 w-4" aria-hidden="true" />
               </div>
-              <h3 class="text-xs font-semibold text-[#0F172A]">图例</h3>
+              <h3 class="text-pg-base font-semibold text-[#0F172A]">图例</h3>
             </div>
             <PopoverClose
               class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
@@ -207,9 +207,9 @@ const isOpen = computed({
             </PopoverClose>
           </div>
 
-          <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-xs text-[#334155]">
+          <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-pg-sm text-[#334155]">
             <div>
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">空间范围</div>
+              <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">空间范围</div>
               <ul class="space-y-1.5">
                 <li class="flex items-center gap-2.5">
                   <span class="inline-block h-3 w-4 shrink-0 rounded-sm border-2 border-[#003F88] bg-[#003F88]/15" />
@@ -239,7 +239,7 @@ const isOpen = computed({
             </div>
 
             <div class="border-t border-[#E2E8F0] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">人员与设施</div>
+              <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">人员与设施</div>
               <ul class="space-y-1.5">
                 <li class="flex items-center gap-2.5">
                   <span class="inline-block h-3 w-3 shrink-0 rounded-full bg-[#2563A8] ring-2 ring-[#C5D7EE]" />
@@ -263,7 +263,7 @@ const isOpen = computed({
             </div>
 
             <div class="border-t border-[#E2E8F0] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">救援路线</div>
+              <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">救援路线</div>
               <ul class="space-y-1.5">
                 <li class="flex items-center gap-2.5">
                   <span class="inline-block h-0.5 w-4 shrink-0 border-t-2 border-dashed border-amber-500" />
@@ -281,8 +281,8 @@ const isOpen = computed({
             </div>
 
             <div class="border-t border-[#E2E8F0] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">轨迹点状态</div>
-              <div class="flex items-center justify-between text-[11px]">
+              <div class="mb-1.5 text-pg-xs font-semibold text-[#64748B]">轨迹点状态</div>
+              <div class="flex items-center justify-between text-pg-xs">
                 <span class="inline-flex items-center gap-1.5">
                   <span class="inline-block h-2.5 w-2.5 rounded-full bg-[#003F88]" />
                   有效

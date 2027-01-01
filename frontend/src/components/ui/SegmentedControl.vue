@@ -47,7 +47,7 @@ function select(val: T) {
       class="apple-press relative inline-flex items-center justify-center gap-1.5 rounded-md font-semibold transition-all"
       :class="[
         fullWidth ? 'flex-1 min-w-0' : '',
-        size === 'sm' ? 'h-7 px-2.5 text-[11px]' : 'h-8 px-3 text-xs',
+        size === 'sm' ? 'h-7 px-2.5 text-pg-xs' : 'h-8 px-3 text-pg-sm',
         modelValue === opt.value
           ? 'bg-white text-zju-800 shadow-apple-sm ring-1 ring-zju-200'
           : 'text-pg-ink-secondary hover:text-pg-ink'
@@ -63,7 +63,7 @@ function select(val: T) {
       />
       <span
         v-if="opt.badge !== undefined && opt.badge !== null && opt.badge !== 0"
-        class="tabular inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-zju-800 px-1 text-[10px] font-bold text-white"
+        class="tabular inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-zju-800 px-1 text-pg-xs font-bold text-white"
       >
         {{ opt.badge }}
       </span>
