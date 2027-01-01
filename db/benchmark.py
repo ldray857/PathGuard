@@ -5,15 +5,19 @@ from typing import Any
 import psycopg
 
 # 仅用 normal 和 detour，避免把同一条 detour 加上停留后再次计入。
+# 对同一老人多条重叠安全走廊采用 bool_or 聚合，避免 JOIN 导致轨迹点重复计数。
 ROUTES = """
 WITH fixes AS (
     SELECT r.eid,r.mode,r.idx, f.radius_m,
            NOT ST_DWithin(r.geom,f.home,615) AS fixed,
            NOT ST_DWithin(r.geom,f.home,f.radius_m) AS personal,
-           NOT ST_Covers(c.geom,r.geom) AS corridor
+           COALESCE(NOT (
+               SELECT bool_or(ST_Covers(c.geom,r.geom))
+               FROM sw.habit_corridor c
+               WHERE c.elder_id=r.eid AND c.geom IS NOT NULL AND NOT ST_IsEmpty(c.geom)
+                 AND sw.fn_is_corridor_active_at(c.day_type,c.start_time,c.end_time,r.recorded_at,15)
+           ), false) AS corridor
     FROM sw.demo_routes r JOIN sw.v_elder_fence f ON f.elder_id=r.eid
-    JOIN sw.habit_corridor c ON c.elder_id=r.eid AND c.geom IS NOT NULL
-       AND sw.fn_is_corridor_active_at(c.day_type,c.start_time,c.end_time,r.recorded_at,15)
     WHERE r.eid BETWEEN 2 AND 5 AND r.mode IN (0,1)
 ), streaks AS (
     SELECT *, count(*) FILTER(WHERE fixed) OVER w AS a,
@@ -98,6 +102,9 @@ def main() -> None:
     with psycopg.connect("") as conn:
         print(*conn.execute("SELECT version(),postgis_lib_version()").fetchone())
         conn.execute("SET LOCAL jit=off")
+        print("PostgreSQL / PostGIS / 已确认行程", *conn.execute(
+            "SELECT current_setting('server_version'), postgis_lib_version(), count(*) FROM sw.trip WHERE is_habit_sample"
+        ).fetchone())
         compare_fences(conn)
         compare_indexes(conn)
         compare_spatial(conn)

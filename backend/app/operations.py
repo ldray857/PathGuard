@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.auth import resolve_current_user
 from app.management import PolygonZone, corridors, management
 from app.repositories.postgres_repo import PostgresPathGuardRepository
-from app.schemas import DemoUserOut
+from app.schemas import AdminElderOverviewOut, DemoUserOut, GeoJSONGeometry, RescueStateOut, WorkerDutyStateOut
 from app.services.simulator import TrajectorySimulator
 from app.sse import SSEBroadcaster
 
@@ -377,6 +377,92 @@ def operations(
             if not await cur.fetchone():
                 raise HTTPException(404, "风险区不存在")
         return await changed(True)
+
+    @router.get("/elders-overview", response_model=list[AdminElderOverviewOut])
+    async def elders_overview(actor: Actor) -> list[AdminElderOverviewOut]:
+        """管理员正式与演示通用的老人/设备概览（正式模式不返回坐标、告警与个人轨迹）。"""
+        require(actor, "admin")
+        async with repo.scoped_cursor(actor) as cur:
+            await cur.execute(
+                """
+                SELECT e.elder_id, u.name, u.community, e.auto_assist_enabled,
+                       db.device_id, d.status AS device_status
+                FROM sw.elder e
+                JOIN sw.app_user u ON u.user_id = e.user_id
+                LEFT JOIN sw.device_binding db
+                    ON db.elder_id = e.elder_id
+                   AND tstzrange(db.bind_time, db.unbind_time, '[)') @> sw.elder_time(db.elder_id)
+                LEFT JOIN sw.device d ON d.device_id = db.device_id
+                ORDER BY e.elder_id
+                """
+            )
+            base_rows = list(await cur.fetchall())
+
+        demo_map: dict[int, tuple[Any, int | None, bool]] = {}
+        if repo.demo_replay and simulators:
+            async with repo.pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT elder_id, point, level, offline FROM sw.demo_walkers_overview()")
+                for eid, pt_json, alert_level, is_off in await cur.fetchall():
+                    demo_map[int(eid)] = (pt_json, int(alert_level) if alert_level is not None else None, bool(is_off))
+
+        items: list[AdminElderOverviewOut] = []
+        for r in base_rows:
+            eid = int(r["elder_id"])
+            sim = simulators.get(eid) if repo.demo_replay else None
+            st = sim.get_state() if sim is not None else None
+            pt_json, alert_level, is_off = demo_map.get(eid, (None, None, False))
+            geom = (
+                GeoJSONGeometry(type=pt_json["type"], coordinates=pt_json["coordinates"])
+                if (repo.demo_replay and pt_json)
+                else None
+            )
+            items.append(
+                AdminElderOverviewOut(
+                    elder_id=eid,
+                    name=str(r["name"]),
+                    community=str(r["community"]),
+                    device_id=int(r["device_id"]) if r["device_id"] is not None else 0,
+                    device_status=str(r["device_status"] or "unbound"),
+                    bound=r["device_id"] is not None,
+                    auto_assist_enabled=bool(r["auto_assist_enabled"]),
+                    status=st.status if st is not None else "idle",
+                    scenario=st.scenario if st is not None else 0,
+                    current_index=st.current_index if st is not None else 0,
+                    total_points=st.total_points if st is not None else 1,
+                    sim_time=st.sim_time if st is not None else None,
+                    active_alert_level=alert_level if repo.demo_replay else None,
+                    offline=is_off if repo.demo_replay else (str(r["device_status"] or "") == "offline"),
+                    rescue=st.rescue if st is not None else RescueStateOut(),
+                    point=geom,
+                )
+            )
+        return items
+
+    @router.get("/duty", response_model=WorkerDutyStateOut)
+    async def get_duty(actor: Actor) -> WorkerDutyStateOut:
+        """查询当前网格员在 sw.worker_location 中的实际登记状态。"""
+        require(actor, "worker")
+        async with repo.scoped_cursor(actor) as cur:
+            await cur.execute(
+                """
+                SELECT on_duty, recorded_at,
+                       ST_X(ST_Transform(geom, 4326)) AS lon,
+                       ST_Y(ST_Transform(geom, 4326)) AS lat
+                FROM sw.worker_location
+                WHERE user_id = %s
+                """,
+                (actor.user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return WorkerDutyStateOut(registered=False, on_duty=False)
+        return WorkerDutyStateOut(
+            registered=True,
+            on_duty=bool(row["on_duty"]),
+            lon=round(float(row["lon"]), 6),
+            lat=round(float(row["lat"]), 6),
+            recorded_at=row["recorded_at"],
+        )
 
     @router.put("/duty")
     async def duty(payload: Duty, actor: Actor) -> dict[str, bool]:

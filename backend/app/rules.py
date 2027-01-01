@@ -44,7 +44,7 @@ class TrackSample:
 
     recorded_at: datetime
     point: Point
-    in_corridor: bool
+    in_corridor: bool | None
     in_familiar_place: bool
     speed_mps: float
 
@@ -88,7 +88,7 @@ class RuleEvaluation:
     """单次有效定位触发的规则判定结果。"""
 
     has_active_corridor: bool
-    in_corridor: bool
+    in_corridor: bool | None
     distance_to_corridor_m: float | None
     distance_to_danger_m: float | None
     in_forbidden_zone: bool
@@ -254,7 +254,7 @@ def detect_deviation(valid_history: Sequence[TrackSample]) -> bool:
     if len(valid_history) < DEVIATION_CONSECUTIVE_POINTS:
         return False
     tail = valid_history[-DEVIATION_CONSECUTIVE_POINTS:]
-    return all(not sample.in_corridor for sample in tail)
+    return all(sample.in_corridor is False for sample in tail)
 
 
 def detect_auto_resolve(valid_history: Sequence[TrackSample]) -> bool:
@@ -262,7 +262,7 @@ def detect_auto_resolve(valid_history: Sequence[TrackSample]) -> bool:
     if len(valid_history) < AUTO_RESOLVE_CONSECUTIVE_POINTS:
         return False
     tail = valid_history[-AUTO_RESOLVE_CONSECUTIVE_POINTS:]
-    return all(sample.in_corridor for sample in tail)
+    return all(sample.in_corridor is True for sample in tail)
 
 
 def _shortest_outside_suffix_window(
@@ -273,12 +273,12 @@ def _shortest_outside_suffix_window(
     if len(valid_history) < 2:
         return None
     latest = valid_history[-1]
-    if latest.in_corridor or latest.in_familiar_place:
+    if latest.in_corridor is not False or latest.in_familiar_place:
         return None
 
     window: list[TrackSample] = []
     for sample in reversed(valid_history):
-        if sample.in_corridor or sample.in_familiar_place:
+        if sample.in_corridor is not False or sample.in_familiar_place:
             return None
         window.append(sample)
         duration = (latest.recorded_at - sample.recorded_at).total_seconds()
@@ -367,12 +367,13 @@ def evaluate_valid_point(
     pt = latest.point
     has_corridor = len(active_corridors) > 0
 
+    in_corridor: bool | None
     if has_corridor:
         in_corridor = any(c.geom is not None and c.geom.covers(pt) for c in active_corridors)
         distances = [float(c.geom.distance(pt)) for c in active_corridors if c.geom is not None]
         dist_to_corridor = min(distances) if distances else None
     else:
-        in_corridor = True
+        in_corridor = None
         dist_to_corridor = None
 
     in_forbidden = any(z.is_forbidden and z.geom.covers(pt) for z in danger_zones)
@@ -392,7 +393,7 @@ def evaluate_valid_point(
         deviation = detect_deviation(valid_history)
         loitering = detect_loitering(valid_history)
         wandering = detect_wandering(valid_history)
-        near_danger = not in_corridor and dist_to_danger is not None and dist_to_danger <= NEAR_DANGER_DISTANCE_M
+        near_danger = (in_corridor is False) and dist_to_danger is not None and dist_to_danger <= NEAR_DANGER_DISTANCE_M
         auto_resolve_deviation = detect_auto_resolve(valid_history)
 
         if deviation:

@@ -173,6 +173,7 @@ def prepare(mode: str) -> None:
     install("demo_walks.sql")
     run(sys.executable, str(ROOT / "db" / "import_walks.py"))
     if mode == "test":
+        install("course_queries.sql")
         run(
             sys.executable,
             "-m",

@@ -48,6 +48,7 @@ const pg = computed(() => s.dataMode === 'postgres')
 const role = computed(() => s.currentRole)
 const family = computed(() => role.value === 'family')
 const elder = computed(() => role.value === 'elder')
+const worker = computed(() => role.value === 'worker')
 const admin = computed(() => role.value === 'admin')
 
 const ready = ref(false)
@@ -119,6 +120,28 @@ const navItems = computed<ModalNavItem[]>(() => {
       { key: 'health', group: '我的守护', label: '心率记录', icon: HeartPulse },
       { key: 'access', group: '我的守护', label: '授权管理', icon: ShieldCheck },
       ...(pg.value ? [{ key: 'corridors', group: '我的守护', label: '我的走廊', icon: Route }] : []),
+      { key: 'settings', group: '系统', label: '系统设置', icon: Settings }
+    ]
+  }
+  if (worker.value) {
+    return [
+      {
+        key: 'tasks',
+        group: '执勤',
+        label: '协助任务',
+        icon: ClipboardList,
+        badge: openTaskCount.value || null,
+        badgeTone: 'warn'
+      },
+      {
+        key: 'alerts',
+        group: '执勤',
+        label: '告警摘要',
+        icon: AlertTriangle,
+        badge: s.activeAlert ? `L${s.activeAlert.level}` : null,
+        badgeTone: s.activeAlert?.level === 3 ? 'danger' : 'warn'
+      },
+      ...(pg.value ? [{ key: 'duty', group: '执勤', label: '值班位置', icon: MapPin }] : []),
       { key: 'settings', group: '系统', label: '系统设置', icon: Settings }
     ]
   }
@@ -204,22 +227,23 @@ const modalMeta = computed(() => {
 
 function resetLayers() {
   const spatial = admin.value
+  const onDutyWorker = worker.value
   Object.assign(s.layers, {
     road: false,
     poi: false,
     boundary: false,
     water: false,
     waterway: false,
-    corridor: !spatial,
-    circularFence: s.activeModal === 'compare',
-    familiarPlaces: s.activeModal === 'places',
+    corridor: !spatial && !onDutyWorker,
+    circularFence: !onDutyWorker && s.activeModal === 'compare',
+    familiarPlaces: !onDutyWorker && s.activeModal === 'places',
     dangerZones: true,
-    walkways: spatial,
-    tracks: !spatial,
-    workers: spatial,
-    guidance: false,
-    nearbyWorkers: true,
-    nearbyRadius: true,
+    walkways: spatial || onDutyWorker,
+    tracks: !spatial && !onDutyWorker,
+    workers: spatial || onDutyWorker,
+    guidance: onDutyWorker,
+    nearbyWorkers: !onDutyWorker,
+    nearbyRadius: !onDutyWorker,
     hospitals: true
   })
   s.closeMapPopover()
@@ -248,6 +272,7 @@ watch(
   (v, old) => {
     if (v === 'compare' || old === 'compare') s.layers.circularFence = v === 'compare'
     if (v === 'places') s.layers.familiarPlaces = true
+    if (v === 'fleet' && admin.value) void s.refreshWalkersSummary()
     if (v !== null) mobilePanelOpen.value = false
   }
 )
@@ -427,6 +452,16 @@ onUnmounted(() => {
             管理后台
           </span>
 
+          <!-- Worker context badge -->
+          <div v-else-if="worker" class="flex min-w-0 items-center gap-2 text-[13px]">
+            <span class="shrink-0 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-2 py-0.5 text-[11px] font-medium text-[#003F88]">
+              网格值班
+            </span>
+            <span class="hidden truncate text-[12px] text-[#64748B] sm:inline">
+              {{ s.currentUser?.community || '社区' }}
+            </span>
+          </div>
+
           <!-- Family / Elder active elder status -->
           <div v-else-if="activeElder" class="flex min-w-0 items-center gap-2 text-[13px]">
             <span class="truncate font-medium text-[#0F172A]">{{ activeElder.name }}</span>
@@ -603,7 +638,7 @@ onUnmounted(() => {
                   <div class="font-medium text-[#0F172A]">{{ w.name }}</div>
                   <div class="mt-0.5 text-[12px] text-[#64748B]">
                     {{ w.community }}
-                    <span class="ml-2">
+                    <span v-if="demo" class="ml-2">
                       {{
                         w.offline
                           ? '离线'
@@ -614,26 +649,52 @@ onUnmounted(() => {
                               : '已暂停'
                       }}
                     </span>
+                    <span v-else class="ml-2">
+                      {{ w.bound && w.device_id ? `已绑定设备 #${w.device_id}` : '未绑定设备' }}
+                    </span>
                   </div>
                 </div>
                 <div class="text-right">
+                  <template v-if="demo">
+                    <span
+                      class="rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                      :class="
+                        w.offline
+                          ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
+                          : w.active_alert_level === 3
+                            ? 'border-red-200 bg-red-50 text-red-700'
+                            : w.active_alert_level
+                              ? 'border-amber-200 bg-amber-50 text-amber-800'
+                              : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                      "
+                    >
+                      {{ w.offline ? '离线' : w.active_alert_level ? `L${w.active_alert_level}` : '正常' }}
+                    </span>
+                    <div class="mt-0.5 tabular text-[11px] text-[#64748B]">
+                      {{ progressPercent(w.current_index, w.total_points) }}%
+                    </div>
+                  </template>
                   <span
+                    v-else
                     class="rounded-md border px-2 py-0.5 text-[11px] font-medium"
                     :class="
-                      w.offline
-                        ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
-                        : w.active_alert_level === 3
-                          ? 'border-red-200 bg-red-50 text-red-700'
-                          : w.active_alert_level
-                            ? 'border-amber-200 bg-amber-50 text-amber-800'
-                            : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                      w.bound && w.device_status === 'online'
+                        ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                        : 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
                     "
                   >
-                    {{ w.offline ? '离线' : w.active_alert_level ? `L${w.active_alert_level}` : '正常' }}
+                    {{
+                      !w.bound
+                        ? '未绑定'
+                        : w.device_status === 'online'
+                          ? '在线'
+                          : w.device_status === 'maintenance'
+                            ? '检修中'
+                            : w.device_status === 'offline'
+                              ? '离线'
+                              : '未启用'
+                    }}
                   </span>
-                  <div class="mt-0.5 tabular text-[11px] text-[#64748B]">
-                    {{ progressPercent(w.current_index, w.total_points) }}%
-                  </div>
                 </div>
               </button>
               <p v-if="!s.walkersSummary.length" class="px-4 py-6 text-center text-[12px] text-[#64748B]">

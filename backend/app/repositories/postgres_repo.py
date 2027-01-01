@@ -321,18 +321,70 @@ class PostgresPathGuardRepository:
             corridor_features: list[GeoJSONFeature] = []
             familiar_features: list[GeoJSONFeature] = []
             fence = None
+            corridor_area_m2 = 0.0
+            in_corridor: bool | None = None
+            in_circular_fence: bool | None = None
+            distance_to_corridor_m: float | None = None
+            distance_to_danger_m: float | None = None
+            distance_to_home_m: float | None = None
 
             if can_view_loc and user.role in ("elder", "family"):
                 await cur.execute(
-                    "SELECT ST_AsGeoJSON(ST_Transform(home,4326)) AS center, radius_m "
+                    "SELECT ST_AsGeoJSON(ST_Transform(home,4326)) AS center, radius_m, area_m2 "
                     "FROM sw.v_elder_fence WHERE elder_id=%s", (elder_id,)
                 )
                 metrics = await cur.fetchone()
+                if metrics:
+                    corridor_area_m2 = round(float(metrics["area_m2"] or 0.0), 2)
                 if metrics and metrics["radius_m"] is not None:
                     radius = float(metrics["radius_m"])
                     center = _parse_geojson(metrics["center"])
                     if center:
                         fence = CircularFenceOut(center=center, radius_m=radius, area_m2=round(circle_area_m2(radius), 2))
+                if latest_state is not None and latest_state.last_valid_at is not None:
+                    await cur.execute(
+                        """
+                        SELECT
+                            (
+                                SELECT bool_or(ST_Covers(hc.geom, els.geom))
+                                FROM sw.habit_corridor hc
+                                WHERE hc.elder_id = els.elder_id
+                                  AND hc.geom IS NOT NULL AND NOT ST_IsEmpty(hc.geom)
+                                  AND sw.fn_is_corridor_active_at(hc.day_type, hc.start_time, hc.end_time, els.last_valid_at, 15)
+                            ) AS in_corridor,
+                            (
+                                SELECT MIN(ST_Distance(els.geom, hc.geom))
+                                FROM sw.habit_corridor hc
+                                WHERE hc.elder_id = els.elder_id
+                                  AND hc.geom IS NOT NULL AND NOT ST_IsEmpty(hc.geom)
+                                  AND sw.fn_is_corridor_active_at(hc.day_type, hc.start_time, hc.end_time, els.last_valid_at, 15)
+                            ) AS distance_to_corridor_m,
+                            CASE WHEN f.home IS NOT NULL AND f.radius_m IS NOT NULL
+                                 THEN ST_DWithin(els.geom, f.home, f.radius_m) END AS in_circular_fence,
+                            CASE WHEN f.home IS NOT NULL
+                                 THEN ST_Distance(els.geom, f.home) END AS distance_to_home_m,
+                            (
+                                SELECT ST_Distance(els.geom, dz.geom)
+                                FROM sw.danger_zone dz
+                                ORDER BY dz.geom <-> els.geom
+                                LIMIT 1
+                            ) AS distance_to_danger_m
+                        FROM sw.v_elder_latest_state els
+                        LEFT JOIN sw.v_elder_fence f ON f.elder_id = els.elder_id
+                        WHERE els.elder_id = %s AND els.geom IS NOT NULL
+                        """,
+                        (elder_id,),
+                    )
+                    sp_row = await cur.fetchone()
+                    if sp_row is not None:
+                        in_corridor = sp_row["in_corridor"]
+                        in_circular_fence = sp_row["in_circular_fence"]
+                        if sp_row["distance_to_corridor_m"] is not None:
+                            distance_to_corridor_m = round(float(sp_row["distance_to_corridor_m"]), 2)
+                        if sp_row["distance_to_danger_m"] is not None:
+                            distance_to_danger_m = round(float(sp_row["distance_to_danger_m"]), 2)
+                        if sp_row["distance_to_home_m"] is not None:
+                            distance_to_home_m = round(float(sp_row["distance_to_home_m"]), 2)
                 await cur.execute(
                     """
                     SELECT
@@ -425,6 +477,12 @@ class PostgresPathGuardRepository:
             ),
             latest_state=latest_state,
             habit_corridors=GeoJSONFeatureCollection(features=corridor_features),
+            corridor_area_m2=corridor_area_m2,
+            in_corridor=in_corridor,
+            in_circular_fence=in_circular_fence,
+            distance_to_corridor_m=distance_to_corridor_m,
+            distance_to_danger_m=distance_to_danger_m,
+            distance_to_home_m=distance_to_home_m,
             circular_fence=fence,
             familiar_places=GeoJSONFeatureCollection(features=familiar_features),
             active_alert=active_alert,
@@ -474,7 +532,7 @@ class PostgresPathGuardRepository:
                     l.recorded_at,
                     l.quality_flag,
                     l.battery,
-                    CASE WHEN l.distance_to_corridor_m IS NOT NULL THEN l.in_corridor END AS in_corridor,
+                    l.in_corridor,
                     ST_DWithin(l.geom, ST_GeomFromEWKB(%s), %s::float8) AS in_circle,
                     CASE WHEN l.recorded_at - lag(l.recorded_at) OVER w <= interval '2 minutes'
                          THEN ST_Distance(l.geom, lag(l.geom) OVER w) /
@@ -510,7 +568,7 @@ class PostgresPathGuardRepository:
             if qflag == "valid":
                 valid_count += 1
                 line_coords.append(list(geom.coordinates))
-                if r["distance_to_corridor_m"] is not None and not bool(r["in_corridor"]):
+                if r["in_corridor"] is False:
                     outside_corridor += 1
                 if r["in_circle"] is False:
                     outside_circle += 1
@@ -1363,7 +1421,7 @@ class PostgresPathGuardRepository:
             )
             rows = list(await cur.fetchall())
 
-            # 若该老人无可见位置（例如未开始或网格员视角），回退到熟悉地点或首页中心。
+            # 若该老人无附近网格员，优先保留其最新定位，再回退到常去地点中的家。
             elder_lon: float
             elder_lat: float
             if rows:
@@ -1373,13 +1431,22 @@ class PostgresPathGuardRepository:
                 await cur.execute(
                     """
                     SELECT ST_X(ST_Transform(geom, 4326)) AS lon, ST_Y(ST_Transform(geom, 4326)) AS lat
-                    FROM sw.familiar_place WHERE elder_id = %s AND place_type = 'home' LIMIT 1
+                    FROM sw.elder_latest_state WHERE elder_id = %s AND geom IS NOT NULL
                     """,
                     (elder_id,),
                 )
-                home_row = await cur.fetchone()
-                if home_row:
-                    elder_lon, elder_lat = float(home_row["lon"]), float(home_row["lat"])
+                origin_row = await cur.fetchone()
+                if origin_row is None:
+                    await cur.execute(
+                        """
+                        SELECT ST_X(ST_Transform(geom, 4326)) AS lon, ST_Y(ST_Transform(geom, 4326)) AS lat
+                        FROM sw.familiar_place WHERE elder_id = %s AND place_type = 'home' LIMIT 1
+                        """,
+                        (elder_id,),
+                    )
+                    origin_row = await cur.fetchone()
+                if origin_row:
+                    elder_lon, elder_lat = float(origin_row["lon"]), float(origin_row["lat"])
                 else:
                     elder_lon, elder_lat = 120.132773, 30.308495
 
@@ -1457,8 +1524,6 @@ class PostgresPathGuardRepository:
                     (q_west, q_south, q_east, q_north),
                 )
                 rows = list(await cur.fetchall())
-            if not rows:
-                return query_local_hospitals_bbox(q_west, q_south, q_east, q_north, zoom)
             return GeoJSONFeatureCollection(
                 features=[
                     GeoJSONFeature(
@@ -1560,14 +1625,6 @@ class PostgresPathGuardRepository:
                         (origin_lon, origin_lat, safe_limit),
                     )
                     rows = list(await cur.fetchall())
-            if not rows:
-                return NearestHospitalsResponse(
-                    origin_lon=round(origin_lon, 6),
-                    origin_lat=round(origin_lat, 6),
-                    hospitals=query_local_nearest_hospitals(
-                        origin_lon, origin_lat, safe_limit, emergency_only=emergency_only
-                    ),
-                )
             return NearestHospitalsResponse(
                 origin_lon=round(origin_lon, 6),
                 origin_lat=round(origin_lat, 6),

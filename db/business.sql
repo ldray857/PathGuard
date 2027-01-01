@@ -109,8 +109,10 @@ GRANT INSERT(binding_id,trip_id,route_name,started_at), SELECT(binding_id,trip_i
 GRANT INSERT(binding_id,trip_id,recorded_at,geom,battery), SELECT(binding_id,trip_id,recorded_at) ON sw.location_log TO sw_ingest;
 GRANT INSERT(binding_id,recorded_at,event_type,value) ON sw.device_event TO sw_ingest;
 GRANT USAGE ON SEQUENCE sw.device_event_event_id_seq TO sw_ingest;
-CREATE POLICY ingest_trip ON sw.trip FOR ALL TO sw_ingest USING(binding_id=sw.ingest_id())
- WITH CHECK(binding_id=sw.ingest_id());
+CREATE POLICY ingest_trip ON sw.trip FOR SELECT TO sw_ingest USING(binding_id=sw.ingest_id());
+CREATE POLICY ingest_start ON sw.trip FOR INSERT TO sw_ingest WITH CHECK(binding_id=sw.ingest_id());
+CREATE POLICY ingest_close ON sw.trip FOR UPDATE TO sw_ingest USING(binding_id=sw.ingest_id() AND ended_at IS NULL)
+ WITH CHECK(binding_id=sw.ingest_id() AND ended_at IS NOT NULL);
 CREATE POLICY ingest_fix ON sw.location_log FOR INSERT TO sw_ingest WITH CHECK(binding_id=sw.ingest_id());
 CREATE POLICY ingest_times ON sw.location_log FOR SELECT TO sw_ingest USING(binding_id=sw.ingest_id());
 CREATE POLICY ingest_pulse ON sw.device_event FOR INSERT TO sw_ingest
@@ -124,9 +126,81 @@ BEGIN
     tstzrange(bind_time,unbind_time,'[)') @> NEW.started_at AND
     (unbind_time IS NULL OR NEW.ended_at<=unbind_time))
  THEN RAISE check_violation USING MESSAGE='行程不在绑定期内'; END IF;
+ IF NEW.ended_at IS NOT NULL AND EXISTS (
+    SELECT FROM sw.location_log
+    WHERE binding_id=NEW.binding_id AND trip_id=NEW.trip_id
+      AND (recorded_at < NEW.started_at OR recorded_at >= NEW.ended_at)
+ ) THEN RAISE check_violation USING MESSAGE='行程起止时间必须覆盖全部定位记录'; END IF;
  RETURN NEW;
 END $$;
 ALTER FUNCTION sw.check_trip_time() OWNER TO sw_owner;
 REVOKE ALL ON FUNCTION sw.check_trip_time() FROM PUBLIC;
-CREATE TRIGGER check_trip_window BEFORE INSERT OR UPDATE OF ended_at ON sw.trip FOR EACH ROW EXECUTE FUNCTION sw.check_trip_time();
+CREATE TRIGGER check_trip_window BEFORE INSERT OR UPDATE OF started_at, ended_at ON sw.trip FOR EACH ROW EXECUTE FUNCTION sw.check_trip_time();
+
+CREATE FUNCTION sw.check_fix_trip_window() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER
+SET search_path=pg_catalog,sw,pg_temp AS $$
+DECLARE
+ v_start timestamptz;
+ v_end timestamptz;
+BEGIN
+ SELECT started_at, ended_at INTO v_start, v_end
+ FROM sw.trip WHERE binding_id=NEW.binding_id AND trip_id=NEW.trip_id FOR SHARE;
+ -- FOR SHARE 同时受 UPDATE 策略过滤。已关闭行程不可再更新，仅读取以区分关闭与不存在。
+ IF NOT FOUND AND current_user = 'sw_ingest' THEN
+   SELECT started_at, ended_at INTO v_start, v_end FROM sw.trip
+   WHERE binding_id=NEW.binding_id AND trip_id=NEW.trip_id AND ended_at IS NOT NULL;
+ END IF;
+ IF NOT FOUND THEN
+   RAISE foreign_key_violation USING MESSAGE='行程不存在';
+ END IF;
+ IF NEW.recorded_at < v_start OR (v_end IS NOT NULL AND NEW.recorded_at >= v_end) THEN
+   RAISE check_violation USING MESSAGE='定位时间超出所属行程起止范围';
+ END IF;
+ IF current_user = 'sw_ingest' AND v_end IS NOT NULL THEN
+   RAISE check_violation USING MESSAGE='已结束行程禁止继续上报定位';
+ END IF;
+ RETURN NEW;
+END $$;
+ALTER FUNCTION sw.check_fix_trip_window() OWNER TO sw_owner;
+REVOKE ALL ON FUNCTION sw.check_fix_trip_window() FROM PUBLIC;
+CREATE TRIGGER check_fix_trip BEFORE INSERT ON sw.location_log FOR EACH ROW EXECUTE FUNCTION sw.check_fix_trip_window();
+
+CREATE FUNCTION sw.check_role_binding() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,sw,pg_temp AS $$
+DECLARE expected text := TG_ARGV[0];
+BEGIN
+ IF NOT EXISTS (SELECT FROM sw.app_user WHERE user_id=NEW.user_id AND role=expected) THEN
+   RAISE check_violation USING MESSAGE='账号角色与目标表不匹配';
+ END IF;
+ RETURN NEW;
+END $$;
+ALTER FUNCTION sw.check_role_binding() OWNER TO sw_owner;
+REVOKE ALL ON FUNCTION sw.check_role_binding() FROM PUBLIC;
+CREATE TRIGGER check_elder_role BEFORE INSERT OR UPDATE OF user_id ON sw.elder
+ FOR EACH ROW EXECUTE FUNCTION sw.check_role_binding('elder');
+CREATE TRIGGER check_worker_role BEFORE INSERT OR UPDATE OF user_id ON sw.worker_location
+ FOR EACH ROW EXECUTE FUNCTION sw.check_role_binding('worker');
+
+CREATE FUNCTION sw.guard_assist_task() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,sw,pg_temp AS $$
+BEGIN
+ IF NEW.assignee_id IS NOT NULL AND NOT EXISTS (
+    SELECT FROM sw.app_user WHERE user_id=NEW.assignee_id AND role='worker'
+ ) THEN
+   RAISE check_violation USING MESSAGE='接单人必须为网格员角色';
+ END IF;
+ IF TG_OP = 'UPDATE' AND OLD.end_time IS NOT NULL THEN
+   IF NEW.assignee_id IS DISTINCT FROM OLD.assignee_id
+      OR NEW.accepted_at IS DISTINCT FROM OLD.accepted_at
+      OR NEW.end_time IS DISTINCT FROM OLD.end_time
+      OR NEW.result IS DISTINCT FROM OLD.result THEN
+     RAISE check_violation USING MESSAGE='已结束协助任务禁止修改接单或反馈记录';
+   END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+ALTER FUNCTION sw.guard_assist_task() OWNER TO sw_owner;
+REVOKE ALL ON FUNCTION sw.guard_assist_task() FROM PUBLIC;
+CREATE TRIGGER trg_guard_assist_task BEFORE INSERT OR UPDATE ON sw.assist_task
+ FOR EACH ROW EXECUTE FUNCTION sw.guard_assist_task();
 COMMIT;

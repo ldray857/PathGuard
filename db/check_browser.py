@@ -1,4 +1,4 @@
-"""针对 Windows 一次性演示库的无界面 Chrome 验收与截图。"""
+"""针对 Windows 和 macOS 一次性演示库的无界面 Chrome 验收与截图。"""
 
 import os
 import re

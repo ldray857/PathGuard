@@ -122,14 +122,14 @@ BEGIN
         IF tid>=6 THEN tid:=tid+1; END IF;
         day_start := start_at-(hist->>'days')::int*interval '1 day'+(hist->>'minutes')::int*interval '1 minute';
         INSERT INTO sw.trip(binding_id,trip_id,route_name,started_at,ended_at,is_habit_sample,confirmed_by)
-        VALUES(bid,tid,title,day_start,day_start+(jsonb_array_length(hist->'points')-1)*interval '10 seconds',true,fam_id);
+        VALUES(bid,tid,title,day_start,day_start+jsonb_array_length(hist->'points')*interval '10 seconds',true,fam_id);
         INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
         SELECT bid,tid,day_start+(n-1)*interval '10 seconds',day_start+(n-1)*interval '10 seconds',
           public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint((pt->>1)::float8,(pt->>0)::float8),4326),4549),90
         FROM jsonb_array_elements(hist->'points') WITH ORDINALITY f(pt,n) ORDER BY n;
     END LOOP;
     INSERT INTO sw.trip(binding_id,trip_id,route_name,started_at,ended_at)
-    VALUES(bid,6,title,start_at,start_at+duration);
+    VALUES(bid,6,title,start_at,start_at+duration+interval '10 seconds');
     INSERT INTO sw.habit_corridor(corridor_id,elder_id,route_name,day_type,start_time,end_time)
     VALUES(person,person,title,'daily','07:00','09:00');
     PERFORM sw.fn_rebuild_habit_corridor(person);

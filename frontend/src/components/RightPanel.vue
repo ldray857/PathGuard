@@ -76,10 +76,13 @@ const topWorkers = computed(() =>
 )
 
 const corridorText = computed(() => {
-  const sim = store.simState
-  if (!sim?.playback_enabled || !store.canSeeElderLocation) return '--'
-  if (sim.in_corridor == null) return '等待定位'
-  return sim.in_corridor ? '路线内' : `偏离 ${formatMeters(sim.distance_to_corridor_m)}`
+  if (!store.canSeeElderLocation) return '--'
+  const inCorr = store.overview?.in_corridor ?? (store.simState?.playback_enabled ? store.simState.in_corridor : null)
+  const distCorr =
+    store.overview?.distance_to_corridor_m ??
+    (store.simState?.playback_enabled ? store.simState.distance_to_corridor_m : null)
+  if (inCorr == null) return latest.value?.last_valid_at ? '无适用走廊' : '等待定位'
+  return inCorr ? '路线内' : `偏离 ${formatMeters(distCorr)}`
 })
 
 const workerStats = computed(() => {
@@ -101,6 +104,10 @@ const adminWalkers = computed(() => {
       elder_id: e.elder_id,
       name: e.name,
       community: e.community ?? '',
+      device_id: e.device_id ?? 0,
+      device_status: e.device_status ?? 'unknown',
+      bound: Boolean(e.device_id),
+      auto_assist_enabled: Boolean(e.auto_assist_enabled),
       status: w?.status ?? 'idle',
       scenario: w?.scenario ?? 0,
       current_index: w?.current_index ?? 0,
@@ -152,6 +159,49 @@ const elderServices = computed<ServiceShortcut[]>(() => {
     { key: 'access', label: '授权管理', icon: ShieldCheck }
   ]
   if (pg.value) items.push({ key: 'corridors', label: '我的走廊', icon: Route })
+  items.push({
+    key: 'settings',
+    label: '系统设置',
+    icon: Settings,
+    spanFull: items.length % 2 === 0
+  })
+  return items
+})
+
+const workerSelf = computed(() =>
+  store.mapLayers?.workers?.features?.find((f) => f.properties.user_id === store.currentUserId)
+)
+const workerRegistered = computed(() => {
+  if (store.workerDuty !== null) return store.workerDuty.registered
+  return Boolean(workerSelf.value)
+})
+const workerOnDuty = computed(() => {
+  if (store.workerDuty !== null) return store.workerDuty.registered && store.workerDuty.on_duty
+  return Boolean(workerSelf.value?.properties?.on_duty)
+})
+const workerOpenTasks = computed(() => store.tasks.filter((t) => !t.end_time))
+const workerAssignedTask = computed(() =>
+  workerOpenTasks.value.find((t) => t.assignee_id === store.currentUserId) ?? null
+)
+
+const workerServices = computed<ServiceShortcut[]>(() => {
+  const items: ServiceShortcut[] = [
+    {
+      key: 'tasks',
+      label: '协助任务',
+      icon: ClipboardList,
+      badge: openTaskCount.value || null,
+      badgeTone: 'warn'
+    },
+    {
+      key: 'alerts',
+      label: '告警摘要',
+      icon: AlertTriangle,
+      badge: activeAlert.value ? `L${activeAlert.value.level}` : null,
+      badgeTone: activeAlert.value?.level === 3 ? 'danger' : 'warn'
+    }
+  ]
+  if (pg.value) items.push({ key: 'duty', label: '值班位置', icon: MapPin })
   items.push({
     key: 'settings',
     label: '系统设置',
@@ -255,6 +305,28 @@ async function handleRequestAssist(alertId: number) {
     actionBusy.value = false
   }
 }
+
+async function handleAcceptTask(taskId: number) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    await store.acceptTask(taskId)
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+function canWorkerAccept(task: {
+  assignee_id: number | null
+  end_time: string | null
+  is_candidate?: boolean
+  candidate_ids?: number[]
+}) {
+  if (role.value !== 'worker' || task.end_time || task.assignee_id !== null) return false
+  if (typeof task.is_candidate === 'boolean') return task.is_candidate
+  if (Array.isArray(task.candidate_ids)) return task.candidate_ids.includes(store.currentUserId)
+  return true
+}
 </script>
 
 <template>
@@ -302,7 +374,11 @@ async function handleRequestAssist(alertId: number) {
               <div class="text-[11px] text-[#64748B]">路线状态</div>
               <div
                 class="mt-0.5 truncate font-semibold"
-                :class="store.simState?.in_corridor === false ? 'text-amber-700' : 'text-[#0F172A]'"
+                :class="
+                  (store.overview?.in_corridor ?? store.simState?.in_corridor) === false
+                    ? 'text-amber-700'
+                    : 'text-[#0F172A]'
+                "
               >
                 {{ corridorText }}
               </div>
@@ -639,6 +715,214 @@ async function handleRequestAssist(alertId: number) {
         </section>
       </template>
 
+      <!-- ================= WORKER ROLE (dispatch & on-duty workbench) ================= -->
+      <template v-else-if="role === 'worker'">
+        <!-- Worker Duty Summary -->
+        <section class="px-5 py-4">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="truncate text-[16px] font-semibold tracking-tight text-[#0F172A]">
+                {{ store.currentUser?.name ?? '社区网格员' }}
+              </div>
+              <div class="mt-0.5 flex items-center gap-1 text-[12px] text-[#64748B]">
+                <MapPin class="h-3.5 w-3.5 shrink-0" />
+                <span class="truncate">{{ store.currentUser?.community ?? '--' }}</span>
+              </div>
+            </div>
+            <span
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+              :class="
+                !workerRegistered
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : workerOnDuty
+                    ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                    : 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
+              "
+            >
+              {{ !workerRegistered ? '未登记位置' : workerOnDuty ? '在岗执勤' : '暂离岗' }}
+            </span>
+          </div>
+
+          <p
+            v-if="!workerRegistered"
+            class="mt-3 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800"
+          >
+            <span>尚未登记值班坐标，当前不会收到就近派单。</span>
+            <button
+              v-if="pg"
+              type="button"
+              class="shrink-0 font-semibold text-[#003F88] hover:underline"
+              @click="store.openModal('duty')"
+            >
+              去登记
+            </button>
+          </p>
+          <p v-else class="mt-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-3 py-2 text-[12px] leading-relaxed text-[#475569]">
+            接单前仅显示受邀任务概况与社区；接单后开放老人最新位置与前往指引，确认平安后立即收回权限。
+          </p>
+        </section>
+
+        <!-- Active Assigned Guidance -->
+        <section v-if="workerAssignedTask?.guidance" class="px-5 py-4">
+          <div class="rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] p-3.5">
+            <div class="flex items-center justify-between gap-2 text-[12px] font-semibold text-[#003F88]">
+              <span class="inline-flex items-center gap-1.5">
+                <Compass class="h-4 w-4" />
+                <span>当前前往指引 · 工单 #{{ workerAssignedTask.task_id }}</span>
+              </span>
+              <button
+                type="button"
+                class="text-[11px] font-medium text-[#003F88] hover:underline"
+                @click="store.openModal('tasks')"
+              >
+                提交反馈
+              </button>
+            </div>
+            <p class="mt-1.5 text-[12px] font-medium leading-relaxed text-[#0F172A]">
+              {{ workerAssignedTask.guidance.summary_text }}
+            </p>
+            <div class="mt-2.5 grid grid-cols-3 divide-x divide-[#C5D7EE] border-t border-[#C5D7EE] pt-2 text-[11px]">
+              <div class="pr-2">
+                <div class="text-[#64748B]">方位</div>
+                <div class="tabular mt-0.5 font-semibold text-[#0F172A]">
+                  {{ workerAssignedTask.guidance.direction_zh }}
+                </div>
+              </div>
+              <div class="px-2">
+                <div class="text-[#64748B]">直线距离</div>
+                <div class="tabular mt-0.5 font-semibold text-[#0F172A]">
+                  {{ formatMeters(workerAssignedTask.guidance.distance_m) }}
+                </div>
+              </div>
+              <div class="pl-2">
+                <div class="text-[#64748B]">路网参考</div>
+                <div class="tabular mt-0.5 font-semibold text-[#0F172A]">
+                  {{
+                    workerAssignedTask.guidance.walk_path_m != null
+                      ? formatMeters(workerAssignedTask.guidance.walk_path_m)
+                      : '直线参考'
+                  }}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Invited & Active Tasks -->
+        <section class="px-5 py-4 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-[14px] font-semibold text-[#0F172A]">
+              我的协助任务
+              <span class="ml-1 tabular text-[12px] text-[#003F88]">{{ workerOpenTasks.length }} 单</span>
+            </h3>
+            <button
+              type="button"
+              class="text-[12px] font-medium text-[#003F88] hover:underline"
+              @click="store.openModal('tasks')"
+            >
+              全部工单
+            </button>
+          </div>
+
+          <div v-if="workerOpenTasks.length" class="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-white">
+            <article v-for="task in workerOpenTasks.slice(0, 3)" :key="task.task_id" class="p-3 text-[12px]">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 font-semibold text-[#0F172A]">
+                  <span>工单 #{{ task.task_id }}</span>
+                  <span
+                    v-if="task.level"
+                    class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                    :class="ALERT_LEVEL_META[task.level]?.chipClass"
+                  >
+                    L{{ task.level }}
+                  </span>
+                </div>
+                <span class="text-[11px] font-medium text-[#64748B]">
+                  {{
+                    task.assignee_id === store.currentUserId
+                      ? '已接单'
+                      : task.assignee_id
+                        ? '他人已接'
+                        : '待接单'
+                  }}
+                </span>
+              </div>
+              <p class="mt-1 text-[11px] text-[#64748B]">
+                {{ task.community }}
+                <span v-if="task.reasons?.length">
+                  · {{ task.reasons.map(formatReason).join('、') }}
+                </span>
+              </p>
+              <div class="mt-2.5 flex items-center gap-2">
+                <AppleButton
+                  v-if="canWorkerAccept(task)"
+                  variant="primary"
+                  size="sm"
+                  :pill="false"
+                  :disabled="actionBusy"
+                  @click="handleAcceptTask(task.task_id)"
+                >
+                  <CheckCircle2 class="h-3.5 w-3.5" />
+                  <span>立即接单</span>
+                </AppleButton>
+                <AppleButton
+                  v-else
+                  variant="secondary"
+                  size="sm"
+                  :pill="false"
+                  @click="store.openModal('tasks')"
+                >
+                  <span>{{ task.assignee_id === store.currentUserId ? '查看与反馈' : '查看详情' }}</span>
+                </AppleButton>
+              </div>
+            </article>
+          </div>
+          <p v-else class="rounded-lg border border-dashed border-[#CBD5E1] px-3 py-5 text-center text-[12px] text-[#64748B]">
+            当前暂无分派给您的协助任务
+          </p>
+        </section>
+
+        <!-- Worker Service Navigation -->
+        <section class="px-5 py-4" aria-label="执勤功能入口">
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-[13px] font-semibold text-[#0F172A]">执勤功能</h2>
+            <span class="text-[11px] text-[#64748B]">{{ workerServices.length }} 项</span>
+          </div>
+          <nav class="grid grid-cols-2 gap-2" aria-label="网格员功能菜单">
+            <button
+              v-for="item in workerServices"
+              :key="item.key"
+              type="button"
+              class="apple-press flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-[12px] font-medium transition-colors"
+              :class="[
+                item.spanFull ? 'col-span-2' : '',
+                store.activeModal === item.key
+                  ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                  : 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#F7F9FC] hover:text-[#003F88]'
+              ]"
+              :aria-pressed="store.activeModal === item.key"
+              @click="store.openModal(item.key)"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <component
+                  :is="item.icon"
+                  class="h-4 w-4 shrink-0"
+                  :class="store.activeModal === item.key ? 'text-[#003F88]' : 'text-[#64748B]'"
+                />
+                <span class="truncate">{{ item.label }}</span>
+              </span>
+              <span
+                v-if="item.badge != null"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular"
+                :class="badgeClass(item.badgeTone, store.activeModal === item.key)"
+              >
+                {{ item.badge }}
+              </span>
+            </button>
+          </nav>
+        </section>
+      </template>
+
       <!-- ================= ADMIN ROLE (global overview & infrastructure) ================= -->
       <template v-else>
         <!-- Infrastructure Summary -->
@@ -700,10 +984,12 @@ async function handleRequestAssist(alertId: number) {
           </div>
         </section>
 
-        <!-- All 4 Elders Live Overview -->
+        <!-- All Elders Overview (formal device/binding in live mode, live replay in demo mode) -->
         <section class="px-5 py-4 space-y-2">
           <div class="flex items-center justify-between">
-            <h3 class="text-[14px] font-semibold text-[#0F172A]">四位老人运行总览</h3>
+            <h3 class="text-[14px] font-semibold text-[#0F172A]">
+              {{ props.demo ? '四位老人运行总览' : '在册老人与设备总览' }}
+            </h3>
             <button
               type="button"
               class="inline-flex items-center gap-1 text-[12px] font-medium text-[#003F88] hover:underline"
@@ -725,7 +1011,7 @@ async function handleRequestAssist(alertId: number) {
                 <div class="font-medium text-[#0F172A]">{{ item.name }}</div>
                 <div class="mt-0.5 flex items-center gap-2 text-[11px] text-[#64748B]">
                   <span>{{ item.community }}</span>
-                  <span>
+                  <span v-if="props.demo">
                     {{
                       item.rescue && item.rescue.phase !== 'none'
                         ? RESCUE_PHASE_META[item.rescue.phase].label
@@ -736,26 +1022,52 @@ async function handleRequestAssist(alertId: number) {
                             : '待机'
                     }}
                   </span>
+                  <span v-else>
+                    {{ item.bound && item.device_id ? `设备 #${item.device_id}` : '未绑定设备' }}
+                  </span>
                 </div>
               </div>
               <div class="shrink-0 text-right">
+                <template v-if="props.demo">
+                  <span
+                    class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                    :class="
+                      item.offline
+                        ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
+                        : item.active_alert_level === 3
+                          ? 'border-red-200 bg-red-50 text-red-700'
+                          : item.active_alert_level
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                    "
+                  >
+                    {{ item.offline ? '离线' : item.active_alert_level ? `L${item.active_alert_level}` : '正常' }}
+                  </span>
+                  <div class="mt-0.5 tabular text-[10px] text-[#64748B]">
+                    {{ progressPercent(item.current_index, item.total_points) }}%
+                  </div>
+                </template>
                 <span
+                  v-else
                   class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
                   :class="
-                    item.offline
-                      ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
-                      : item.active_alert_level === 3
-                        ? 'border-red-200 bg-red-50 text-red-700'
-                        : item.active_alert_level
-                          ? 'border-amber-200 bg-amber-50 text-amber-800'
-                          : 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                    item.bound && item.device_status === 'online'
+                      ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
+                      : 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
                   "
                 >
-                  {{ item.offline ? '离线' : item.active_alert_level ? `L${item.active_alert_level}` : '正常' }}
+                  {{
+                    !item.bound
+                      ? '未绑定'
+                      : item.device_status === 'online'
+                        ? '设备在线'
+                        : item.device_status === 'maintenance'
+                          ? '检修中'
+                          : item.device_status === 'offline'
+                            ? '设备离线'
+                            : '未启用'
+                  }}
                 </span>
-                <div class="mt-0.5 tabular text-[10px] text-[#64748B]">
-                  {{ progressPercent(item.current_index, item.total_points) }}%
-                </div>
               </div>
             </button>
             <p v-if="!adminWalkers.length" class="py-4 text-center text-[12px] text-[#64748B]">

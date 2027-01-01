@@ -131,7 +131,7 @@ class _LocationLog:
     quality_flag: str
     speed_mps: float = 0.0
     distance_to_corridor_m: float | None = None
-    in_corridor: bool = True
+    in_corridor: bool | None = None
     in_circular_fence: bool = True
     distance_to_danger_m: float | None = None
 
@@ -829,14 +829,15 @@ class MockPathGuardRepository:
 
     def _compute_log_metrics(
         self, point: Point, recorded_at: datetime
-    ) -> tuple[bool, float | None, bool, float | None]:
+    ) -> tuple[bool | None, float | None, bool, float | None]:
         """计算单点到适用走廊、圆形围栏与危险区的空间指标。"""
         active_corridors = get_active_corridors(self._corridors, recorded_at)
+        in_corridor: bool | None
         if active_corridors:
             in_corridor = any(c.geom is not None and c.geom.covers(point) for c in active_corridors)
             dist_corridor = min(float(c.geom.distance(point)) for c in active_corridors if c.geom is not None)
         else:
-            in_corridor = True
+            in_corridor = None
             dist_corridor = None
 
         in_circle = float(self._home_point.distance(point)) <= self._radius
@@ -1178,10 +1179,36 @@ class MockPathGuardRepository:
             else None
         )
 
+        corridor_area_m2 = 0.0
+        in_corridor_val: bool | None = None
+        in_circle_val: bool | None = None
+        dist_corridor_val: float | None = None
+        dist_danger_val: float | None = None
+        dist_home_val: float | None = None
+        if show_personal_space and user.role in ("elder", "family"):
+            from shapely.ops import unary_union
+
+            valid_geoms = [c.geom for c in self._corridors if c.geom is not None and not c.geom.is_empty]
+            if valid_geoms:
+                corridor_area_m2 = round(float(unary_union(valid_geoms).area), 2)
+            last_valid = next((log for log in reversed(self._location_logs) if log.quality_flag == "valid"), None)
+            if last_valid is not None:
+                in_corridor_val = last_valid.in_corridor
+                in_circle_val = last_valid.in_circular_fence
+                dist_corridor_val = last_valid.distance_to_corridor_m
+                dist_danger_val = last_valid.distance_to_danger_m
+                dist_home_val = round(float(self._home_point.distance(last_valid.geom)), 2)
+
         return ElderOverviewOut(
             elder=self._build_elder_summary(elder),
             latest_state=latest_state,
             habit_corridors=corridors,
+            corridor_area_m2=corridor_area_m2,
+            in_corridor=in_corridor_val,
+            in_circular_fence=in_circle_val,
+            distance_to_corridor_m=dist_corridor_val,
+            distance_to_danger_m=dist_danger_val,
+            distance_to_home_m=dist_home_val,
             circular_fence=circular_fence,
             familiar_places=familiar,
             active_alert=active_alert,
@@ -1216,7 +1243,7 @@ class MockPathGuardRepository:
             if log.quality_flag == "valid":
                 valid_count += 1
                 valid_coords.append((log.geom.x, log.geom.y))
-                if not log.in_corridor:
+                if log.in_corridor is False:
                     outside_corridor += 1
                 if not log.in_circular_fence:
                     outside_circle += 1

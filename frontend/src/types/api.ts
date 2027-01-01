@@ -134,6 +134,10 @@ export interface WalkerSummaryItem {
   elder_id: number
   name: string
   community?: string | null
+  device_id?: number
+  device_status?: string
+  bound?: boolean
+  auto_assist_enabled?: boolean
   status: SimulationStatus
   scenario: number
   current_index: number
@@ -143,6 +147,14 @@ export interface WalkerSummaryItem {
   offline: boolean
   rescue?: RescueState | null
   point?: GeoPoint | null
+}
+
+export interface WorkerDutyState {
+  registered: boolean
+  on_duty: boolean
+  lon?: number | null
+  lat?: number | null
+  recorded_at?: string | null
 }
 
 export interface UserPermissions {
@@ -275,6 +287,12 @@ export interface ElderOverview {
   elder: ElderInfo
   latest_state: LatestState | null
   habit_corridors: GeoFeatureCollection<GeoMultiPolygon | GeoPolygon, HabitCorridorProps>
+  corridor_area_m2?: number
+  in_corridor?: boolean | null
+  in_circular_fence?: boolean | null
+  distance_to_corridor_m?: number | null
+  distance_to_danger_m?: number | null
+  distance_to_home_m?: number | null
   circular_fence: CircularFence | null
   familiar_places: GeoFeatureCollection<GeoPoint, FamiliarPlaceProps>
   active_alert: AlertItem | null

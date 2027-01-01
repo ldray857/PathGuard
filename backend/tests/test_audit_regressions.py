@@ -165,3 +165,42 @@ async def test_auth_stream_cookie_remaining_ttl_and_strict_digits(async_client: 
     with pytest.raises(HTTPException) as exc:
         await verified(req, f"{bad_body}.{bad_sig}")
     assert exc.value.status_code == 401
+
+
+def test_rules_no_active_corridor_returns_none():
+    """无适用习惯走廊时，规则引擎返回 in_corridor=None（与数据库视图三态语义一致）。"""
+    from datetime import datetime
+
+    from app.constants import BEIJING_TZ
+    from app.rules import TrackSample, evaluate_valid_point
+
+    sample = TrackSample(
+        recorded_at=datetime(2026, 12, 28, 12, 0, 0, tzinfo=BEIJING_TZ),
+        point=Point(500000.0, 3350000.0),
+        in_corridor=None,
+        in_familiar_place=False,
+        speed_mps=1.0,
+    )
+    res = evaluate_valid_point([sample], active_corridors=[], danger_zones=[])
+    assert res.has_active_corridor is False
+    assert res.in_corridor is None
+    assert res.distance_to_corridor_m is None
+    assert res.reasons == []
+
+
+@pytest.mark.anyio
+async def test_admin_elders_overview_and_worker_duty_endpoints(async_client: AsyncClient):
+    """管理员非演示老人总览接口与网格员实际值班登记接口可用且权限隔离正确。"""
+    assert (await async_client.get("/api/manage/elders-overview", headers={"X-User-Id": "202"})).status_code == 403
+    r_admin = await async_client.get("/api/manage/elders-overview", headers={"X-User-Id": "501"})
+    assert r_admin.status_code == 200
+    items = r_admin.json()
+    assert len(items) == 1 and items[0]["elder_id"] == 2 and items[0]["bound"] is True
+
+    assert (await async_client.get("/api/manage/duty", headers={"X-User-Id": "202"})).status_code == 403
+    r_duty = await async_client.get("/api/manage/duty", headers={"X-User-Id": "311"})
+    assert r_duty.status_code == 200
+    assert r_duty.json()["registered"] is True and r_duty.json()["on_duty"] is True
+    r_off = await async_client.get("/api/manage/duty", headers={"X-User-Id": "317"})
+    assert r_off.status_code == 200
+    assert r_off.json()["registered"] is True and r_off.json()["on_duty"] is False

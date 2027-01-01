@@ -75,6 +75,8 @@ BEGIN
                 -- 回归走廊后恢复原路线时留足移动时间，避免被误判为漂移。
                 ts := ts + greatest(10,ceil(public.ST_Distance(v_current_geom,sample.geom)/8)) * interval '1 second';
             END IF;
+            UPDATE sw.trip SET ended_at = greatest(ended_at, ts+interval '10 seconds')
+            WHERE binding_id = bid AND trip_id = 6 AND ended_at IS NOT NULL AND ended_at <= ts;
             INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
             VALUES (bid,6,ts,ts,sample.geom,sample.battery);
         END LOOP;
@@ -93,6 +95,8 @@ BEGIN
             gap := interval '10 seconds';
             IF event_kind='drift' THEN
                 ts := ts + interval '10 seconds';
+                UPDATE sw.trip SET ended_at = greatest(ended_at, ts+interval '10 seconds')
+                WHERE binding_id = bid AND trip_id = 6 AND ended_at IS NOT NULL AND ended_at <= ts;
                 INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
                 VALUES(bid,6,ts,ts,public.ST_Translate(v_current_geom,200,0),charge);
             ELSIF event_kind='return_corridor' THEN
@@ -115,6 +119,8 @@ BEGIN
                     AND sw.fn_is_corridor_active_at(c.day_type,c.start_time,c.end_time,ts,15)
                     AND public.ST_Covers(c.geom,next_geom)
                 ) THEN RAISE NO_DATA_FOUND; END IF;
+                UPDATE sw.trip SET ended_at = greatest(ended_at, ts+interval '10 seconds')
+                WHERE binding_id = bid AND trip_id = 6 AND ended_at IS NOT NULL AND ended_at <= ts;
                 INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
                 VALUES(bid,6,ts,ts,next_geom,charge);
                 gap := interval '10 seconds';
@@ -123,14 +129,14 @@ BEGIN
     END IF;
     IF target IS NOT NULL OR event_kind IS NOT NULL THEN
         UPDATE sw.demo_clock SET idx=pos,sim_time=ts,offline=offline_now WHERE active_eid=person;
-        UPDATE sw.trip SET ended_at=greatest((SELECT recorded_at FROM sw.demo_points WHERE eid=person AND idx=last_idx),ts)
+        UPDATE sw.trip SET ended_at=greatest((SELECT recorded_at FROM sw.demo_points WHERE eid=person AND idx=last_idx),ts)+interval '10 seconds'
           WHERE binding_id=bid AND trip_id=6;
     END IF;
     SELECT jsonb_build_object(
         'elder_id', person, 'scenario', (SELECT mode FROM sw.demo_clock WHERE active_eid=person),
         'first_deviation', (SELECT first_deviation FROM sw.demo_clock WHERE active_eid=person),
         'total_points',last_idx+1,'current_index', pos, 'sim_time', ts, 'offline', offline_now, 'last_reported_at', l.received_at,
-        'in_corridor', CASE WHEN l.distance_to_corridor_m IS NOT NULL THEN l.in_corridor END,
+        'in_corridor', l.in_corridor,
         'in_circular_fence', public.ST_DWithin(l.geom,f.home,f.radius_m),
         'distance_to_corridor_m', l.distance_to_corridor_m,
         'distance_to_home_m', public.ST_Distance(l.geom,f.home),

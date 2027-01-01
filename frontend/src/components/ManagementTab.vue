@@ -34,16 +34,28 @@ const states: Record<string, string> = {
   maintenance: '检修中',
   inactive: '未启用'
 }
-const onDuty = ref(true)
+const onDuty = ref(false)
 
 const self = computed(() => store.mapLayers?.workers.features.find((f) => f.properties.user_id === actor))
-const coords = computed(() => {
-  const point = self.value?.geometry.coordinates
-  return store.pickedCoord ?? (point ? { lon: point[0], lat: point[1] } : null)
+const dutyRegistered = computed(() => {
+  if (store.workerDuty !== null) return store.workerDuty.registered
+  return Boolean(self.value)
 })
+const coords = computed(() => {
+  if (store.pickedCoord) return store.pickedCoord
+  if (store.workerDuty?.registered && store.workerDuty.lon != null && store.workerDuty.lat != null) {
+    return { lon: store.workerDuty.lon, lat: store.workerDuty.lat }
+  }
+  const point = self.value?.geometry.coordinates
+  return point ? { lon: point[0], lat: point[1] } : null
+})
+// 使用数据库 ST_Union 去重后的走廊并集面积，避免同一老人多条重叠走廊重复累加
 const area = computed(
   () =>
-    store.overview?.habit_corridors.features.reduce((n, f) => n + Number(f.properties.area_m2 || 0), 0) ?? 0
+    store.overview?.corridor_area_m2 ??
+    store.tracks?.summary?.corridor_area_m2 ??
+    (store.simState?.playback_enabled ? store.simState.corridor_area_m2 : 0) ??
+    0
 )
 function showError(e: unknown) {
   error.value = e instanceof Error ? e.message : '操作失败'
@@ -71,9 +83,13 @@ watch(
   { immediate: true }
 )
 watch(
-  () => self.value?.properties.on_duty,
-  (duty) => {
-    onDuty.value = duty ?? true
+  () => [store.workerDuty?.registered, store.workerDuty?.on_duty, self.value?.properties.on_duty],
+  () => {
+    if (store.workerDuty !== null) {
+      onDuty.value = store.workerDuty.registered ? store.workerDuty.on_duty : false
+    } else {
+      onDuty.value = Boolean(self.value?.properties.on_duty)
+    }
   },
   { immediate: true }
 )
@@ -211,6 +227,13 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             <span>{{ store.pickPlaceMode ? '取消选点' : '地图选点' }}</span>
           </AppleButton>
         </div>
+
+        <p
+          v-if="!dutyRegistered"
+          class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800"
+        >
+          当前账号尚未在数据库登记值班位置，请先点击“地图选点”并保存后方可参与在岗派单。
+        </p>
 
         <div
           class="tabular rounded-lg border border-pg-border bg-pg-subtle px-3 py-2 font-mono text-[11px] text-pg-ink-secondary"

@@ -4,6 +4,7 @@ import os
 import secrets
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
@@ -93,7 +94,23 @@ async def test_device_and_management(monkeypatch):
         r.raise_for_status()
         assert r.json() == {"inserted": 2}
         (await c.post("locations", headers=dev, json=point(22, 30.3002))).raise_for_status()
+        assert (await c.patch(f"trips/{bid}/1/end", headers=dev, json={"ended_at": at(22)})).status_code == 409
         (await c.patch(f"trips/{bid}/1/end", headers=dev, json={"ended_at": at(30)})).raise_for_status()
+        # Direct SQL verifies database enforcement independently of the API precheck.
+        async with container.repo.pool.connection() as conn, conn.transaction():
+            await conn.execute("SET LOCAL ROLE sw_ingest")
+            await conn.execute("SET LOCAL app.device_id = '810'")
+            await conn.execute("SELECT sw.ingest_binding(%s)", (bid,))
+            for sec, message in [(25, "已结束行程"), (30, "超出所属行程")]:
+                with pytest.raises(psycopg.errors.CheckViolation, match=message):
+                    async with conn.transaction():
+                        await conn.execute(
+                            """INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,geom,battery)
+                               VALUES (%s,1,%s,ST_SetSRID(ST_MakePoint(500000,3350000),4549),92)""",
+                            (bid, at(sec)),
+                        )
+            result = await conn.execute("UPDATE sw.trip SET ended_at=NULL WHERE binding_id=%s AND trip_id=1", (bid,))
+            assert result.rowcount == 0
         assert (await c.post("locations", headers=dev, json=point(32))).status_code == 409
         pulse = {"binding_id": bid, "recorded_at": at(20), "bpm": 78}
         assert (
@@ -101,6 +118,30 @@ async def test_device_and_management(monkeypatch):
         ).status_code == 422
         (await c.post("elders/20/heart-rate", headers=dev, json=pulse)).raise_for_status()
         assert (await c.get("elders/20/health-events", headers=family)).json()[0]["value"] == 78
+        # 无匹配走廊时，overview 与 tracks 均返回 in_corridor=None
+        ov_no_corr = (await c.get("elders/20/overview", headers=family)).json()
+        assert ov_no_corr["in_corridor"] is None
+        assert ov_no_corr["corridor_area_m2"] == 0.0
+        tr_no_corr = (await c.get("elders/20/tracks", headers=family)).json()
+        assert all(f["properties"]["in_corridor"] is None for f in tr_no_corr["points"]["features"])
+
+        # 管理员非演示总览不依赖演示接口，且不暴露个人坐标；未登记网格员返回 registered=False, on_duty=False
+        fleet = (await c.get("manage/elders-overview", headers=admin)).json()
+        row20 = next(x for x in fleet if x["elder_id"] == 20)
+        assert row20["bound"] is True and row20["device_id"] == 810 and row20["point"] is None
+        duty_unreg = (await c.get("manage/duty", headers=worker)).json()
+        assert duty_unreg == {"registered": False, "on_duty": False, "lon": None, "lat": None, "recorded_at": None}
+        (
+            await c.put("manage/duty", headers=worker, json={"lon": 120.13, "lat": 30.30, "on_duty": True})
+        ).raise_for_status()
+        duty_reg = (await c.get("manage/duty", headers=worker)).json()
+        assert duty_reg["registered"] is True and duty_reg["on_duty"] is True
+
+        # 行程时段不可重叠（ex_trip_no_overlap 排他约束）
+        assert (
+            await c.post("trips", headers=dev, json=dict(trip, trip_id=99, started_at=at(10)))
+        ).status_code == 409
+
         url = "elders/20/corridors"
         spec = {"route_name": "步行", "day_type": "daily", "start_time": "00:00", "end_time": "23:59:59"}
         r = await c.post(url, headers=family, json=spec)
@@ -110,6 +151,9 @@ async def test_device_and_management(monkeypatch):
         (await c.patch(f"{url}/{cid}", headers=owner, json={"route_name": "步行"})).raise_for_status()
         (await c.post(f"corridors/{cid}/rebuild", headers=family)).raise_for_status()
         assert (await c.get(url, headers=family)).json()[0]["area_m2"] > 0
+        # 正式无回放模式下 overview 返回真实并集走廊面积与在廊状态
+        ov_with_corr = (await c.get("elders/20/overview", headers=family)).json()
+        assert ov_with_corr["corridor_area_m2"] > 0 and ov_with_corr["in_corridor"] is True
         line = {"name": "路段", "geometry": {"type": "LineString", "coordinates": [[120.13, 30.3], [120.14, 30.31]]}}
         r = await c.post("manage/walkways", headers=admin, json=line)
         r.raise_for_status()

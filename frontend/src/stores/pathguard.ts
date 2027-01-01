@@ -24,7 +24,8 @@ import type {
   SimulationState,
   TracksResponse,
   UserPermissions,
-  WalkerSummaryItem
+  WalkerSummaryItem,
+  WorkerDutyState
 } from '@/types/api'
 
 export type BasemapId = 'local_light' | 'osm' | 'osm_hot' | 'esri_imagery'
@@ -111,13 +112,28 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const selectedElderId = ref<number>(2)
   const walkers = shallowRef<WalkerState[]>([])
   const walkersSummary = shallowRef<WalkerSummaryItem[]>([])
+  const workerDuty = ref<WorkerDutyState | null>(null)
   const totalHospitalCount = ref<number>(230)
   const showAll = ref(false)
   let fleetVersion = 0
   async function refreshWalkers() {
     const version = ++fleetVersion
-    if (dataMode.value !== 'postgres') return
-    if (currentRole.value !== 'family' && currentRole.value !== 'admin') return
+    if (currentRole.value === 'admin') {
+      try {
+        const [rows, summary] = await Promise.all([
+          dataMode.value === 'postgres' ? api.walkers().catch(() => [] as WalkerState[]) : Promise.resolve([] as WalkerState[]),
+          api.adminEldersOverview().catch(() => [] as WalkerSummaryItem[])
+        ])
+        if (version === fleetVersion) {
+          walkers.value = rows
+          walkersSummary.value = summary
+        }
+      } catch {
+        if (version === fleetVersion) walkers.value = []
+      }
+      return
+    }
+    if (dataMode.value !== 'postgres' || currentRole.value !== 'family') return
     try {
       const [rows, summary] = await Promise.all([
         api.walkers().catch(() => [] as WalkerState[]),
@@ -133,9 +149,11 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   }
 
   async function refreshWalkersSummary() {
+    const requested = session
     try {
-      const rows = await api.walkersSummary()
-      if (Array.isArray(rows)) walkersSummary.value = rows
+      const rows =
+        currentRole.value === 'admin' ? await api.adminEldersOverview() : await api.walkersSummary()
+      if (requested === session && Array.isArray(rows)) walkersSummary.value = rows
     } catch {
       // keep previous summary
     }
@@ -275,6 +293,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     highlightedCorridor.value = null
     drawing.value = []
     pickedCoord.value = null
+    workerDuty.value = null
     pickPlaceMode.value = false
     fleetVersion++
     walkers.value = []
@@ -769,7 +788,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
 
     await refreshDynamicData(true)
     if (session !== loadingSession) return
-    if (currentRole.value === 'admin' && dataMode.value === 'postgres') {
+    if (currentRole.value === 'admin') {
       void refreshWalkersSummary()
     }
     if (currentRole.value !== 'admin' && elders.value.length) {
@@ -867,11 +886,11 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       )
     }
 
-    // Alerts
-    if (personal)
+    // Alerts (elder/family by elderId, worker receives RLS-filtered invited/assigned summaries without coordinates)
+    if (personal || role === 'worker')
       requests.push(
         api
-          .alerts(elderId)
+          .alerts(role === 'worker' ? null : elderId)
           .then((list) => {
             if (version !== refreshVersion) return
             alerts.value = Array.isArray(list) ? list : []
@@ -908,6 +927,21 @@ export const usePathGuardStore = defineStore('pathguard', () => {
             }
           })
       )
+
+    if (role === 'worker' && (includeStaticOverview || workerDuty.value === null)) {
+      requests.push(
+        api
+          .workerDuty()
+          .then((res) => {
+            if (version !== refreshVersion) return
+            workerDuty.value = res
+          })
+          .catch(() => {
+            if (version !== refreshVersion) return
+            workerDuty.value = { registered: false, on_duty: false }
+          })
+      )
+    }
 
     // Only the two roles with track access request history. RLS remains authoritative.
     if (role === 'family' || role === 'elder')
@@ -1242,6 +1276,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     switchingScene,
     walkers,
     walkersSummary,
+    workerDuty,
     totalHospitalCount,
     refreshWalkers,
     refreshWalkersSummary,

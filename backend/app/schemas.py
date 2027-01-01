@@ -260,12 +260,49 @@ class ElderOverviewOut(BaseModel):
     elder: ElderSummaryOut
     latest_state: LatestStateOut | None = None
     habit_corridors: GeoJSONFeatureCollection
+    corridor_area_m2: float = 0.0
+    in_corridor: bool | None = None
+    in_circular_fence: bool | None = None
+    distance_to_corridor_m: float | None = None
+    distance_to_danger_m: float | None = None
+    distance_to_home_m: float | None = None
     circular_fence: CircularFenceOut | None
     familiar_places: GeoJSONFeatureCollection
     active_alert: AlertOut | None = None
     active_task: AssistTaskOut | None = None
     permissions: ElderPermissionsOut
     rescue: RescueStateOut = Field(default_factory=RescueStateOut)
+
+
+class AdminElderOverviewOut(BaseModel):
+    """管理员非演示/演示通用的老人与设备概览（正式模式不暴露个人轨迹与坐标）。"""
+
+    elder_id: int
+    name: str
+    community: str
+    device_id: int = 0
+    device_status: str = "unknown"
+    bound: bool = False
+    auto_assist_enabled: bool = False
+    status: SimulationStatus = "idle"
+    scenario: int = 0
+    current_index: int = 0
+    total_points: int = 1
+    sim_time: datetime | None = None
+    active_alert_level: int | None = None
+    offline: bool = False
+    rescue: RescueStateOut = Field(default_factory=RescueStateOut)
+    point: GeoJSONGeometry | None = None
+
+
+class WorkerDutyStateOut(BaseModel):
+    """网格员实际在库登记的值班与在岗状态。"""
+
+    registered: bool
+    on_duty: bool
+    lon: float | None = None
+    lat: float | None = None
+    recorded_at: datetime | None = None
 
 
 class TrackSummaryOut(BaseModel):

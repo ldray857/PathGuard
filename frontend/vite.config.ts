@@ -9,6 +9,30 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url))
     }
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('zrender')) {
+            return 'vendor-zrender'
+          }
+          if (id.includes('echarts') || id.includes('vue-echarts')) {
+            return 'vendor-echarts'
+          }
+          if (id.includes('leaflet')) {
+            return 'vendor-leaflet'
+          }
+          if (id.includes('reka-ui') || id.includes('lucide-vue-next') || id.includes('vue-sonner')) {
+            return 'vendor-ui'
+          }
+          if (id.includes('/vue/') || id.includes('/@vue/') || id.includes('pinia') || id.includes('@vueuse')) {
+            return 'vendor-vue'
+          }
+        }
+      }
+    }
+  },
   server: {
     host: '127.0.0.1',
     port: 3000,

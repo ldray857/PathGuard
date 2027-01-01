@@ -27,12 +27,18 @@ const emit = defineEmits<{
 
 const store = usePathGuardStore()
 
+// 使用 PostGIS v_elder_fence 的 ST_Union 面积，严禁对多条重叠走廊做简单求和
 const corridorAreaM2 = computed(() => {
+  if ((store.overview?.corridor_area_m2 ?? 0) > 0) {
+    return store.overview?.corridor_area_m2 ?? 0
+  }
+  if ((store.tracks?.summary?.corridor_area_m2 ?? 0) > 0) {
+    return store.tracks?.summary?.corridor_area_m2 ?? 0
+  }
   if (store.simState?.playback_enabled && (store.simState.corridor_area_m2 ?? 0) > 0) {
     return store.simState.corridor_area_m2 ?? 0
   }
-  const feats = store.overview?.habit_corridors?.features ?? []
-  return feats.reduce((sum, f) => sum + (Number(f.properties?.area_m2) || 0), 0)
+  return 0
 })
 
 const radius = computed(() => store.overview?.circular_fence?.radius_m)
@@ -98,11 +104,23 @@ const chartOption = computed(() => ({
   ]
 }))
 
-const distanceToCorridor = computed(() => store.simState?.distance_to_corridor_m ?? null)
-const distanceToDanger = computed(() => store.simState?.distance_to_danger_m ?? null)
-const distanceToHome = computed(() => store.simState?.distance_to_home_m ?? null)
-const inCorridor = computed(() => store.simState?.in_corridor ?? null)
-const inCircle = computed(() => store.simState?.in_circular_fence ?? null)
+const distanceToCorridor = computed(
+  () => store.overview?.distance_to_corridor_m ?? store.simState?.distance_to_corridor_m ?? null
+)
+const distanceToDanger = computed(
+  () => store.overview?.distance_to_danger_m ?? store.simState?.distance_to_danger_m ?? null
+)
+const distanceToHome = computed(
+  () => store.overview?.distance_to_home_m ?? store.simState?.distance_to_home_m ?? null
+)
+const inCorridor = computed(() =>
+  store.overview?.in_corridor !== undefined ? store.overview.in_corridor : (store.simState?.in_corridor ?? null)
+)
+const inCircle = computed(() =>
+  store.overview?.in_circular_fence !== undefined
+    ? store.overview.in_circular_fence
+    : (store.simState?.in_circular_fence ?? null)
+)
 
 const showComparisonValues = computed(
   () =>
@@ -197,7 +215,7 @@ function handleClose() {
         <StatusPill :tone="inCorridor == null ? 'neutral' : inCorridor ? 'zju' : 'warning'" dot>
           {{
             inCorridor == null
-              ? store.simState?.last_reported_at
+              ? store.overview?.latest_state?.last_valid_at || store.simState?.last_reported_at
                 ? '暂无适用走廊'
                 : '等待定位'
               : inCorridor

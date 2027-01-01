@@ -22,6 +22,7 @@ from app.repositories.postgres_repo import PostgresPathGuardRepository
 from app.schemas import (
     AccessScope,
     ActionMessageResponse,
+    AdminElderOverviewOut,
     AlertHistoryOut,
     AlertOut,
     AssistTaskOut,
@@ -49,6 +50,7 @@ from app.schemas import (
     SimulationStateOut,
     TaskFeedbackRequest,
     TracksResponse,
+    WorkerDutyStateOut,
 )
 from app.services.replay import PostgresReplay
 from app.services.simulator import TrajectorySimulator
@@ -627,15 +629,17 @@ def create_app() -> FastAPI:
             return items
 
         assert isinstance(repo, MockPathGuardRepository)
+        elders_by_id = {e.elder_id: e for e in await repo.list_elders(user)}
         for eid in sorted(allowed_ids):
             sim = container.simulators[eid]
             st = sim.get_state()
             latest = repo._build_latest_state_out()
+            elder_info = elders_by_id.get(eid)
             items.append(
                 DemoWalkerSummaryOut(
                     elder_id=eid,
-                    name="陈奶奶",
-                    community="拱墅区",
+                    name=elder_info.name if elder_info else f"老人 #{eid}",
+                    community=elder_info.community if elder_info else "",
                     status=st.status,
                     scenario=st.scenario,
                     current_index=st.current_index,
@@ -648,6 +652,60 @@ def create_app() -> FastAPI:
                 )
             )
         return items
+
+    if not isinstance(container.repo, PostgresPathGuardRepository):
+
+        @app.get("/api/manage/elders-overview", response_model=list[AdminElderOverviewOut], tags=["management"])
+        async def mock_admin_elders_overview(user: CurrentUserDep, repo: RepoDep) -> list[AdminElderOverviewOut]:
+            """Mock 模式下的管理员老人与设备概览。"""
+            if user.role != "admin":
+                raise HTTPException(status_code=403, detail="当前账号无此操作权限")
+            assert isinstance(repo, MockPathGuardRepository)
+            elders = await repo.list_elders(user)
+            out: list[AdminElderOverviewOut] = []
+            for e in elders:
+                sim = container.simulators.get(e.elder_id)
+                st = sim.get_state() if sim is not None else None
+                latest = repo._build_latest_state_out()
+                out.append(
+                    AdminElderOverviewOut(
+                        elder_id=e.elder_id,
+                        name=e.name,
+                        community=e.community,
+                        device_id=e.device_id,
+                        device_status=e.device_status,
+                        bound=e.device_id > 0,
+                        auto_assist_enabled=e.auto_assist_enabled,
+                        status=st.status if st is not None else "idle",
+                        scenario=st.scenario if st is not None else 0,
+                        current_index=st.current_index if st is not None else 0,
+                        total_points=st.total_points if st is not None else 1,
+                        sim_time=st.sim_time if st is not None else None,
+                        active_alert_level=st.active_alert_level if st is not None else None,
+                        offline=st.offline if st is not None else False,
+                        rescue=st.rescue if st is not None else RescueStateOut(),
+                        point=latest.geom if latest else None,
+                    )
+                )
+            return out
+
+        @app.get("/api/manage/duty", response_model=WorkerDutyStateOut, tags=["management"])
+        async def mock_worker_duty(user: CurrentUserDep, repo: RepoDep) -> WorkerDutyStateOut:
+            """Mock 模式下的网格员在岗登记状态查询。"""
+            if user.role != "worker":
+                raise HTTPException(status_code=403, detail="当前账号无此操作权限")
+            layers = await repo.get_map_layers(user)
+            self_feat = next((f for f in layers.workers.features if f.properties.get("user_id") == user.user_id), None)
+            if self_feat is None:
+                return WorkerDutyStateOut(registered=False, on_duty=False)
+            coords = self_feat.geometry.coordinates
+            return WorkerDutyStateOut(
+                registered=True,
+                on_duty=bool(self_feat.properties.get("on_duty", False)),
+                lon=float(coords[0]),
+                lat=float(coords[1]),
+                recorded_at=self_feat.properties.get("recorded_at"),
+            )
 
     @app.post("/api/simulation/demo-all", response_model=ActionMessageResponse, tags=["simulation"])
     async def control_demo_all(payload: DemoAllControlRequest, user: CurrentUserDep, repo: RepoDep) -> ActionMessageResponse:

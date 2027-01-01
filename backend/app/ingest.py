@@ -133,11 +133,11 @@ def ingestion(repo: PostgresPathGuardRepository, bus: SSEBroadcaster) -> APIRout
                 raise HTTPException(409, "行程不存在或已结束")
             await cur.execute(
                 """UPDATE sw.trip SET ended_at=%s WHERE binding_id=%s AND trip_id=%s AND started_at<%s
-                AND NOT EXISTS(SELECT FROM sw.location_log WHERE binding_id=%s AND trip_id=%s AND recorded_at>%s)""",
+                AND NOT EXISTS(SELECT FROM sw.location_log WHERE binding_id=%s AND trip_id=%s AND recorded_at>=%s)""",
                 (data.ended_at, binding_id, trip_id, data.ended_at, binding_id, trip_id, data.ended_at),
             )
             if not cur.rowcount:
-                raise HTTPException(409, "结束时间早于行程或定位记录")
+                raise HTTPException(409, "结束时间必须晚于行程开始及最后一次定位")
         return {"ok": True}
 
     @router.post("/locations", status_code=201)

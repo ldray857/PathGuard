@@ -20,7 +20,8 @@ import type {
   NearestHospitalsResponse,
   NearbyWorkersResponse,
   TracksResponse,
-  WalkerSummaryItem
+  WalkerSummaryItem,
+  WorkerDutyState
 } from '@/types/api'
 
 export class ApiError extends Error {
@@ -199,6 +200,8 @@ export interface WalkerState {
 export const api = {
   walkers: () => request<WalkerState[]>('/api/manage/walkers'),
   walkersSummary: () => request<WalkerSummaryItem[]>('/api/demo/walkers-summary'),
+  adminEldersOverview: () => request<WalkerSummaryItem[]>('/api/manage/elders-overview'),
+  workerDuty: () => request<WorkerDutyState>('/api/manage/duty'),
   simulationDemoAll: (payload: { action: 'start' | 'pause' | 'reset'; speed?: number; mixed?: boolean }) =>
     request<ActionMessageResponse<{ walkers?: Partial<WalkerSummaryItem>[] }>>('/api/simulation/demo-all', {
       method: 'POST',
