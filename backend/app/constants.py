@@ -70,10 +70,10 @@ VALID_DAY_TYPES = frozenset({"daily", "weekday", "weekend"})
 TASK_CANDIDATE_COUNT = 2
 
 # 周边网格员动态查询与救援演示参数（网格员日常巡逻与单独赶往按电动车速度，护送回家保持步行）
+# 所有倍速（1x/5x/15x/30x/60x 等）均严格按 1s 墙钟 = S 秒模拟时间推进，不设上限封顶
 NEARBY_REFRESH_SECONDS = 1
 DEFAULT_NEARBY_RADIUS_M = 5000.0
 WORKER_APPROACH_SPEED_MPS = 6.8
 ESCORT_WALK_SPEED_MPS = 1.2
 TAXI_SPEED_MPS = 9.0
-WORKER_TICK_MAX_MULTIPLIER = 3.0
 RESCUE_ARRIVE_RADIUS_M = 35.0

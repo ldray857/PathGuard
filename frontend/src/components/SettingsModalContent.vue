@@ -6,6 +6,13 @@ import AppleSwitch from '@/components/ui/AppleSwitch.vue'
 const store = usePathGuardStore()
 const prefs = usePreferencesStore()
 
+function selectPlaybackSpeed(spd: number) {
+  prefs.playbackSpeed = spd
+  if (store.simState?.status === 'running' || store.simState?.status === 'playing') {
+    void store.controlSim('resume', { speed: spd })
+  }
+}
+
 const basemaps: Array<{ id: BasemapId; name: string; desc: string }> = [
   { id: 'local_light', name: '本地路网', desc: '离线多尺度杭州矢量底图，加载快无依赖。' },
   { id: 'osm', name: '标准地图', desc: 'OpenStreetMap 在线标准瓦片。' },
@@ -107,7 +114,7 @@ const basemaps: Array<{ id: BasemapId; name: string; desc: string }> = [
                   : 'text-pg-ink-secondary hover:text-pg-ink'
               "
               :aria-pressed="prefs.playbackSpeed === spd"
-              @click="prefs.playbackSpeed = spd"
+              @click="selectPlaybackSpeed(spd)"
             >
               {{ spd }}×
             </button>

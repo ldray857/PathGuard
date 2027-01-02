@@ -432,7 +432,7 @@ class RescueStateMachine:
         if not self.moving:
             return None, None, False
         if self.phase == "waiting_worker":
-            step_m = WORKER_APPROACH_SPEED_MPS * max(1.0, step_seconds)
+            step_m = WORKER_APPROACH_SPEED_MPS * max(0.0, step_seconds)
             new_w, tail, _rem, arrived = advance_along_polyline(self.approach_route, step_m)
             self.worker_xy = new_w
             self.approach_route = tail
@@ -451,7 +451,7 @@ class RescueStateMachine:
             return None, self.worker_xy, False
 
         if self.phase == "escorting_home":
-            step_m = ESCORT_WALK_SPEED_MPS * max(1.0, step_seconds)
+            step_m = ESCORT_WALK_SPEED_MPS * max(0.0, step_seconds)
             new_pt, tail, _rem, arrived = advance_along_polyline(self.transport_route, step_m)
             self.elder_xy = new_pt
             self.worker_xy = new_pt
@@ -467,7 +467,7 @@ class RescueStateMachine:
             return self.elder_xy, self.worker_xy, False
 
         if self.phase == "taxi_to_hospital":
-            step_m = TAXI_SPEED_MPS * max(1.0, step_seconds)
+            step_m = TAXI_SPEED_MPS * max(0.0, step_seconds)
             new_pt, tail, _rem, arrived = advance_along_polyline(self.transport_route, step_m)
             self.elder_xy = new_pt
             self.worker_xy = new_pt

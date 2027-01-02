@@ -142,6 +142,7 @@ const workerAnimTargets = new Map<number, { from: [number, number]; to: [number,
 let workerAnimRaf = 0
 let lastSimTimeMs: number | null = null
 let workerSnapPending = false
+let rescueSnapPending = false
 let elderMarker: L.Marker | null = null
 let elderMarkerColor = ''
 let elderMarkerTooltip = ''
@@ -654,6 +655,12 @@ function syncNearbyWorkers() {
     workerAnimTargets.clear()
   }
 
+  const activeSpeed = Math.max(1, store.simState?.speed ?? 1)
+  const isPlaying =
+    store.simState?.status === 'running' || store.simState?.status === 'playing'
+  // 最高巡逻/骑行速度约 7 m/s，留足余量使 1×–60× 正常播放平滑插值，seek 仍瞬移
+  const maxSmoothMoveM = isPlaying ? Math.max(60, activeSpeed * 12) : 60
+
   for (const w of list) {
     const isAssigned = Boolean(w.assigned || (r?.worker_id != null && r.worker_id === w.user_id))
     // 送医（同乘出租车）与护送回家（同行步行）阶段隐藏已汇合网格员的独立图标，避免双图标叠压或错位
@@ -682,14 +689,14 @@ function syncNearbyWorkers() {
       existing.setTooltipContent(tooltipText)
       existing.setPopupContent(popupHtml)
       const moved = haversineMeters(cur.lat, cur.lng, targetLL[0], targetLL[1])
-      if (!shouldSnap && moved > 0.3 && moved < 60) {
+      if (!shouldSnap && moved > 0.3 && moved < maxSmoothMoveM) {
         workerAnimTargets.set(w.user_id, {
           from: [cur.lat, cur.lng],
           to: targetLL,
           start: performance.now()
         })
         if (!workerAnimRaf) workerAnimRaf = requestAnimationFrame(stepWorkerAnimations)
-      } else if (shouldSnap || moved >= 60) {
+      } else if (shouldSnap || moved >= maxSmoothMoveM) {
         workerAnimTargets.delete(w.user_id)
         existing.setLatLng(targetLL)
       }
@@ -941,10 +948,17 @@ function syncRescueRoute() {
         }
         const cur = rescueCarMarker.getLatLng()
         const moved = haversineMeters(cur.lat, cur.lng, carPos[0], carPos[1])
-        if (moved > 0.3 && moved < 120) {
+        const activeSpeed = Math.max(1, store.simState?.speed ?? 1)
+        const isPlaying =
+          store.simState?.status === 'running' || store.simState?.status === 'playing'
+        // 出租车物理速度 9 m/s，高倍速下按倍速放宽平滑阈值，seek/暂停突变时瞬移
+        const maxSmoothCarM = isPlaying ? Math.max(120, activeSpeed * 15) : 120
+        const snapCar = rescueSnapPending
+        rescueSnapPending = false
+        if (!snapCar && moved > 0.3 && moved < maxSmoothCarM) {
           rescueCarTarget = { from: [cur.lat, cur.lng], to: carPos, start: performance.now() }
           if (!rescueCarRaf) rescueCarRaf = requestAnimationFrame(stepRescueCar)
-        } else if (moved >= 120) {
+        } else if (snapCar || moved >= maxSmoothCarM) {
           if (rescueCarRaf) {
             cancelAnimationFrame(rescueCarRaf)
             rescueCarRaf = 0
@@ -959,6 +973,7 @@ function syncRescueRoute() {
     rescueCarMarker = null
     rescueCarTooltip = ''
     rescueCarTarget = null
+    rescueSnapPending = false
     if (rescueCarRaf) {
       cancelAnimationFrame(rescueCarRaf)
       rescueCarRaf = 0
@@ -1882,8 +1897,16 @@ watch(
       lastSimTimeMs = null
       return
     }
-    if (lastSimTimeMs !== null && Math.abs(ms - lastSimTimeMs) > 15_000) {
-      workerSnapPending = true
+    if (lastSimTimeMs !== null) {
+      const activeSpeed = Math.max(1, store.simState?.speed ?? 1)
+      const isPlaying =
+        store.simState?.status === 'running' || store.simState?.status === 'playing'
+      const deltaMs = ms - lastSimTimeMs
+      const maxPlaybackDeltaMs = Math.max(15_000, activeSpeed * 2_500)
+      if (!isPlaying || deltaMs < 0 || deltaMs > maxPlaybackDeltaMs) {
+        workerSnapPending = true
+        rescueSnapPending = true
+      }
     }
     lastSimTimeMs = ms
   }

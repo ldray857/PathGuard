@@ -1081,7 +1081,7 @@ class MockPathGuardRepository:
             "speed": speed,
             "current_index": max(0, current_index),
             "total_points": len(self._trajectory),
-            "sim_time": self._current_sim_time,
+            "sim_time": self._current_sim_time or self._trajectory[0].recorded_at,
             "offline": self._disconnected,
             "last_reported_at": self._latest_state.last_reported_at,
             "in_corridor": last_log.in_corridor if last_log is not None else None,
@@ -1680,7 +1680,7 @@ class MockPathGuardRepository:
         skip = set(skip_user_ids or [])
         start_ts = datetime.combine(date.fromisoformat(SIM_DATE_STR), SIM_START_TIME, tzinfo=BEIJING_TZ)
         target_ts = sim_time or start_ts
-        offset_s = max(0.0, min(7200.0, (target_ts - start_ts).total_seconds()))
+        offset_s = max(0.0, min(86400.0, (target_ts - start_ts).total_seconds()))
         for uid, wloc in self._worker_locations.items():
             if not wloc.on_duty or uid in skip:
                 continue

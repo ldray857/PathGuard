@@ -7,9 +7,10 @@
 
 import asyncio
 import logging
+import time as monotonic_time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from fastapi import HTTPException
@@ -17,10 +18,11 @@ from fastapi import HTTPException
 from app.constants import (
     BEIJING_TZ,
     DEMO_ELDER_ID,
+    SIM_DATE_STR,
     SIM_DEFAULT_SPEED,
     SIM_INTERVAL_SECONDS,
+    SIM_START_TIME,
     SIM_TOTAL_POINTS,
-    WORKER_TICK_MAX_MULTIPLIER,
 )
 from app.repositories.mock_repo import MockPathGuardRepository
 from app.schemas import RescueStateOut, SimulationControlRequest, SimulationInjectRequest, SimulationStateOut
@@ -29,12 +31,16 @@ from app.services.rescue import RescueStateMachine
 from app.sse import SSEBroadcaster
 
 
+def _default_sim_start() -> datetime:
+    return datetime.combine(date.fromisoformat(SIM_DATE_STR), SIM_START_TIME, tzinfo=BEIJING_TZ)
+
+
 def _parse_sim_time(raw: object) -> datetime:
     if isinstance(raw, datetime):
         return raw
     if isinstance(raw, str):
         return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    return datetime.now(BEIJING_TZ)
+    return _default_sim_start()
 
 
 class TrajectorySimulator:
@@ -58,7 +64,61 @@ class TrajectorySimulator:
         self._current_index = -1
         self._task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
+        self._wake_event: asyncio.Event | None = None
+        self._last_wall: float | None = None
+        self._last_clock_push_wall: float = 0.0
+        self._sim_accum_s: float = 0.0
+        self._rescue_pending_s: float = 0.0
         self.rescue = RescueStateMachine()
+
+    def _clear_clock(self) -> None:
+        self._last_wall = None
+        self._last_clock_push_wall = 0.0
+        self._sim_accum_s = 0.0
+        self._rescue_pending_s = 0.0
+
+    def _notify_loop(self) -> None:
+        if self._wake_event is not None:
+            self._wake_event.set()
+
+    def _raw_base_sim_time(self) -> datetime:
+        raw: object = (
+            self._repo.snapshot.get("sim_time")
+            if isinstance(self._repo, PostgresReplay)
+            else self._repo.get_simulation_snapshot(self._status, self._speed, self._current_index).get("sim_time")
+        )
+        return _parse_sim_time(raw)
+
+    def effective_sim_time(self) -> datetime:
+        """返回包含墙钟累积偏移的精确连续模拟时间（保证所有倍速与网格员严格同步）。"""
+        base = self._raw_base_sim_time()
+        if self.rescue.overrides_route:
+            return base
+        accum = self._sim_accum_s
+        if self._status == "running" and not self._repo.disconnected and self._last_wall is not None:
+            elapsed = max(0.0, monotonic_time.monotonic() - self._last_wall)
+            accum += elapsed * max(0.5, self._speed)
+        if accum <= 0.0:
+            return base
+        max_advance = max(0.0, (self.total - 1 - max(0, self._current_index)) * float(SIM_INTERVAL_SECONDS))
+        return base + timedelta(seconds=min(accum, max_advance))
+
+    def _accrue_wall_time(self, now_wall: float | None = None) -> float:
+        """按当前倍速结算自 _last_wall 以来流逝的墙钟时间至模拟秒累积器，返回本次新增模拟秒。"""
+        now = monotonic_time.monotonic() if now_wall is None else now_wall
+        if self._last_wall is None:
+            self._last_wall = now
+            return 0.0
+        elapsed = max(0.0, now - self._last_wall)
+        self._last_wall = now
+        if self._repo.disconnected and not self.rescue.overrides_route:
+            return 0.0
+        delta_sim = elapsed * max(0.5, self._speed)
+        if self.rescue.overrides_route:
+            self._rescue_pending_s += delta_sim
+        else:
+            self._sim_accum_s += delta_sim
+        return delta_sim
 
     async def _sync_workers_to_current_time(self) -> None:
         """拖动时间条/单步/重置/切换场景时同步该城区网格员至对应 sim_time 并立即广播。"""
@@ -66,7 +126,7 @@ class TrajectorySimulator:
             return
         state = self.get_state()
         skip = [self.rescue.worker_id] if (self.rescue.active and self.rescue.worker_id is not None) else []
-        await self._sync_workers_cb(state.elder_id, state.sim_time, skip)
+        await self._sync_workers_cb(state.elder_id, self.effective_sim_time(), skip)
 
     @property
     def is_running(self) -> bool:
@@ -102,6 +162,7 @@ class TrajectorySimulator:
 
     async def _reset(self) -> None:
         self.rescue.reset()
+        self._clear_clock()
         if isinstance(self._repo, PostgresReplay):
             await self._repo.move(-1, rebuild=True)
         else:
@@ -109,25 +170,29 @@ class TrajectorySimulator:
         self._current_index = -1
 
     def get_state(self) -> SimulationStateOut:
-        """返回当前仿真状态快照（含实时救援进度）。"""
+        """返回当前仿真状态快照（含实时救援进度与精确连续 sim_time）。"""
         rescue_out = self.rescue.to_schema()
+        eff_time = self.effective_sim_time() if self._current_index >= 0 else None
         if isinstance(self._repo, PostgresReplay):
-            return SimulationStateOut.model_validate(
-                {
-                    **self._repo.snapshot,
-                    "total_points": self.total,
-                    "current_index": max(0, self._current_index),
-                    "status": self._status,
-                    "speed": self._speed,
-                    "rescue": rescue_out,
-                }
-            )
+            data = {
+                **self._repo.snapshot,
+                "total_points": self.total,
+                "current_index": max(0, self._current_index),
+                "status": self._status,
+                "speed": self._speed,
+                "rescue": rescue_out,
+            }
+            if eff_time is not None and not self.rescue.overrides_route:
+                data["sim_time"] = eff_time
+            return SimulationStateOut.model_validate(data)
         snap = self._repo.get_simulation_snapshot(
             status=self._status,
             speed=self._speed,
             current_index=self._current_index,
         )
         snap["rescue"] = rescue_out
+        if eff_time is not None and not self.rescue.overrides_route:
+            snap["sim_time"] = eff_time
         return SimulationStateOut.model_validate(snap)
 
     async def _broadcast_tick(self, alert_id: int | None = None, task_id: int | None = None) -> None:
@@ -186,12 +251,13 @@ class TrajectorySimulator:
         """环境网格员位置由 main.py 的 1 Hz 后台调度器统一推进，避免高倍速回放时跳变。"""
         return
 
-    async def _ingest_index(self, idx: int) -> None:
+    async def _ingest_index(self, idx: int, *, broadcast: bool = True) -> tuple[int | None, int | None]:
         await self._tick_ambient_workers()
         if isinstance(self._repo, PostgresReplay):
             self._current_index = await self._repo.move(idx)
-            await self._broadcast_tick()
-            return
+            if broadcast:
+                await self._broadcast_tick()
+            return None, None
         pt = self._repo.trajectory[idx]
         outcome = await self._repo.ingest_location(
             point=pt.point,
@@ -200,17 +266,15 @@ class TrajectorySimulator:
             is_demo_index=idx,
         )
         self._current_index = idx
-        await self._broadcast_tick(outcome.alert_changed_id, outcome.task_changed_id)
+        if broadcast:
+            await self._broadcast_tick(outcome.alert_changed_id, outcome.task_changed_id)
+        return outcome.alert_changed_id, outcome.task_changed_id
 
     async def _advance_rescue_step(self, step_seconds: float | None = None) -> bool:
         """推进一次救援状态机；若仍在进行中返回 True，若已抵达终点返回 False。"""
-        dt = float(SIM_INTERVAL_SECONDS) if step_seconds is None else max(1.0, step_seconds)
+        dt = float(SIM_INTERVAL_SECONDS) if step_seconds is None else max(0.0, step_seconds)
         await self._tick_ambient_workers()
-        now_sim = _parse_sim_time(
-            self._repo.snapshot.get("sim_time")
-            if isinstance(self._repo, PostgresReplay)
-            else self._repo.get_simulation_snapshot(self._status, self._speed, self._current_index).get("sim_time")
-        )
+        now_sim = self._raw_base_sim_time()
         elder_xy, worker_xy, _changed = self.rescue.advance(dt, now_sim)
         new_ts: datetime | None = None
         if isinstance(self._repo, PostgresReplay):
@@ -255,6 +319,8 @@ class TrajectorySimulator:
             approach_route=ctx.get("approach_route"),
             transport_route=ctx.get("transport_route"),
         )
+        self._sim_accum_s = 0.0
+        self._rescue_pending_s = 0.0
         return True
 
     async def stop_rescue(self) -> None:
@@ -264,6 +330,7 @@ class TrajectorySimulator:
                 return
             await self._stop_task()
             self.rescue.reset()
+            self._clear_clock()
             await self._broadcast_status()
 
     async def start_rescue(
@@ -279,50 +346,120 @@ class TrajectorySimulator:
             if started and auto_run:
                 await self._stop_task()
                 self._status = "running"
+                self._last_wall = monotonic_time.monotonic()
                 await self._broadcast_status()
                 self._task = asyncio.create_task(self._run_loop())
             elif started:
                 await self._broadcast_status()
             return self.get_state()
 
+    async def _sleep_interruptible(self, timeout_s: float) -> None:
+        wake = self._wake_event
+        if wake is None:
+            await asyncio.sleep(timeout_s)
+            return
+        wake.clear()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(wake.wait(), timeout=timeout_s)
+
     async def _run_loop(self) -> None:
+        self._wake_event = asyncio.Event()
         try:
+            if self._last_wall is None:
+                self._last_wall = monotonic_time.monotonic()
             while self._status == "running":
                 if self._repo.disconnected and not self.rescue.overrides_route:
-                    await asyncio.sleep(0.25)
+                    self._last_wall = monotonic_time.monotonic()
+                    await self._sleep_interruptible(0.25)
                     continue
                 if not self.rescue.overrides_route and self._current_index + 1 >= self.total:
                     self._status = "finished"
+                    self._clear_clock()
                     await self._broadcast_status()
                     break
                 if self.rescue.overrides_route:
-                    # 救援阶段固定 1 Hz 推进并限制最大时间加速比为 3×，避免高倍速（30×/60×）下出现狂飙/瞬移
-                    await asyncio.sleep(1.0)
-                    rescue_step_s = 1.0 * min(max(1.0, self._speed), WORKER_TICK_MAX_MULTIPLIER)
+                    # 救援阶段按 1 Hz 节拍推送，且严格按当前倍速 S * elapsed_wall 推进（无 3× 封顶）
+                    await self._sleep_interruptible(1.0)
                     async with self._lock:
                         if self._status != "running":
                             break
+                        if not self.rescue.overrides_route:
+                            continue
+                        self._accrue_wall_time()
+                        rescue_step_s = self._rescue_pending_s
+                        self._rescue_pending_s = 0.0
+                        if rescue_step_s <= 0.0:
+                            continue
                         still_moving = await self._advance_rescue_step(rescue_step_s)
                         if not still_moving:
                             self._status = "paused"
+                            self._last_wall = None
                             await self._broadcast_status()
                             break
                     continue
-                sleep_s = max(0.05, SIM_INTERVAL_SECONDS / max(0.5, self._speed))
-                await asyncio.sleep(sleep_s)
+
+                # 正常轨迹回放：精确墙钟累积驱动，任何倍速均保证 1s 墙钟 = S 秒模拟时间且不漏采样点
+                remaining_to_point = max(0.0, float(SIM_INTERVAL_SECONDS) - self._sim_accum_s)
+                wait_s = min(0.25, max(0.05, remaining_to_point / max(0.5, self._speed)))
+                await self._sleep_interruptible(wait_s)
                 async with self._lock:
                     if self._status != "running":
                         break
-                    if self.rescue.overrides_route:
+                    if self.rescue.overrides_route or self._repo.disconnected:
                         continue
-                    if not self._repo.disconnected:
-                        await self._ingest_index(self._current_index + 1)
+                    self._accrue_wall_time()
+                    steps = int(self._sim_accum_s // float(SIM_INTERVAL_SECONDS))
+                    if steps > 0:
+                        self._sim_accum_s -= steps * float(SIM_INTERVAL_SECONDS)
+                        target_idx = min(self.total - 1, self._current_index + steps)
+                        last_alert_id: int | None = None
+                        last_task_id: int | None = None
+                        emitted_alert_id: int | None = None
+                        emitted_task_id: int | None = None
+                        for idx in range(self._current_index + 1, target_idx + 1):
+                            is_last = idx == target_idx
+                            aid, tid = await self._ingest_index(idx, broadcast=is_last)
+                            if aid is not None:
+                                last_alert_id = aid
+                                if is_last:
+                                    emitted_alert_id = aid
+                            if tid is not None:
+                                last_task_id = tid
+                                if is_last:
+                                    emitted_task_id = tid
+                        self._last_clock_push_wall = monotonic_time.monotonic()
+                        if isinstance(self._repo, MockPathGuardRepository):
+                            repo = self._repo
+                            if last_alert_id is not None and last_alert_id != emitted_alert_id:
+                                await self._broadcaster.publish_per_user(
+                                    "alert",
+                                    lambda uid, _r=repo, _aid=last_alert_id: _r.build_sse_alert_payload(uid, _aid),
+                                )
+                            if last_task_id is not None and last_task_id != emitted_task_id:
+                                await self._broadcaster.publish_per_user(
+                                    "task",
+                                    lambda uid, _r=repo, _tid=last_task_id: _r.build_sse_task_payload(uid, _tid),
+                                )
+                        if self._current_index >= self.total - 1:
+                            self._status = "finished"
+                            self._clear_clock()
+                            await self._broadcast_status()
+                            break
+                    else:
+                        # 1x / 5x 尚未凑满 10s 采样点期间，按 1 Hz 广播连续 sim_time，避免界面时钟长时间静止
+                        now_push = monotonic_time.monotonic()
+                        if now_push - self._last_clock_push_wall >= 0.95:
+                            self._last_clock_push_wall = now_push
+                            await self._broadcast_status()
         except asyncio.CancelledError:
             pass
         except Exception:
             logging.getLogger(__name__).exception("轨迹回放中断")
             self._status = "paused"
+            self._last_wall = None
             await self._broadcast_status()
+        finally:
+            self._wake_event = None
 
     async def _stop_task(self) -> None:
         if self._task is not None and not self._task.done():
@@ -332,12 +469,18 @@ class TrajectorySimulator:
         self._task = None
         if self._status == "running":
             self._status = "paused"
+        self._last_wall = None
 
     async def control(self, req: SimulationControlRequest) -> SimulationStateOut:
         """执行仿真控制命令：start/pause/resume/reset/step/seek/scene。"""
         async with self._lock:
             if self._repo.disconnected and not self.rescue.overrides_route and req.action in ("step", "start", "resume"):
                 raise HTTPException(status_code=409, detail="手表已离线，请先恢复连接")
+
+            # 若播放中动态切换倍速，先按旧倍速结算已流逝时间，保证模拟时间严格连续不回跳
+            speed_changed = req.speed is not None and req.speed != self._speed
+            if speed_changed and self._status == "running":
+                self._accrue_wall_time()
             if req.speed is not None:
                 self._speed = req.speed
 
@@ -346,6 +489,7 @@ class TrajectorySimulator:
                     raise HTTPException(422, "此模式不支持所选场景")
                 await self._stop_task()
                 self.rescue.reset()
+                self._clear_clock()
                 self._current_index = await self._repo.select_scene(req.elder_id, req.scenario)
                 self._status = "paused"
                 await self._sync_workers_to_current_time()
@@ -362,6 +506,7 @@ class TrajectorySimulator:
 
             if req.action == "pause":
                 if self._status == "running":
+                    self._accrue_wall_time()
                     self._status = "paused"
                     await self._stop_task()
                     await self._broadcast_status()
@@ -371,6 +516,7 @@ class TrajectorySimulator:
                 await self._stop_task()
                 if self.rescue.moving:
                     self._status = "running"
+                    self._last_wall = monotonic_time.monotonic()
                     await self._broadcast_status()
                     self._task = asyncio.create_task(self._run_loop())
                     return self.get_state()
@@ -379,15 +525,23 @@ class TrajectorySimulator:
                 self._status = "running"
                 if self._current_index < 0:
                     await self._ingest_index(0)
+                self._last_wall = monotonic_time.monotonic()
                 await self._broadcast_status()
                 self._task = asyncio.create_task(self._run_loop())
                 return self.get_state()
 
             if req.action == "resume":
+                if self._status == "running":
+                    if speed_changed:
+                        self._last_wall = monotonic_time.monotonic()
+                        await self._broadcast_status()
+                        self._notify_loop()
+                    return self.get_state()
                 if self._status == "paused":
                     if self.rescue.overrides_route and not self.rescue.moving:
                         return self.get_state()
                     self._status = "running"
+                    self._last_wall = monotonic_time.monotonic()
                     await self._broadcast_status()
                     self._task = asyncio.create_task(self._run_loop())
                 return self.get_state()
@@ -400,6 +554,7 @@ class TrajectorySimulator:
                     self._status = "paused"
                     await self._broadcast_status()
                     return self.get_state()
+                self._clear_clock()
                 next_idx = min(self.total - 1, self._current_index + 1)
                 if next_idx > self._current_index:
                     await self._ingest_index(next_idx)
@@ -412,6 +567,7 @@ class TrajectorySimulator:
                 target = 0 if req.index is None else max(0, min(self.total - 1, req.index))
                 await self._stop_task()
                 self.rescue.reset()
+                self._clear_clock()
                 if isinstance(self._repo, PostgresReplay):
                     self._current_index = await self._repo.move(target, rebuild=True)
                     self._status = "finished" if target == self.total - 1 else "paused"
@@ -456,6 +612,7 @@ class TrajectorySimulator:
                     if started:
                         await self._stop_task()
                         self._status = "running"
+                        self._last_wall = monotonic_time.monotonic()
                         self._task = asyncio.create_task(self._run_loop())
                     elif self._status == "idle":
                         self._status = "paused"
@@ -470,6 +627,7 @@ class TrajectorySimulator:
                     if started:
                         await self._stop_task()
                         self._status = "running"
+                        self._last_wall = monotonic_time.monotonic()
                         self._task = asyncio.create_task(self._run_loop())
                     elif self._status == "idle":
                         self._status = "paused"
@@ -503,6 +661,7 @@ class TrajectorySimulator:
                 if started:
                     await self._stop_task()
                     self._status = "running"
+                    self._last_wall = monotonic_time.monotonic()
                     self._task = asyncio.create_task(self._run_loop())
                 await self._broadcast_tick(info.get("alert_id"), info.get("task_id"))
                 return "已发起普通求助，网格员骑电动车赶往汇合后护送回家", self.get_state()
@@ -540,6 +699,7 @@ class TrajectorySimulator:
                 if started:
                     await self._stop_task()
                     self._status = "running"
+                    self._last_wall = monotonic_time.monotonic()
                     self._task = asyncio.create_task(self._run_loop())
                 await self._broadcast_tick(alert.alert_id, alert.task_id)
                 dest = self.rescue.destination_name or "最近医院"

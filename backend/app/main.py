@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.auth import resolve_current_user, resolve_stream_user, session_active
 from app.auth import router as auth_router
 from app.config import get_settings
-from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS, WORKER_TICK_MAX_MULTIPLIER
+from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS
 from app.ingest import ingestion, monitor
 from app.operations import operations
 from app.repositories.base import PathGuardRepository
@@ -217,21 +217,18 @@ def create_app() -> FastAPI:
                 if isinstance(container.repo, PostgresPathGuardRepository):
                     if not container.settings.demo_replay:
                         continue
-                    # 平时巡逻与救援统一按 1 Hz 推进并封顶 3× 时间加速比，确保电动车巡逻节奏清晰且不瞬移
-                    step_groups: dict[float, list[int]] = {}
+                    # 所有倍速严格对齐老人连续 sim_time，直接按确定性时间轴同步巡逻网格员位置（无 3× 封顶、零漂移）
                     for eid in sorted(running_elders):
-                        sim_speed = container.simulators[eid].speed
-                        step_s = 1.0 * min(max(1.0, sim_speed), WORKER_TICK_MAX_MULTIPLIER)
-                        step_groups.setdefault(step_s, []).append(eid)
-                    for step_s, group_eids in step_groups.items():
-                        await container.repo.tick_demo_workers(
-                            step_s, skip_ids, elder_ids=group_eids
+                        sim = container.simulators[eid]
+                        await container.repo.sync_demo_workers_to_time(
+                            eid, sim.effective_sim_time(), skip_ids
                         )
                 elif isinstance(container.repo, MockPathGuardRepository):
                     mock_sim = container.simulators.get(DEMO_ELDER_ID)
-                    mock_speed = mock_sim.speed if mock_sim is not None else 1.0
-                    mock_step_s = 1.0 * min(max(1.0, mock_speed), WORKER_TICK_MAX_MULTIPLIER)
-                    container.repo.tick_workers(mock_step_s, skip_user_ids=skip_ids)
+                    if mock_sim is not None:
+                        container.repo.sync_workers_to_time(
+                            mock_sim.effective_sim_time(), skip_ids
+                        )
                 else:
                     continue
                 for eid in running_elders:

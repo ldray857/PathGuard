@@ -1494,7 +1494,7 @@ class PostgresPathGuardRepository:
             return False
         start_ts = datetime.combine(date.fromisoformat(SIM_DATE_STR), SIM_START_TIME, tzinfo=BEIJING_TZ)
         target_ts = sim_time or start_ts
-        offset_s = max(0.0, min(7200.0, (target_ts - start_ts).total_seconds()))
+        offset_s = max(0.0, min(86400.0, (target_ts - start_ts).total_seconds()))
         try:
             chains = await self._ensure_patrol_chains(elder_id)
             if not chains:

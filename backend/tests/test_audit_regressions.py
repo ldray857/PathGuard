@@ -207,7 +207,7 @@ async def test_admin_elders_overview_and_worker_duty_endpoints(async_client: Asy
 
 
 def test_worker_ebike_speeds_and_rescue_step(mock_repo: MockPathGuardRepository):
-    """验证网格员电动车赶往/巡逻速度提升，且护送步行与打车送医保持合理速度。"""
+    """验证网格员电动车赶往/巡逻速度提升，且护送步行与打车送医保持合理速度、无 3x 封顶。"""
     from datetime import datetime
 
     from app.constants import (
@@ -215,14 +215,12 @@ def test_worker_ebike_speeds_and_rescue_step(mock_repo: MockPathGuardRepository)
         ESCORT_WALK_SPEED_MPS,
         TAXI_SPEED_MPS,
         WORKER_APPROACH_SPEED_MPS,
-        WORKER_TICK_MAX_MULTIPLIER,
     )
     from app.services.rescue import RescueStateMachine
 
     assert 6.5 <= WORKER_APPROACH_SPEED_MPS <= 7.0
     assert ESCORT_WALK_SPEED_MPS == 1.2
     assert TAXI_SPEED_MPS == 9.0
-    assert WORKER_TICK_MAX_MULTIPLIER == 3.0
 
     on_duty_speeds = [w.speed_mps for w in mock_repo._worker_locations.values() if w.on_duty]
     off_duty_speeds = [w.speed_mps for w in mock_repo._worker_locations.values() if not w.on_duty]
@@ -247,15 +245,63 @@ def test_worker_ebike_speeds_and_rescue_step(mock_repo: MockPathGuardRepository)
     assert "骑电动车赶往" in (sm.message or "")
     rem_before = sm.to_schema().remaining_m
     assert rem_before == 500.0
-    sm.advance(3.0, ts)
+    sm.advance(60.0, ts)
     rem_after = sm.to_schema().remaining_m
-    assert rem_after == pytest.approx(500.0 - WORKER_APPROACH_SPEED_MPS * 3.0, abs=0.1)
+    assert rem_after == pytest.approx(500.0 - WORKER_APPROACH_SPEED_MPS * 60.0, abs=0.1)
 
     sm.phase = "escorting_home"
-    sm.advance(3.0, ts)
-    assert sm.to_schema().remaining_m == pytest.approx(500.0 - ESCORT_WALK_SPEED_MPS * 3.0, abs=0.1)
+    sm.advance(60.0, ts)
+    assert sm.to_schema().remaining_m == pytest.approx(500.0 - ESCORT_WALK_SPEED_MPS * 60.0, abs=0.1)
 
     sm.phase = "taxi_to_hospital"
     sm.transport_route = [(500.0, 0.0), (1500.0, 0.0)]
-    sm.advance(3.0, ts)
-    assert sm.to_schema().remaining_m == pytest.approx(1000.0 - TAXI_SPEED_MPS * 3.0, abs=0.1)
+    sm.advance(60.0, ts)
+    assert sm.to_schema().remaining_m == pytest.approx(1000.0 - TAXI_SPEED_MPS * 60.0, abs=0.1)
+
+    # < 1.0s 小步长也应精确推进（不再强行放大为 1.0s）
+    sm.phase = "waiting_worker"
+    sm.approach_route = [(0.0, 0.0), (500.0, 0.0)]
+    sm.advance(0.5, ts)
+    assert sm.to_schema().remaining_m == pytest.approx(500.0 - WORKER_APPROACH_SPEED_MPS * 0.5, abs=0.1)
+
+
+@pytest.mark.anyio
+async def test_all_speed_multipliers_match_wall_clock(app):
+    """验证 1x/5x/15x/30x/60x 全部倍速均严格按 S 秒模拟时间/秒墙钟推进（无 3x 封顶）。"""
+    from datetime import timedelta
+
+    from app.constants import DEMO_ELDER_ID
+    from app.schemas import SimulationControlRequest
+
+    sim = app.state.container.simulator
+    repo = app.state.container.mock_repo
+
+    # idle 态重置后 effective_sim_time 应固定为演示起点 2026-12-28T08:00:00+08:00，不得随现实墙钟漂移
+    from datetime import datetime
+
+    from app.constants import BEIJING_TZ
+
+    await sim.control(SimulationControlRequest(action="reset", elder_id=DEMO_ELDER_ID))
+    t_idle0 = sim.effective_sim_time()
+    assert t_idle0 == datetime(2026, 12, 28, 8, 0, 0, tzinfo=BEIJING_TZ)
+    assert repo._worker_elapsed_s[311] == 0.0
+    t_idle1 = sim.effective_sim_time()
+    assert t_idle1 == t_idle0
+
+    for spd in (1.0, 5.0, 15.0, 30.0, 60.0):
+        await sim.control(SimulationControlRequest(action="reset", elder_id=DEMO_ELDER_ID, speed=spd))
+        await sim.control(SimulationControlRequest(action="start", elder_id=DEMO_ELDER_ID, speed=spd))
+        t0 = sim.effective_sim_time()
+        # 模拟经过 1.0s 墙钟时间
+        sim._last_wall -= 1.0
+        t1 = sim.effective_sim_time()
+        assert (t1 - t0).total_seconds() == pytest.approx(spd, abs=0.15)
+        # 按同一模拟时间同步网格员，311 张明（5.5 m/s）路程增量（模三角波）应精确等于 5.5 * spd
+        repo.sync_workers_to_time(t0, [])
+        d0 = repo._worker_elapsed_s[311]
+        repo.sync_workers_to_time(t1, [])
+        d1 = repo._worker_elapsed_s[311]
+        assert d1 - d0 == pytest.approx(spd, abs=0.15)
+        await sim.control(SimulationControlRequest(action="pause", elder_id=DEMO_ELDER_ID))
+        tp = sim.effective_sim_time()
+        assert tp >= t1 - timedelta(seconds=0.05)

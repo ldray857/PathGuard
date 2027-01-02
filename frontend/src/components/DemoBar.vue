@@ -459,7 +459,8 @@ function togglePlay() {
 function setSpeed(spd: number) {
   prefs.playbackSpeed = spd
   if (isPlaying.value) {
-    void runSimAction(() => store.controlSim('resume', { speed: spd }))
+    // 播放中切换倍速直达后端，不被仍在进行的请求吞掉
+    void store.controlSim('resume', { speed: spd })
   }
 }
 
