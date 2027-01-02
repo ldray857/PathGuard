@@ -150,8 +150,16 @@ let lastRescueKey = ''
 let lastRescueElderId = -1
 let rescueCarMarker: L.Marker | null = null
 let rescueCarTooltip = ''
-let rescueCarTarget: { from: [number, number]; to: [number, number]; start: number } | null = null
+let rescueCarTarget: {
+  from: [number, number]
+  to: [number, number]
+  path?: [number, number][]
+  cumLen?: number[]
+  totalLen?: number
+  start: number
+} | null = null
 let rescueCarRaf = 0
+let lastTaxiRoute: [number, number][] = []
 let rescueDestMarker: L.Marker | null = null
 let rescueDestKey = ''
 let resizeRaf = 0
@@ -181,6 +189,7 @@ function clearRescuePins() {
   groups.rescuePins.clearLayers()
   rescueCarMarker = null
   rescueCarTooltip = ''
+  lastTaxiRoute = []
   rescueDestMarker = null
   rescueDestKey = ''
 }
@@ -756,6 +765,95 @@ function syncNearbyWorkers() {
   }
 }
 
+function projectOntoRoute(
+  route: [number, number][],
+  p: [number, number]
+): { segIdx: number; t: number; distM: number; arcM: number } | null {
+  if (route.length < 2) return null
+  const mPerLat = 111320
+  const mPerLon = 111320 * Math.cos((p[0] * Math.PI) / 180)
+  let bestDist = Infinity
+  let bestSeg = 0
+  let bestT = 0
+  let bestArc = 0
+  let accArc = 0
+  for (let i = 0; i < route.length - 1; i++) {
+    const a = route[i]
+    const b = route[i + 1]
+    const segLen = haversineMeters(a[0], a[1], b[0], b[1])
+    const ax = (a[1] - p[1]) * mPerLon
+    const ay = (a[0] - p[0]) * mPerLat
+    const bx = (b[1] - p[1]) * mPerLon
+    const by = (b[0] - p[0]) * mPerLat
+    const dx = bx - ax
+    const dy = by - ay
+    const lenSq = dx * dx + dy * dy
+    const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0
+    const px = ax + dx * t
+    const py = ay + dy * t
+    const dist = Math.hypot(px, py)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestSeg = i
+      bestT = t
+      bestArc = accArc + segLen * t
+    }
+    accArc += segLen
+  }
+  return { segIdx: bestSeg, t: bestT, distM: bestDist, arcM: bestArc }
+}
+
+function buildPolylineSubpath(
+  route: [number, number][],
+  fromLL: [number, number],
+  toLL: [number, number]
+): { path: [number, number][]; cumLen: number[]; totalLen: number } | null {
+  if (route.length < 2) return null
+  const p0 = projectOntoRoute(route, fromLL)
+  const p1 = projectOntoRoute(route, toLL)
+  if (!p0 || !p1 || p0.distM > 45 || p1.distM > 45 || p1.arcM <= p0.arcM) return null
+  const path: [number, number][] = [fromLL]
+  for (let k = p0.segIdx + 1; k <= p1.segIdx; k++) {
+    const v = route[k]
+    const prev = path[path.length - 1]
+    if (haversineMeters(prev[0], prev[1], v[0], v[1]) > 0.2) {
+      path.push(v)
+    }
+  }
+  const last = path[path.length - 1]
+  if (haversineMeters(last[0], last[1], toLL[0], toLL[1]) > 0.2) {
+    path.push(toLL)
+  }
+  if (path.length < 2) return null
+  const cumLen: number[] = [0]
+  let totalLen = 0
+  for (let i = 1; i < path.length; i++) {
+    totalLen += haversineMeters(path[i - 1][0], path[i - 1][1], path[i][0], path[i][1])
+    cumLen.push(totalLen)
+  }
+  return totalLen > 0.3 ? { path, cumLen, totalLen } : null
+}
+
+function samplePolylineAt(
+  path: [number, number][],
+  cumLen: number[],
+  dist: number
+): [number, number] {
+  if (dist <= 0) return path[0]
+  const lastIdx = path.length - 1
+  if (dist >= cumLen[lastIdx]) return path[lastIdx]
+  for (let i = 1; i <= lastIdx; i++) {
+    if (dist <= cumLen[i]) {
+      const segLen = cumLen[i] - cumLen[i - 1]
+      const f = segLen > 1e-6 ? (dist - cumLen[i - 1]) / segLen : 0
+      const a = path[i - 1]
+      const b = path[i]
+      return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
+    }
+  }
+  return path[lastIdx]
+}
+
 function stepRescueCar(now: number) {
   if (isMapAnimating()) {
     rescueCarRaf = 0
@@ -766,10 +864,19 @@ function stepRescueCar(now: number) {
     return
   }
   const t = Math.min(1, (now - rescueCarTarget.start) / 920)
-  // 匀速线性插值对齐后端 1.0s 1 Hz 推送节奏
-  const lat = rescueCarTarget.from[0] + (rescueCarTarget.to[0] - rescueCarTarget.from[0]) * t
-  const lon = rescueCarTarget.from[1] + (rescueCarTarget.to[1] - rescueCarTarget.from[1]) * t
-  rescueCarMarker.setLatLng([lat, lon])
+  // 沿路网折线弧长匀速插值，避免高倍速过弯时斜切穿楼
+  if (rescueCarTarget.path && rescueCarTarget.cumLen && rescueCarTarget.totalLen) {
+    const pos = samplePolylineAt(
+      rescueCarTarget.path,
+      rescueCarTarget.cumLen,
+      rescueCarTarget.totalLen * t
+    )
+    rescueCarMarker.setLatLng(pos)
+  } else {
+    const lat = rescueCarTarget.from[0] + (rescueCarTarget.to[0] - rescueCarTarget.from[0]) * t
+    const lon = rescueCarTarget.from[1] + (rescueCarTarget.to[1] - rescueCarTarget.from[1]) * t
+    rescueCarMarker.setLatLng([lat, lon])
+  }
   if (t < 1) {
     rescueCarRaf = requestAnimationFrame(stepRescueCar)
   } else {
@@ -915,7 +1022,8 @@ function syncRescueRoute() {
 
   // 出租车移动图标（SOS 送医阶段，持久化复用；精简标签避免与顶部浮标/医院名重复）
   if (r.phase === 'taxi_to_hospital') {
-    const carPos = elderLL ?? workerLL
+    // 优先使用同帧下发的 workerLL / routeLatLngs[0]，避免 overview 滞后导致车标偏离红线起点
+    const carPos = workerLL ?? (routeLatLngs.length >= 1 ? routeLatLngs[0] : elderLL)
     if (carPos) {
       const etaLabel = r.eta_seconds != null ? ` · 约 ${formatEta(r.eta_seconds)}` : ''
       const nextTooltip = `送医中${etaLabel}`
@@ -946,38 +1054,69 @@ function syncRescueRoute() {
           rescueCarMarker.setTooltipContent(nextTooltip)
           rescueCarTooltip = nextTooltip
         }
-        const cur = rescueCarMarker.getLatLng()
-        const moved = haversineMeters(cur.lat, cur.lng, carPos[0], carPos[1])
-        const activeSpeed = Math.max(1, store.simState?.speed ?? 1)
-        const isPlaying =
-          store.simState?.status === 'running' || store.simState?.status === 'playing'
-        // 出租车物理速度 9 m/s，高倍速下按倍速放宽平滑阈值，seek/暂停突变时瞬移
-        const maxSmoothCarM = isPlaying ? Math.max(120, activeSpeed * 15) : 120
-        const snapCar = rescueSnapPending
-        rescueSnapPending = false
-        if (!snapCar && moved > 0.3 && moved < maxSmoothCarM) {
-          rescueCarTarget = { from: [cur.lat, cur.lng], to: carPos, start: performance.now() }
-          if (!rescueCarRaf) rescueCarRaf = requestAnimationFrame(stepRescueCar)
-        } else if (snapCar || moved >= maxSmoothCarM) {
-          if (rescueCarRaf) {
-            cancelAnimationFrame(rescueCarRaf)
-            rescueCarRaf = 0
+        const sameActiveTarget =
+          Boolean(rescueCarRaf) &&
+          Boolean(rescueCarTarget) &&
+          !rescueSnapPending &&
+          haversineMeters(
+            rescueCarTarget!.to[0],
+            rescueCarTarget!.to[1],
+            carPos[0],
+            carPos[1]
+          ) < 0.5
+        if (!sameActiveTarget) {
+          const cur = rescueCarMarker.getLatLng()
+          const fromLL: [number, number] = [cur.lat, cur.lng]
+          const moved = haversineMeters(cur.lat, cur.lng, carPos[0], carPos[1])
+          const activeSpeed = Math.max(1, store.simState?.speed ?? 1)
+          const isPlaying =
+            store.simState?.status === 'running' || store.simState?.status === 'playing'
+          // 优先从上一帧完整剩余折线截取 [fromLL, carPos] 子路径，使车辆沿路口折线行进不切角穿楼
+          const sub =
+            !rescueSnapPending && lastTaxiRoute.length >= 2
+              ? buildPolylineSubpath(lastTaxiRoute, fromLL, carPos)
+              : null
+          const moveDist = sub ? sub.totalLen : moved
+          const maxSmoothCarM = isPlaying ? Math.max(120, activeSpeed * 15) : 120
+          const snapCar = rescueSnapPending
+          rescueSnapPending = false
+          if (!snapCar && moveDist > 0.3 && moveDist < maxSmoothCarM) {
+            rescueCarTarget = sub
+              ? {
+                  from: fromLL,
+                  to: carPos,
+                  path: sub.path,
+                  cumLen: sub.cumLen,
+                  totalLen: sub.totalLen,
+                  start: performance.now()
+                }
+              : { from: fromLL, to: carPos, start: performance.now() }
+            if (!rescueCarRaf) rescueCarRaf = requestAnimationFrame(stepRescueCar)
+          } else if (snapCar || moveDist >= maxSmoothCarM) {
+            if (rescueCarRaf) {
+              cancelAnimationFrame(rescueCarRaf)
+              rescueCarRaf = 0
+            }
+            rescueCarMarker.setLatLng(carPos)
+            rescueCarTarget = { from: carPos, to: carPos, start: performance.now() }
           }
-          rescueCarMarker.setLatLng(carPos)
-          rescueCarTarget = { from: carPos, to: carPos, start: performance.now() }
         }
       }
     }
+    lastTaxiRoute = routeLatLngs.length >= 2 ? routeLatLngs : []
   } else if (rescueCarMarker) {
     groups.rescuePins.removeLayer(rescueCarMarker)
     rescueCarMarker = null
     rescueCarTooltip = ''
     rescueCarTarget = null
+    lastTaxiRoute = []
     rescueSnapPending = false
     if (rescueCarRaf) {
       cancelAnimationFrame(rescueCarRaf)
       rescueCarRaf = 0
     }
+  } else {
+    lastTaxiRoute = []
   }
 
   // 终点标记（家 / 医院，持久化复用）

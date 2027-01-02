@@ -95,6 +95,39 @@ async def test_demo_replay():
         assert h_high.status_code == 200 and len(h_high.json()["features"]) >= 5
         h_near = await client.get("/api/hospitals/nearest?elder_id=2&limit=3")
         assert h_near.status_code == 200 and len(h_near.json()["hospitals"]) == 3
+        # 实测四城区 × 多点位 sw.drive_path（含桥梁、跨四城区）全部非空且为多顶点路网折线，杜绝孤岛回退直线
+        if os.getenv("PATHGUARD_ROUTING") == "1":
+            fam_user = await repo.lookup_user(202)
+            assert fam_user is not None
+            for eid in (2, 3, 4, 5):
+                for q_idx in (0, 182, 372):
+                    await client.post(
+                        "/api/simulation/control",
+                        headers={"X-User-Id": str(200 + eid)},
+                        json={"action": "seek", "elder_id": eid, "index": q_idx},
+                    )
+                    res_sos = await client.post(
+                        "/api/simulation/inject",
+                        headers={"X-User-Id": str(100 + eid)},
+                        json={"type": "sos", "elder_id": eid},
+                    )
+                    assert res_sos.status_code == 200
+                    await client.post(
+                        "/api/simulation/control",
+                        headers={"X-User-Id": str(200 + eid)},
+                        json={"action": "pause", "elder_id": eid},
+                    )
+                    from app.services.replay import PostgresReplay
+
+                    r_ctx = await PostgresReplay(repo.pool, eid).fetch_rescue_context("sos")
+                    assert r_ctx is not None
+                    t_route = r_ctx["transport_route"]
+                    assert t_route is not None and len(t_route) >= 3, (eid, q_idx, r_ctx["destination_name"], t_route)
+                    await client.post(
+                        "/api/simulation/control",
+                        headers={"X-User-Id": str(200 + eid)},
+                        json={"action": "reset", "elder_id": eid},
+                    )
         # 5km 周边网格员动态接口
         nw = await client.get("/api/elders/2/nearby-workers?radius_m=5000&force=true")
         assert nw.status_code == 200 and len(nw.json()["workers"]) >= 4

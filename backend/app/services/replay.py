@@ -1,6 +1,7 @@
 """仅供独立演示库使用的事务式轨迹回放。"""
 
 import json
+import logging
 from typing import Any, Literal
 
 import psycopg
@@ -219,16 +220,49 @@ class PostgresReplay:
                 dest_name = home_name
                 dest_xy = home_xy
 
-            # 4) 计算道路折线：优先 sw.road_path -> sw.walk_path -> 本地离线 A* 路网图
-            async def try_road_path(orig: tuple[float, float], dst: tuple[float, float]) -> list[tuple[float, float]] | None:
-                for fn_name in ("sw.road_path", "sw.walk_path"):
+            # 4) 计算道路折线：
+            #    - 送医（SOS 打车）优先使用跨四城区、含桥梁的车行路网 sw.drive_path
+            #    - 护送回家 / 电动车赶往优先 sw.road_path -> sw.walk_path -> 本地离线 A* 路网图
+            log = logging.getLogger(__name__)
+
+            async def try_road_path(
+                orig: tuple[float, float],
+                dst: tuple[float, float],
+                *,
+                drive: bool = False,
+            ) -> list[tuple[float, float]] | None:
+                candidates: tuple[tuple[str, tuple[Any, ...]], ...]
+                if drive:
+                    candidates = (
+                        (
+                            "SELECT ST_AsGeoJSON(sw.drive_path(ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                            (orig[0], orig[1], dst[0], dst[1]),
+                        ),
+                        (
+                            "SELECT ST_AsGeoJSON(sw.road_path(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                            (district, orig[0], orig[1], dst[0], dst[1]),
+                        ),
+                        (
+                            "SELECT ST_AsGeoJSON(sw.walk_path(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                            (district, orig[0], orig[1], dst[0], dst[1]),
+                        ),
+                    )
+                else:
+                    candidates = (
+                        (
+                            "SELECT ST_AsGeoJSON(sw.road_path(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                            (district, orig[0], orig[1], dst[0], dst[1]),
+                        ),
+                        (
+                            "SELECT ST_AsGeoJSON(sw.walk_path(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                            (district, orig[0], orig[1], dst[0], dst[1]),
+                        ),
+                    )
+                for sql_text, params in candidates:
                     try:
                         async with conn.transaction():
                             await cur.execute("SET LOCAL ROLE sw_worker")
-                            await cur.execute(
-                                f"SELECT ST_AsGeoJSON({fn_name}(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
-                                (district, orig[0], orig[1], dst[0], dst[1]),
-                            )
+                            await cur.execute(sql_text, params)
                             prow = await cur.fetchone()
                             if prow and prow[0]:
                                 obj = json.loads(prow[0])
@@ -238,12 +272,13 @@ class PostgresReplay:
                         psycopg.errors.UndefinedFunction,
                         psycopg.errors.UndefinedTable,
                         psycopg.errors.InsufficientPrivilege,
-                    ):
+                    ) as exc:
+                        log.debug("路网函数不可用，尝试回退: %s", exc)
                         continue
-                return compute_local_road_route(district, orig, dst)
+                return compute_local_road_route(district, orig, dst, mode="drive" if drive else "walk")
 
-            approach = await try_road_path(worker_xy, elder_xy)
-            transport = await try_road_path(elder_xy, dest_xy)
+            approach = await try_road_path(worker_xy, elder_xy, drive=False)
+            transport = await try_road_path(elder_xy, dest_xy, drive=(assist_type == "sos"))
 
             return {
                 "elder_xy": elder_xy,

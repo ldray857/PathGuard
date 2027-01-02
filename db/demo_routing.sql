@@ -81,13 +81,187 @@ BEGIN
     RETURN line;
 END $$;
 
--- 在 sw.walk_path 返回的道路折线基础上，首尾距离 > 1m 时补接实际起终点。
+-- 全四城区连通车行道路网（由 import_walks.py 从 hangzhou_osm.road 导入，含桥梁，剔除步道/台阶/非桥涉水段）。
+CREATE TABLE sw.drive_edge (
+    edge_id bigint PRIMARY KEY,
+    district text NOT NULL,
+    source bigint NOT NULL,
+    target bigint NOT NULL,
+    length_m double precision NOT NULL CHECK (length_m > 0),
+    geom public.geometry(LineString,4549) NOT NULL
+);
+CREATE INDEX drive_edge_src_idx ON sw.drive_edge(source);
+CREATE INDEX drive_edge_tgt_idx ON sw.drive_edge(target);
+CREATE INDEX drive_edge_gist ON sw.drive_edge USING gist(geom);
+
+-- 全四城区车行救护/出租车路网寻路：支持跨区医院与过桥，按外包框局部子图加速，并自动消除首尾 180° 折返。
+CREATE OR REPLACE FUNCTION sw.drive_path(origin public.geometry, destination public.geometry)
+RETURNS public.geometry LANGUAGE plpgsql STABLE STRICT SECURITY DEFINER
+SET search_path = pg_catalog, sw, routing, pg_temp AS $$
+DECLARE
+    e_start sw.drive_edge%ROWTYPE;
+    e_end sw.drive_edge%ROWTYPE;
+    start_proj public.geometry;
+    end_proj public.geometry;
+    a bigint;
+    b bigint;
+    bbox_buf public.geometry;
+    sub_sql text;
+    line public.geometry;
+    first_edge_id bigint;
+    last_edge_id bigint;
+    n_pts integer;
+BEGIN
+    SELECT e.* INTO e_start
+    FROM sw.drive_edge e
+    WHERE public.ST_DWithin(e.geom, origin, 1200)
+    ORDER BY e.geom OPERATOR(public.<->) origin
+    LIMIT 1;
+
+    SELECT e.* INTO e_end
+    FROM sw.drive_edge e
+    WHERE public.ST_DWithin(e.geom, destination, 1200)
+    ORDER BY e.geom OPERATOR(public.<->) destination
+    LIMIT 1;
+
+    IF e_start.edge_id IS NULL OR e_end.edge_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    start_proj := public.ST_ClosestPoint(e_start.geom, origin);
+    end_proj := public.ST_ClosestPoint(e_end.geom, destination);
+
+    -- 若起终点吸附到同一条路段，直接沿该路段连接，零斜切。
+    IF e_start.edge_id = e_end.edge_id THEN
+        line := public.ST_MakeLine(start_proj, end_proj);
+        IF public.ST_Distance(origin, start_proj) > 1.0 THEN
+            line := public.ST_AddPoint(line, origin, 0);
+        END IF;
+        IF public.ST_Distance(end_proj, destination) > 1.0 THEN
+            line := public.ST_AddPoint(line, destination);
+        END IF;
+        RETURN line;
+    END IF;
+
+    a := CASE
+           WHEN public.ST_Distance(public.ST_StartPoint(e_start.geom), start_proj) <= public.ST_Distance(public.ST_EndPoint(e_start.geom), start_proj)
+           THEN e_start.source ELSE e_start.target
+         END;
+    b := CASE
+           WHEN public.ST_Distance(public.ST_StartPoint(e_end.geom), end_proj) <= public.ST_Distance(public.ST_EndPoint(e_end.geom), end_proj)
+           THEN e_end.source ELSE e_end.target
+         END;
+
+    IF a = b THEN
+        line := public.ST_MakeLine(
+            ARRAY[start_proj, (CASE WHEN a = e_start.source THEN public.ST_StartPoint(e_start.geom) ELSE public.ST_EndPoint(e_start.geom) END), end_proj]
+        );
+        IF public.ST_Distance(origin, start_proj) > 1.0 THEN
+            line := public.ST_AddPoint(line, origin, 0);
+        END IF;
+        IF public.ST_Distance(end_proj, destination) > 1.0 THEN
+            line := public.ST_AddPoint(line, destination);
+        END IF;
+        RETURN line;
+    END IF;
+
+    -- 先用起终点外包框 + 3500m 缓冲的局部子图寻路，显著缩短 pgr_dijkstra 耗时；不通时再回退全图。
+    bbox_buf := public.ST_Expand(public.ST_Envelope(public.ST_MakeLine(origin, destination)), 3500.0);
+    sub_sql := format(
+        'SELECT edge_id AS id, source, target, length_m AS cost FROM sw.drive_edge WHERE geom OPERATOR(public.&&) %L::public.geometry',
+        public.ST_AsEWKT(bbox_buf)
+    );
+    WITH p AS MATERIALIZED (
+        SELECT seq, node, edge
+        FROM routing.pgr_dijkstra(sub_sql, a, b, false)
+    ), tail_seq AS (
+        SELECT min(seq) AS min_seq, max(seq) AS max_seq FROM p WHERE edge <> -1
+    ), pts AS (
+        SELECT p.seq, 0 AS ord,
+               CASE WHEN p.node = e.source THEN public.ST_StartPoint(e.geom) ELSE public.ST_EndPoint(e.geom) END AS pt
+        FROM p JOIN sw.drive_edge e ON e.edge_id = p.edge
+        UNION ALL
+        SELECT p.seq, 1 AS ord,
+               CASE WHEN p.node = e.source THEN public.ST_EndPoint(e.geom) ELSE public.ST_StartPoint(e.geom) END AS pt
+        FROM p
+        JOIN sw.drive_edge e ON e.edge_id = p.edge
+        JOIN tail_seq t ON p.seq = t.max_seq
+    )
+    SELECT public.ST_MakeLine(pt ORDER BY seq, ord),
+           (SELECT p.edge FROM p, tail_seq t WHERE p.seq = t.min_seq LIMIT 1),
+           (SELECT p.edge FROM p, tail_seq t WHERE p.seq = t.max_seq LIMIT 1)
+      INTO line, first_edge_id, last_edge_id
+      FROM pts;
+
+    IF line IS NULL OR public.ST_NPoints(line) < 2 THEN
+        WITH p AS MATERIALIZED (
+            SELECT seq, node, edge
+            FROM routing.pgr_dijkstra(
+                'SELECT edge_id AS id, source, target, length_m AS cost FROM sw.drive_edge',
+                a, b, false
+            )
+        ), tail_seq AS (
+            SELECT min(seq) AS min_seq, max(seq) AS max_seq FROM p WHERE edge <> -1
+        ), pts AS (
+            SELECT p.seq, 0 AS ord,
+                   CASE WHEN p.node = e.source THEN public.ST_StartPoint(e.geom) ELSE public.ST_EndPoint(e.geom) END AS pt
+            FROM p JOIN sw.drive_edge e ON e.edge_id = p.edge
+            UNION ALL
+            SELECT p.seq, 1 AS ord,
+                   CASE WHEN p.node = e.source THEN public.ST_EndPoint(e.geom) ELSE public.ST_StartPoint(e.geom) END AS pt
+            FROM p
+            JOIN sw.drive_edge e ON e.edge_id = p.edge
+            JOIN tail_seq t ON p.seq = t.max_seq
+        )
+        SELECT public.ST_MakeLine(pt ORDER BY seq, ord),
+               (SELECT p.edge FROM p, tail_seq t WHERE p.seq = t.min_seq LIMIT 1),
+               (SELECT p.edge FROM p, tail_seq t WHERE p.seq = t.max_seq LIMIT 1)
+          INTO line, first_edge_id, last_edge_id
+          FROM pts;
+    END IF;
+
+    IF line IS NULL OR public.ST_NPoints(line) < 2 THEN
+        RETURN NULL;
+    END IF;
+
+    -- 精确沿首尾边接入最近投影点：消除斜切接驳与首尾 180° 折返
+    IF first_edge_id = e_start.edge_id THEN
+        line := public.ST_SetPoint(line, 0, start_proj);
+    ELSIF public.ST_Distance(start_proj, public.ST_StartPoint(line)) > 1.0 THEN
+        line := public.ST_AddPoint(line, start_proj, 0);
+    END IF;
+
+    n_pts := public.ST_NPoints(line);
+    IF last_edge_id = e_end.edge_id THEN
+        line := public.ST_SetPoint(line, n_pts - 1, end_proj);
+    ELSIF public.ST_Distance(end_proj, public.ST_EndPoint(line)) > 1.0 THEN
+        line := public.ST_AddPoint(line, end_proj);
+    END IF;
+
+    -- 补接真实起终点垂距短接驳段（距离 > 1m）
+    IF public.ST_Distance(public.ST_StartPoint(line), origin) > 1.0 THEN
+        line := public.ST_AddPoint(line, origin, 0);
+    END IF;
+    IF public.ST_Distance(public.ST_EndPoint(line), destination) > 1.0 THEN
+        line := public.ST_AddPoint(line, destination);
+    END IF;
+    RETURN line;
+END $$;
+GRANT EXECUTE ON FUNCTION sw.drive_path(public.geometry, public.geometry) TO sw_backend, sw_worker, sw_elder, sw_family;
+
+-- 优先走全四城区连通车行路网 sw.drive_path（支持跨区医院与过桥），失败时回退到 sw.walk_path；首尾距离 > 1m 时补接实际起终点。
 CREATE OR REPLACE FUNCTION sw.road_path(district text, origin public.geometry, destination public.geometry)
 RETURNS public.geometry LANGUAGE plpgsql STABLE STRICT SECURITY DEFINER
 SET search_path = pg_catalog, sw, routing, pg_temp AS $$
 DECLARE
     line public.geometry;
 BEGIN
+    IF to_regclass('sw.drive_edge') IS NOT NULL THEN
+        line := sw.drive_path(origin, destination);
+        IF line IS NOT NULL AND public.ST_NPoints(line) >= 2 THEN
+            RETURN line;
+        END IF;
+    END IF;
     line := sw.walk_path($1, origin, destination);
     IF line IS NULL OR public.ST_NPoints(line) < 2 THEN
         RETURN NULL;

@@ -1768,8 +1768,10 @@ class MockPathGuardRepository:
             dest_name = self._familiar_places[0].name if self._familiar_places else "家中"
             dest_xy = (float(self._home_point.x), float(self._home_point.y))
 
-        approach_route = compute_local_road_route(DEMO_COMMUNITY, worker_xy, elder_xy)
-        transport_route = compute_local_road_route(DEMO_COMMUNITY, elder_xy, dest_xy)
+        approach_route = compute_local_road_route(DEMO_COMMUNITY, worker_xy, elder_xy, mode="walk")
+        transport_route = compute_local_road_route(
+            DEMO_COMMUNITY, elder_xy, dest_xy, mode="drive" if assist_type == "sos" else "walk"
+        )
 
         return {
             "elder_xy": elder_xy,

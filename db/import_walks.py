@@ -191,6 +191,111 @@ def build_patrol_edges_and_place_workers(
     return cur_id
 
 
+def build_drive_edges(conn: psycopg.Connection) -> None:
+    """构建全四城区统一连通的车行道路网（保留桥梁跨河，剔除步道/台阶/非桥涉水段）。"""
+    conn.execute("RESET ROLE")
+    raw_lines = conn.execute(
+        """
+        WITH dumped AS (
+            SELECT r.district,
+                   coalesce(r.tags->>'bridge', '') AS bridge,
+                   coalesce(r.tags->>'tunnel', '') AS tunnel,
+                   (public.ST_Dump(r.geom)).geom AS geom
+            FROM hangzhou_osm.road r
+            WHERE r.category IN (
+                'motorway','motorway_link','trunk','trunk_link',
+                'primary','primary_link','secondary','secondary_link',
+                'tertiary','tertiary_link','unclassified','residential',
+                'living_street','service','road'
+            )
+              AND coalesce(r.tags->>'access', '') NOT IN ('private','no')
+        )
+        SELECT d.district, public.ST_AsEWKB(d.geom)
+        FROM dumped d
+        WHERE public.GeometryType(d.geom) = 'LINESTRING'
+          AND (
+              d.bridge = 'yes'
+              OR d.tunnel = 'yes'
+              OR NOT EXISTS (
+                  SELECT 1 FROM hangzhou_osm.water w WHERE public.ST_Intersects(w.geom, d.geom)
+              )
+          )
+        """
+    ).fetchall()
+    conn.execute("SET LOCAL ROLE sw_owner")
+
+    node_ids: dict[tuple[int, int], int] = {}
+    adj: dict[int, list[int]] = {}
+    seen_pairs: set[tuple[int, int]] = set()
+    edges: list[tuple[int, str, int, int, float, float, float, float, float]] = []
+
+    def get_node(x: float, y: float) -> int:
+        key = (round(x, 1), round(y, 1))
+        nid = node_ids.get(key)
+        if nid is None:
+            nid = len(node_ids) + 1
+            node_ids[key] = nid
+            adj[nid] = []
+        return nid
+
+    cur_id = 1
+    for district, wkb in raw_lines:
+        geom = shapely.from_wkb(bytes(wkb))
+        coords = list(geom.coords)
+        for a, b in zip(coords, coords[1:]):
+            ax, ay = float(a[0]), float(a[1])
+            bx, by = float(b[0]), float(b[1])
+            seg_len = math.hypot(bx - ax, by - ay)
+            if seg_len < 0.5:
+                continue
+            u = get_node(ax, ay)
+            v = get_node(bx, by)
+            if u == v:
+                continue
+            pair = (u, v) if u < v else (v, u)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            e_idx = len(edges)
+            edges.append((cur_id, str(district), u, v, seg_len, ax, ay, bx, by))
+            adj[u].append(e_idx)
+            adj[v].append(e_idx)
+            cur_id += 1
+
+    # 仅保留全四城区最大连通车行分量，杜绝孤立小段导致寻路失败
+    seen_nodes: set[int] = set()
+    best_edges: set[int] = set()
+    for start_node in adj:
+        if start_node in seen_nodes:
+            continue
+        seen_nodes.add(start_node)
+        queue: deque[int] = deque([start_node])
+        comp_edges: set[int] = set()
+        while queue:
+            node = queue.popleft()
+            for e_idx in adj[node]:
+                if e_idx in comp_edges:
+                    continue
+                comp_edges.add(e_idx)
+                _, _, u, v, *_ = edges[e_idx]
+                if u not in seen_nodes:
+                    seen_nodes.add(u)
+                    queue.append(u)
+                if v not in seen_nodes:
+                    seen_nodes.add(v)
+                    queue.append(v)
+        if len(comp_edges) > len(best_edges):
+            best_edges = comp_edges
+
+    kept = [edges[i] for i in sorted(best_edges)]
+    with conn.cursor().copy(
+        "COPY sw.drive_edge(edge_id,district,source,target,length_m,geom) FROM STDIN"
+    ) as copy:
+        for edge_id, district, u, v, length_m, ax, ay, bx, by in kept:
+            copy.write_row((edge_id, district, u, v, length_m, f"SRID=4549;LINESTRING({ax} {ay},{bx} {by})"))
+    print(f"drive_edge (4 districts connected): {len(kept)} road segments")
+
+
 with psycopg.connect("") as conn:
     routing = (
         os.getenv("PATHGUARD_ROUTING", "auto") != "0"
@@ -215,8 +320,10 @@ with psycopg.connect("") as conn:
             conn.execute("SELECT sw.switch_walk(%s::int,%s::int)", (elder, elder - 2))
             conn.execute("SELECT sw.demo_replay(-1,true,NULL,%s::int)", (elder,))
     if routing:
+        build_drive_edges(conn)
         conn.execute("ANALYZE sw.route_vertex")
         conn.execute("ANALYZE sw.route_edge")
+        conn.execute("ANALYZE sw.drive_edge")
     conn.execute("ANALYZE sw.demo_patrol_edge")
     # 根据离线 OSM 道路和水体边界选取模拟点，与正常/偏离路线保持缓冲。
     zones = json.loads(Path(__file__).with_name("sample_zones.json").read_text(encoding="utf8"))

@@ -56,40 +56,73 @@ _ROUTABLE_ROAD_KINDS = frozenset(
         "crossing",
     }
 )
+_DRIVABLE_ROAD_KINDS = frozenset(
+    {
+        "motorway",
+        "motorway_link",
+        "trunk",
+        "trunk_link",
+        "primary",
+        "primary_link",
+        "secondary",
+        "secondary_link",
+        "tertiary",
+        "tertiary_link",
+        "unclassified",
+        "residential",
+        "living_street",
+        "service",
+        "road",
+    }
+)
 _ROAD_GRAPH_CACHE: dict[str, dict[tuple[float, float], dict[tuple[float, float], float]]] = {}
 
 
 def _load_local_road_graph(
     district: str,
     radius_m: float = 3200.0,
+    *,
+    mode: Literal["walk", "drive"] = "walk",
 ) -> dict[tuple[float, float], dict[tuple[float, float], float]]:
-    """从本地离线 features.csv.gz 构建指定城区的连通陆地路网图（模块级缓存）。"""
-    cached = _ROAD_GRAPH_CACHE.get(district)
+    """从本地离线 features.csv.gz 构建连通路网图（walk 按单区步道，drive 跨四城区含桥梁车行道）。"""
+    cache_key = "drive:all" if mode == "drive" else f"walk:{district}"
+    cached = _ROAD_GRAPH_CACHE.get(cache_key)
     if cached is not None:
         return cached
+    if not _FEATURES_GZ_PATH.is_file():
+        return {}
     center_ll = _DISTRICT_CENTERS.get(district)
-    if center_ll is None or not _FEATURES_GZ_PATH.is_file():
+    if mode == "walk" and center_ll is None:
         return {}
     csv.field_size_limit(10_000_000)
-    center_pt = lonlat_to_metric(*center_ll)
-    area = ShapelyPoint(float(center_pt.x), float(center_pt.y)).buffer(radius_m)
+    area = None
+    if mode == "walk" and center_ll is not None:
+        center_pt = lonlat_to_metric(*center_ll)
+        area = ShapelyPoint(float(center_pt.x), float(center_pt.y)).buffer(radius_m)
+    allowed_kinds = _DRIVABLE_ROAD_KINDS if mode == "drive" else _ROUTABLE_ROAD_KINDS
     raw_graph: dict[tuple[float, float], dict[tuple[float, float], float]] = {}
     with gzip.open(_FEATURES_GZ_PATH, "rt", encoding="utf-8") as src:
         for layer, d, _, _, _name, kind, tags_raw, _, hexgeom in csv.reader(src):
-            if layer != "road" or d != district or kind not in _ROUTABLE_ROAD_KINDS:
+            if layer != "road" or kind not in allowed_kinds:
+                continue
+            if mode == "walk" and d != district:
                 continue
             geom = shapely.from_wkb(hexgeom)
-            if not geom.intersects(area):
+            if area is not None and not geom.intersects(area):
                 continue
             tags = json.loads(tags_raw) if tags_raw else {}
-            if tags.get("access") in ("private", "no", "customers") or tags.get("foot") in ("no", "private"):
-                continue
+            if mode == "drive":
+                if tags.get("access") in ("private", "no"):
+                    continue
+            else:
+                if tags.get("access") in ("private", "no", "customers") or tags.get("foot") in ("no", "private"):
+                    continue
             lines = geom.geoms if hasattr(geom, "geoms") else [geom]
             for line in lines:
                 coords = list(line.coords)
                 for a, b in zip(coords, coords[1:], strict=False):
-                    pa = (float(a[0]), float(a[1]))
-                    pb = (float(b[0]), float(b[1]))
+                    pa = (round(float(a[0]), 1), round(float(a[1]), 1)) if mode == "drive" else (float(a[0]), float(a[1]))
+                    pb = (round(float(b[0]), 1), round(float(b[1]), 1)) if mode == "drive" else (float(b[0]), float(b[1]))
                     if pa == pb:
                         continue
                     w = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
@@ -115,8 +148,19 @@ def _load_local_road_graph(
             best_comp = comp
 
     graph = {n: {v: w for v, w in raw_graph[n].items() if v in best_comp} for n in best_comp}
-    _ROAD_GRAPH_CACHE[district] = graph
+    _ROAD_GRAPH_CACHE[cache_key] = graph
     return graph
+
+
+def _closest_point_on_segment(
+    pt: tuple[float, float], a: tuple[float, float], b: tuple[float, float]
+) -> tuple[float, float]:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    len2 = dx * dx + dy * dy
+    if len2 <= 1e-6:
+        return a
+    t = max(0.0, min(1.0, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / len2))
+    return (a[0] + t * dx, a[1] + t * dy)
 
 
 def compute_local_road_route(
@@ -124,10 +168,11 @@ def compute_local_road_route(
     origin_xy: tuple[float, float],
     dest_xy: tuple[float, float],
     *,
-    max_snap_m: float = 600.0,
+    max_snap_m: float = 1200.0,
+    mode: Literal["walk", "drive"] = "walk",
 ) -> list[tuple[float, float]] | None:
-    """使用 A* 在本地 EPSG:4549 路网图中计算起终点之间的道路折线。"""
-    graph = _load_local_road_graph(district)
+    """使用 A* 在本地 EPSG:4549 路网图中计算起终点之间的道路折线（消除首尾 180° 折返）。"""
+    graph = _load_local_road_graph(district, mode=mode)
     if not graph:
         return None
     start = min(graph, key=lambda p: math.hypot(p[0] - origin_xy[0], p[1] - origin_xy[1]))
@@ -163,6 +208,19 @@ def compute_local_road_route(
     while path[-1] != start:
         path.append(prev[path[-1]])
     path.reverse()
+    # 消除首尾 180° 折返
+    if len(path) >= 2:
+        proj_s = _closest_point_on_segment(origin_xy, path[0], path[1])
+        if math.hypot(proj_s[0] - path[0][0], proj_s[1] - path[0][1]) > 1.0 and math.hypot(
+            proj_s[0] - path[1][0], proj_s[1] - path[1][1]
+        ) > 0.5:
+            path[0] = proj_s
+    if len(path) >= 2:
+        proj_e = _closest_point_on_segment(dest_xy, path[-2], path[-1])
+        if math.hypot(proj_e[0] - path[-1][0], proj_e[1] - path[-1][1]) > 1.0 and math.hypot(
+            proj_e[0] - path[-2][0], proj_e[1] - path[-2][1]
+        ) > 0.5:
+            path[-1] = proj_e
     if math.hypot(path[0][0] - origin_xy[0], path[0][1] - origin_xy[1]) > 1.0:
         path.insert(0, origin_xy)
     if math.hypot(path[-1][0] - dest_xy[0], path[-1][1] - dest_xy[1]) > 1.0:
