@@ -104,6 +104,9 @@ async def test_drift_before_start_and_duplicate_disconnect_409(async_client: Asy
 
     assert (await async_client.post("/api/simulation/inject", json={"type": "reconnect"})).status_code == 409
     assert (await async_client.post("/api/simulation/inject", json={"type": "disconnect"})).status_code == 200
+    for event in ("drift", "return_corridor"):
+        assert (await async_client.post("/api/simulation/inject", json={"type": event})).status_code == 409
+        assert (await async_client.get("/api/simulation/state")).json()["offline"] is True
     assert (await async_client.post("/api/simulation/inject", json={"type": "disconnect"})).status_code == 409
     assert (await async_client.post("/api/simulation/inject", json={"type": "reconnect"})).status_code == 200
 
@@ -263,6 +266,49 @@ def test_worker_ebike_speeds_and_rescue_step(mock_repo: MockPathGuardRepository)
     sm.approach_route = [(0.0, 0.0), (500.0, 0.0)]
     sm.advance(0.5, ts)
     assert sm.to_schema().remaining_m == pytest.approx(500.0 - WORKER_APPROACH_SPEED_MPS * 0.5, abs=0.1)
+
+
+@pytest.mark.parametrize("kind,speed", [("normal", 1.2), ("sos", 9.0)])
+def test_rescue_keeps_time_after_meeting(kind, speed):
+    """到达汇合半径耗时 10 秒，剩余 50 秒应继续护送或送医。"""
+    from datetime import datetime
+
+    from app.constants import BEIJING_TZ, RESCUE_ARRIVE_RADIUS_M, WORKER_APPROACH_SPEED_MPS
+    from app.services.rescue import RescueStateMachine
+
+    ts = datetime(2026, 12, 28, 8, 0, tzinfo=BEIJING_TZ)
+    distance = WORKER_APPROACH_SPEED_MPS * 10 + RESCUE_ARRIVE_RADIUS_M
+    for steps in ([60], [10] * 6, [4, 56]):
+        sm = RescueStateMachine()
+        sm.start(
+            assist_type=kind, elder_xy=(0, 0), worker_id=311, worker_name="张明",
+            worker_xy=(-distance, 0), destination_type="hospital" if kind == "sos" else "home",
+            destination_name="终点", destination_xy=(1000, 0),
+            approach_route=[(-distance, 0), (-50, 0), (0, 0)],
+            transport_route=[(0, 0), (1000, 0)],
+        )
+        for dt in steps:
+            sm.advance(dt, ts)
+        assert sm.elder_xy == pytest.approx((50 * speed, 0))
+        assert sm.worker_xy == sm.elder_xy
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("event", ["drift", "return_corridor"])
+async def test_mock_step_after_event_keeps_time_order(app, event):
+    """事件推进模拟时间后，下一采样点仍应有效，后续保持 10 秒采样。"""
+    from app.schemas import SimulationControlRequest, SimulationInjectRequest
+
+    sim = app.state.container.simulator
+    await sim.control(SimulationControlRequest(action="seek", index=100))
+    _, before = await sim.inject(SimulationInjectRequest(type=event))
+    first = await sim.control(SimulationControlRequest(action="step"))
+    second = await sim.control(SimulationControlRequest(action="step"))
+    assert first.sim_time > before.sim_time
+    assert (second.sim_time - first.sim_time).total_seconds() == 10
+    repo = app.state.container.mock_repo
+    assert repo._latest_state.last_valid_at == second.sim_time
+    assert repo._latest_state.geom.equals(repo.trajectory[102].point)
 
 
 @pytest.mark.anyio

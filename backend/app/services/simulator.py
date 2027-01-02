@@ -653,6 +653,9 @@ class TrajectorySimulator:
                 return messages[req.type], self.get_state()
 
             # Mock 模式
+            if self._repo.disconnected and req.type in ("drift", "return_corridor"):
+                raise HTTPException(status_code=409, detail="手表已离线，请先恢复连接")
+
             if req.type == "assist":
                 if self._current_index < 0:
                     await self._ingest_index(0)

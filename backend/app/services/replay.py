@@ -37,6 +37,15 @@ class PostgresReplay:
                 if event != "return_corridor":
                     raise
                 raise HTTPException(409, "当前没有可返回的适用走廊") from exc
+            except psycopg.errors.RaiseException as exc:
+                # demo_replay 对超出演示时段的操作会回滚，保留原有的重置提示。
+                message = exc.diag.message_primary
+                if message not in (
+                    "已到达 10:00 演示窗口终点，请重置回放",
+                    "剩余演示窗口不足以模拟 130 秒断联，请重置回放",
+                ):
+                    raise
+                raise HTTPException(409, message) from exc
             row = await cur.fetchone()
             if row is None:
                 raise RuntimeError("演示数据库未返回回放进度")

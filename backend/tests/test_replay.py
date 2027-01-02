@@ -352,6 +352,17 @@ async def test_demo_replay():
         summary = (await client.get("/api/elders/2/tracks?trip_id=6")).json()["summary"]
         assert summary["drift_points"] == 1 and summary["total_points"] == 3
         assert (await control("step"))["current_index"] == 1
+        # 演示窗口结束后，单步和事件注入都应提示重置，不得返回 500 或改写轨迹。
+        async with repo.pool.connection() as conn:
+            await conn.execute("SELECT sw.demo_set_elder_pos(2, 120.13, 30.31, 7200)")
+        for endpoint, body in (
+            ("control", {"action": "step"}),
+            ("inject", {"type": "disconnect"}),
+            ("inject", {"type": "drift"}),
+        ):
+            rejected = await client.post(f"/api/simulation/{endpoint}", json=body)
+            assert rejected.status_code == 409 and "重置回放" in rejected.json()["detail"]
+        assert await points() == 4
         await control("seek", index=first-1)
         offline = await inject("disconnect")
         assert offline["offline"] and await points() == first

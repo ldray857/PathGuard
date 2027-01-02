@@ -489,12 +489,17 @@ class RescueStateMachine:
         """推进一次救援步进，返回 (老人新坐标或None, 网格员新坐标或None, 阶段是否变化)。"""
         if not self.moving:
             return None, None, False
+        met_worker = False
         if self.phase == "waiting_worker":
             step_m = WORKER_APPROACH_SPEED_MPS * max(0.0, step_seconds)
-            new_w, tail, _rem, arrived = advance_along_polyline(self.approach_route, step_m)
+            route = self.approach_route
+            new_w, tail, _rem, arrived = advance_along_polyline(route, step_m)
             self.worker_xy = new_w
             self.approach_route = tail
             if arrived:
+                # 只扣除抵达汇合半径的耗时，剩余时间按护送或送医速度继续前进。
+                approach_m = max(0.0, polyline_length_m(route) - RESCUE_ARRIVE_RADIUS_M)
+                step_seconds -= approach_m / WORKER_APPROACH_SPEED_MPS
                 if self.elder_xy is not None:
                     self.worker_xy = self.elder_xy
                 if self.assist_type == "sos":
@@ -505,8 +510,11 @@ class RescueStateMachine:
                     self.phase = "escorting_home"
                     self.transport = "walk"
                     self.message = f"网格员{self.worker_name}已汇合，正在护送回家"
-                return self.elder_xy, self.worker_xy, True
-            return None, self.worker_xy, False
+                if step_seconds <= 0:
+                    return self.elder_xy, self.worker_xy, True
+                met_worker = True
+            else:
+                return None, self.worker_xy, False
 
         if self.phase == "escorting_home":
             step_m = ESCORT_WALK_SPEED_MPS * max(0.0, step_seconds)
@@ -522,7 +530,7 @@ class RescueStateMachine:
                 self.completed_at = sim_time
                 self.message = f"已由{self.worker_name}护送回家"
                 return self.elder_xy, self.worker_xy, True
-            return self.elder_xy, self.worker_xy, False
+            return self.elder_xy, self.worker_xy, met_worker
 
         if self.phase == "taxi_to_hospital":
             step_m = TAXI_SPEED_MPS * max(0.0, step_seconds)
@@ -538,7 +546,7 @@ class RescueStateMachine:
                 self.completed_at = sim_time
                 self.message = f"已抵达{self.destination_name}"
                 return self.elder_xy, self.worker_xy, True
-            return self.elder_xy, self.worker_xy, False
+            return self.elder_xy, self.worker_xy, met_worker
 
         return None, None, False
 

@@ -911,9 +911,18 @@ class MockPathGuardRepository:
     ) -> IngestOutcome:
         """按第 4.3 节两步触发器逻辑入库单个定位点。"""
         async with self._lock:
-            recv_at = received_at or recorded_at
             if is_demo_index is not None:
                 self._current_index = is_demo_index
+                # 注入事件可能已推进时钟。仅调整预置回放点，普通迟到上报仍保留原时间。
+                if self._current_sim_time is not None:
+                    next_time = self._current_sim_time + timedelta(seconds=SIM_INTERVAL_SECONDS)
+                    if recorded_at < next_time:
+                        # 与 sw.demo_replay 一致，回到原路线时按最高 8 m/s 留出移动时间。
+                        prev = self._latest_state.geom
+                        distance = prev.distance(point) if prev is not None else 0.0
+                        gap = max(SIM_INTERVAL_SECONDS, math.ceil(distance / 8))
+                        recorded_at = self._current_sim_time + timedelta(seconds=gap)
+            recv_at = received_at or recorded_at
 
             # 更新最后上报时间（待核与漂移点也计入设备在线）
             if self._latest_state.last_reported_at is None or recv_at > self._latest_state.last_reported_at:

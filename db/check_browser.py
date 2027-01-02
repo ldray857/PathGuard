@@ -117,7 +117,7 @@ def main(port: int) -> None:
         expect(header).to_contain_text("陈奶奶")
         expect(right_panel).to_contain_text("5km 周边网格员")
         acct_btn = header.get_by_label("切换演示账号与角色")
-        expect(acct_btn).to_contain_text("#202")
+        expect(acct_btn).to_contain_text("陈奶奶家属")
         assert "医生" not in page.content(), "Found leftover doctor label in DOM"
 
         # 1a. Top bar must NOT contain moved secondary function buttons
@@ -194,9 +194,13 @@ def main(port: int) -> None:
         zoom_box = zoom_group.bounding_box()
         assert view_box and content_box and zoom_box
         assert len(rail_btns) >= 5, f"Expected at least 5 visible map controls, got {len(rail_btns)}: {rail_btns}"
+        # 各地图按钮均为 Tailwind h-10 w-10，随根字号按 2.5rem 缩放。
+        control_size = page.evaluate("() => parseFloat(getComputedStyle(document.documentElement).fontSize) * 2.5")
         for btn in rail_btns:
             r = btn["rect"]
-            assert r["width"] >= 38 and r["height"] >= 38, f"Control {btn['testid']} too small: {r}"
+            assert abs(r["width"] - control_size) <= 1 and abs(r["height"] - control_size) <= 1, (
+                f"Unexpected control size for {btn['testid']}: {r}"
+            )
 
         by_group: dict[str, list[dict]] = {}
         for btn in rail_btns:
@@ -256,13 +260,19 @@ def main(port: int) -> None:
 
         # 3. AccountSwitcher MUST hide workers (311-347) and 201, showing only 4 family + 4 elder + 1 admin
         acct_btn.click()
+        accounts = {u["user_id"]: u for u in users if u["switchable"]}
+        assert set(accounts) == {102, 103, 104, 105, 202, 203, 204, 205, 501}
+
+        def account_option(uid: int):
+            user = accounts[uid]
+            label = re.escape(user["name"]) + r"\s*" + re.escape(user["community"])
+            return page.get_by_role("option", name=re.compile(f"^{label}$"))
+
         options = page.get_by_role("option")
         expect(options).to_have_count(9)
-        option_texts = options.all_inner_texts()
-        assert not any(
-            "#31" in t or "#32" in t or "#33" in t or "#34" in t or "#201" in t for t in option_texts
-        ), f"Unexpected switchable accounts: {option_texts}"
-        assert_no_green_in_panels(page, "account_switcher", [*panel_selectors, '[role="listbox"]'])
+        for uid in accounts:
+            expect(account_option(uid)).to_have_attribute("aria-selected", str(uid == 202).lower())
+        assert_no_green_in_panels(page, "account_switcher", [*panel_selectors, '[role="dialog"]'])
         snap(page, "02_account_switcher.png")
         page.keyboard.press("Escape")
 
@@ -283,7 +293,7 @@ def main(port: int) -> None:
 
         # 5. Elder 102 distinct large-font right panel + function menu
         acct_btn.click()
-        page.get_by_role("option", name=re.compile("#102")).click()
+        account_option(102).click()
         page.wait_for_timeout(800)
         expect(right_panel).to_contain_text("普通求助（送我回家）")
         expect(right_panel).to_contain_text("SOS 紧急求助")
@@ -298,7 +308,7 @@ def main(port: int) -> None:
 
         # 6. Admin 501 distinct global infrastructure + 4-elder overview right panel + function menu
         acct_btn.click()
-        page.get_by_role("option", name=re.compile("#501")).click()
+        account_option(501).click()
         page.wait_for_timeout(1000)
         expect(right_panel).to_contain_text("杭州基础设施")
         expect(right_panel).to_contain_text("四位老人运行总览")
@@ -313,7 +323,7 @@ def main(port: int) -> None:
 
         # 7. Switch back to Family 202 -> bottom-left Demo button & persistent draggable panel
         acct_btn.click()
-        page.get_by_role("option", name=re.compile("#202")).click()
+        account_option(202).click()
         page.wait_for_timeout(800)
 
         demo_trigger = page.get_by_test_id("demo-trigger")
@@ -341,8 +351,8 @@ def main(port: int) -> None:
         demo_panel = page.get_by_test_id("demo-panel")
         expect(demo_panel).to_be_visible()
         panel_rect_before = demo_panel.bounding_box()
-        assert panel_rect_before and panel_rect_before["width"] >= 380, (
-            f"Demo panel width < 380px: {panel_rect_before}"
+        assert panel_rect_before and abs(panel_rect_before["width"] - 344) <= 1, (
+            f"Expected 344px desktop demo panel: {panel_rect_before}"
         )
         # Must NOT have a close X button inside demo panel
         assert demo_panel.locator('button[aria-label*="关闭"], button[aria-label*="收起"]').count() == 0, (
@@ -383,16 +393,30 @@ def main(port: int) -> None:
         snap(page, "08_demo_dragged.png")
 
         # Trigger SOS taxi-to-hospital while panel is open
-        page.get_by_test_id("demo-inject-sos").click()
-        page.wait_for_timeout(900)
-        for _ in range(18):
-            page.request.post(
+        with page.expect_response("**/api/simulation/inject") as injected:
+            right_panel.get_by_role("button", name="SOS 送医").click()
+        assert injected.value.ok and injected.value.json()["data"]["rescue"]["assist_type"] == "sos"
+        for _ in range(90):
+            step = page.request.post(
                 f"{api}/simulation/control",
                 data={"action": "step", "elder_id": 2},
                 headers=fam202,
             )
+            assert step.ok
+            if step.json()["rescue"]["phase"] == "arrived_hospital":
+                break
         rescue_after = page.request.get(f"{api}/simulation/state?elder_id=2", headers=fam202).json()
-        page.wait_for_timeout(1000)
+        assert rescue_after["rescue"]["phase"] == "arrived_hospital"
+        expect(demo_panel).to_contain_text("已抵达医院")
+
+        # 拖动进度条会重建告警及工单，取消后应保留本次送医结果。
+        reset_prompt = page.get_by_role("alertdialog", name="重置当前回放状态？")
+        page.get_by_test_id("demo-progress-slider").click()
+        expect(reset_prompt).to_be_visible()
+        reset_prompt.get_by_role("button", name="取消").click()
+        expect(reset_prompt).not_to_be_visible()
+        kept = page.request.get(f"{api}/simulation/state?elder_id=2", headers=fam202).json()
+        assert kept["rescue"]["phase"] == "arrived_hospital" and kept["active_alert_level"] == 3
 
         # Only clicking bottom-left trigger button again collapses demo panel
         demo_trigger.click()
@@ -409,6 +433,17 @@ def main(port: int) -> None:
             )
         assert_no_green_in_panels(page, "sos_arrived_hospital", panel_selectors)
         snap(page, "09_sos_arrived_hospital.png")
+
+        # 已抵达时普通 resume 不会推进，确认重新播放后应从头启动。
+        demo_trigger.click()
+        page.get_by_test_id("demo-play-toggle").click()
+        with page.expect_response("**/api/simulation/control") as restarted:
+            reset_prompt.get_by_role("button", name="继续").click()
+        playback = restarted.value.json()
+        assert playback["status"] == "running" and playback["current_index"] == 0
+        assert playback["rescue"]["phase"] == "none" and playback["active_alert_level"] is None
+        page.request.post(f"{api}/simulation/control", data={"action": "pause", "elder_id": 2}, headers=fam202)
+        demo_trigger.click()
 
         # 8. Responsive check
         for width in (390, 768, 1440):

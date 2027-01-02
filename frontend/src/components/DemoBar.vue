@@ -349,17 +349,19 @@ function onSliderUpdate(vals: number[] | undefined) {
   scrubValue.value = Math.min(DEMO_WINDOW_STEPS, Math.max(0, Math.round(step)))
 }
 
-async function onSliderCommit(vals: number[]) {
+function onSliderCommit(vals: number[]) {
   const rawStep = vals[0]
   isScrubbing.value = false
   scrubValue.value = null
   if (typeof rawStep !== 'number' || !Number.isFinite(rawStep)) return
   const clampedStep = Math.min(DEMO_WINDOW_STEPS, Math.max(0, Math.round(rawStep)))
   const targetIdx = Math.min(maxIndex.value, clampedStep)
-  if (clampedStep > maxIndex.value) {
-    store.notify(`当前路线采样至 ${routeEndClock.value}，已定位至末点`, 'info')
-  }
-  await runSimAction(() => store.controlSim('seek', { index: targetIdx }))
+  runWithConfirm(() => {
+    if (clampedStep > maxIndex.value) {
+      store.notify(`当前路线采样至 ${routeEndClock.value}，已定位至末点`, 'info')
+    }
+    void runSimAction(() => store.controlSim('seek', { index: targetIdx }))
+  })
 }
 
 const isPlaying = computed(
@@ -367,6 +369,9 @@ const isPlaying = computed(
 )
 const rescue = computed(() => store.rescue)
 const activeRescue = computed(() => rescue.value && rescue.value.phase !== 'none')
+const rescueFinished = computed(() =>
+  rescue.value?.phase === 'completed_home' || rescue.value?.phase === 'arrived_hospital'
+)
 
 const rescueMeta = computed(() =>
   rescue.value ? RESCUE_PHASE_META[rescue.value.phase] : RESCUE_PHASE_META.none
@@ -421,7 +426,7 @@ const milestones = computed(() => {
 })
 
 function runWithConfirm(fn: () => void) {
-  if (!store.activeAlert) {
+  if (!store.activeAlert && !activeRescue.value) {
     fn()
     return
   }
@@ -449,10 +454,12 @@ function togglePlay() {
   if (isPlaying.value) {
     // 暂停操作优先直达后端，绝不被仍在进行的 start/refresh 请求吞掉。
     void store.controlSim('pause')
-  } else if (store.simState?.status === 'paused') {
+  } else if (store.simState?.status === 'paused' && !rescueFinished.value) {
     void runSimAction(() => store.controlSim('resume', { speed: prefs.playbackSpeed }))
   } else {
-    void runSimAction(() => store.controlSim('start', { speed: prefs.playbackSpeed }))
+    const start = () => void runSimAction(() => store.controlSim('start', { speed: prefs.playbackSpeed }))
+    if (rescueFinished.value || store.simState?.status === 'finished') runWithConfirm(start)
+    else start()
   }
 }
 
