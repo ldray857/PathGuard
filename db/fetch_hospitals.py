@@ -712,9 +712,14 @@ def build_records(offline: bool = False) -> list[dict]:
             core_boundaries,
             wider_boundaries,
         )
-        # When full Hangzhou 10-district boundaries were loaded, drop neighboring cities (Shaoxing/Haining)
-        if wider_boundaries and district == "杭州市":
-            dropped_counts["outside_hangzhou"] += 1
+        # Only keep hospitals strictly inside the 4-district study area union
+        if district not in CORE_DISTRICTS:
+            dropped_counts["outside_study_area"] += 1
+            continue
+        x_m, y_m = TO_4549.transform(rec["lon"], rec["lat"])
+        pt_m = Point(x_m, y_m)
+        if not any(poly.covers(pt_m) for poly in core_boundaries.values()):  # type: ignore[attr-defined]
+            dropped_counts["outside_study_area"] += 1
             continue
         kind = classify_kind(rec["name"], tags)
         candidates.append(
@@ -735,7 +740,7 @@ def build_records(offline: bool = False) -> list[dict]:
 
     print(
         f"Filtered out {dropped_counts['filtered']} non-hospital/unnamed/out-of-bbox rows "
-        f"and {dropped_counts['outside_hangzhou']} non-Hangzhou rows; {len(candidates)} candidates remain"
+        f"and {dropped_counts['outside_study_area']} outside-study-area rows; {len(candidates)} candidates remain"
     )
     final = deduplicate(candidates)
     print(f"After deduplication: {len(final)} hospitals")
@@ -775,6 +780,7 @@ def validate_outputs(out_json: Path = OUT_JSON, out_csv: Path = OUT_CSV) -> None
         assert isinstance(rec["district"], str) and rec["district"].strip() != ""
         assert rec["category"] == "hospital"
         assert isinstance(rec["kind"], str) and rec["kind"].strip() != ""
+        assert rec["district"] in CORE_DISTRICTS, f"Outside 4-district study area: {rec}"
         lon, lat = rec["lon"], rec["lat"]
         assert isinstance(lon, (int, float)) and not math.isnan(lon) and math.isfinite(lon)
         assert isinstance(lat, (int, float)) and not math.isnan(lat) and math.isfinite(lat)

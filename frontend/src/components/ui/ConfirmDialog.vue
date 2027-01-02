@@ -51,24 +51,24 @@ const emit = defineEmits<{
       <AlertDialogContent
         class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1010] w-[min(92vw,360px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-pg-border-strong bg-white p-5 shadow-apple-lg"
       >
-        <AlertDialogTitle class="text-sm font-semibold text-pg-ink">
+        <AlertDialogTitle class="text-[15px] font-semibold text-pg-ink">
           {{ title }}
         </AlertDialogTitle>
         <AlertDialogDescription
           v-if="description"
-          class="mt-1.5 text-xs leading-relaxed text-pg-ink-muted"
+          class="mt-1.5 text-[14px] leading-relaxed text-pg-ink-muted"
         >
           {{ description }}
         </AlertDialogDescription>
 
         <div class="mt-4 flex items-center justify-end gap-2">
           <AlertDialogCancel
-            class="apple-press inline-flex h-8 items-center justify-center rounded-lg border border-pg-border-strong bg-white px-3.5 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted hover:text-pg-ink"
+            class="apple-press inline-flex h-8 items-center justify-center rounded-lg border border-pg-border-strong bg-white px-3.5 text-[14px] font-medium text-pg-ink-secondary hover:bg-pg-muted hover:text-pg-ink"
           >
             {{ cancelText }}
           </AlertDialogCancel>
           <AlertDialogAction
-            class="apple-press inline-flex h-8 items-center justify-center rounded-lg px-3.5 text-xs font-semibold text-white"
+            class="apple-press inline-flex h-8 items-center justify-center rounded-lg px-3.5 text-[14px] font-semibold text-white"
             :class="
               tone === 'danger'
                 ? 'bg-red-600 hover:bg-red-700'

@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 
 from shapely.geometry import LineString, Point, shape
 from shapely.ops import unary_union
@@ -37,11 +38,11 @@ class SimulatedTrackPoint:
 
 _GONGSHU_WORKERS: list[tuple[int, str, float, float, bool, float]] = [
     (311, "张明", 320.0, 30.0, True, 5.5),
-    (312, "李伟", 1100.0, 115.0, True, 6.2),
-    (313, "王静", 2250.0, 205.0, True, 6.8),
-    (314, "陈涛", 3450.0, 295.0, True, 7.2),
-    (315, "刘芳", 4820.0, 65.0, True, 8.0),
-    (316, "周强", 5180.0, 160.0, True, 8.5),
+    (312, "李伟", 1100.0, 115.0, True, 5.8),
+    (313, "王静", 2250.0, 205.0, True, 6.2),
+    (314, "陈涛", 3450.0, 295.0, True, 6.5),
+    (315, "刘芳", 4820.0, 65.0, True, 6.8),
+    (316, "周强", 5180.0, 160.0, True, 6.9),
     (317, "赵琳", 6050.0, 250.0, False, 0.0),
 ]
 
@@ -167,35 +168,56 @@ def build_habit_sample_lines() -> list[tuple[int, datetime, datetime, LineString
     return [(i, start + timedelta(days=i-6), start + timedelta(days=i-6) + duration, line) for i in range(1, 6)]
 
 
+def _expand_normal_points(fixes: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """将单程日常步行自然扩展为至少 1 小时的往返晨练行程（全部落在原走廊与常去地点内）。"""
+    pts: list[tuple[float, float]] = []
+    for f in fixes:
+        raw = f["point"]
+        pts.append((float(raw[1]), float(raw[0])))  # (lon, lat)
+    if len(pts) < 2:
+        return pts
+    one_way_s = (len(pts) - 1) * SIM_INTERVAL_SECONDS
+    if one_way_s >= 1600:
+        # 1 次往返 + 目的地公园休憩 6 分钟（36 个 10s 周期）
+        return pts + [pts[-1]] * 36 + pts[-2::-1]
+    # 短路线（约 14 分钟）：2 次往返 + 3 次 3 分钟休憩（18 个 10s 周期）
+    return pts + [pts[-1]] * 18 + pts[-2::-1] + [pts[0]] * 18 + pts[1:] + [pts[-1]] * 18 + pts[-2::-1]
+
+
 def build_demo_trajectory(mode: str = "normal") -> list[SimulatedTrackPoint]:
     start = datetime.combine(date.fromisoformat(SIM_DATE_STR), SIM_START_TIME, tzinfo=BEIJING_TZ)
+    if mode == "normal":
+        lonlats = _expand_normal_points(WALK["normal"]["fixes"])
+    else:
+        base = [(float(f["point"][1]), float(f["point"][0])) for f in WALK[mode]["fixes"]]
+        ext = [(float(p[1]), float(p[0])) for p in WALK.get("detour_ext", [])] if mode == "detour" else []
+        lonlats = base + ext
     return [
-        SimulatedTrackPoint(i, start + timedelta(seconds=i * SIM_INTERVAL_SECONDS),
-                            lonlat_to_metric(*fix["point"][::-1]), 90)
-        for i, fix in enumerate(WALK[mode]["fixes"])
+        SimulatedTrackPoint(i, start + timedelta(seconds=i * SIM_INTERVAL_SECONDS), lonlat_to_metric(lon, lat), 90)
+        for i, (lon, lat) in enumerate(lonlats)
     ]
 
 
 def build_initial_health_events() -> list[dict[str, object]]:
-    """构建老人与获授权家属可见的初始健康事件记录（不含位置坐标）。"""
+    """构建老人与获授权家属可见的初始健康事件记录（落在 08:00–10:00 窗口内，不含位置坐标）。"""
     sim_day = date.fromisoformat(SIM_DATE_STR)
     return [
         {
             "event_id": 1,
             "binding_id": DEMO_DEVICE_ID,
             "elder_id": DEMO_ELDER_ID,
-            "recorded_at": datetime.combine(sim_day, time(7, 30, 0), tzinfo=BEIJING_TZ),
+            "recorded_at": datetime.combine(sim_day, time(8, 0, 0), tzinfo=BEIJING_TZ),
             "event_type": "heart_rate",
             "value": 72.0,
-            "note": "晨起静息心率正常",
+            "note": "出发静息心率正常",
         },
         {
             "event_id": 2,
             "binding_id": DEMO_DEVICE_ID,
             "elder_id": DEMO_ELDER_ID,
-            "recorded_at": datetime.combine(sim_day, time(7, 55, 0), tzinfo=BEIJING_TZ),
+            "recorded_at": datetime.combine(sim_day, time(8, 5, 0), tzinfo=BEIJING_TZ),
             "event_type": "heart_rate",
             "value": 78.0,
-            "note": "出门前心率平稳",
+            "note": "行进初期心率平稳",
         },
     ]

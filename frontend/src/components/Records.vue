@@ -45,8 +45,8 @@ const role = ref<UserRole>('elder'),
   name = ref(''),
   community = ref(''),
   day = ref('daily'),
-  start = ref('07:00'),
-  end = ref('09:00')
+  start = ref('08:00'),
+  end = ref('10:00')
 const path = '/api/elders/' + elder + '/corridors'
 let alive = true
 onUnmounted(() => {
@@ -151,7 +151,7 @@ const visible = computed(() => users.value.filter((u) => !filter.value || u.role
           ><label
             >老人<select required v-model="eid">
               <option v-for="u in users.filter((u) => u.elder_id)" :key="u.user_id" :value="u.elder_id">
-                {{ u.name }} #{{ u.elder_id }}
+                {{ u.name }}
               </option>
             </select></label
           >
@@ -198,8 +198,8 @@ const visible = computed(() => users.value.filter((u) => !filter.value || u.role
         <option v-for="(label, r) in roles" :key="r" :value="r">{{ label }}</option>
       </select>
       <div class="entry" v-for="u in visible" :key="u.user_id">
-        <b>#{{ u.user_id }}　{{ u.name }}</b
-        ><span>{{ roles[u.role] }} · {{ u.community }}</span>
+        <b>{{ u.name }}</b
+        ><span>{{ roles[u.role] }} · {{ u.community }} · ID {{ u.user_id }}</span>
         <button
           class="tool"
           @click="

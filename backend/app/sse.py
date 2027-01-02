@@ -25,6 +25,16 @@ class SSEBroadcaster:
         self._subscribers: list[_Subscriber] = []
         self._lock = asyncio.Lock()
 
+    @property
+    def has_subscribers(self) -> bool:
+        """当前是否存在活跃 SSE 订阅连接。"""
+        return bool(self._subscribers)
+
+    async def subscriber_user_ids(self) -> set[int]:
+        """返回当前所有已订阅连接去重后的 user_id 集合。"""
+        async with self._lock:
+            return {sub.user_id for sub in self._subscribers}
+
     async def subscribe(self, user_id: int) -> _Subscriber:
         """注册新的 SSE 订阅者。"""
         sub = _Subscriber(user_id=user_id)

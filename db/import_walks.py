@@ -153,12 +153,12 @@ def build_patrol_edges_and_place_workers(
     long_pool = [e for e in kept if e[5] >= 15.0] or kept
     used_edges: set[int] = set()
     targets = [
-        (1, 220.0, 4.5, True),
-        (2, 460.0, 4.8, True),
+        (1, 220.0, 5.5, True),
+        (2, 460.0, 5.8, True),
         (3, 1250.0, 6.2, False),
-        (4, 2350.0, 6.8, False),
-        (5, 4800.0, 7.6, False),
-        (6, 5180.0, 8.2, False),
+        (4, 2350.0, 6.5, False),
+        (5, 4800.0, 6.8, False),
+        (6, 5180.0, 6.9, False),
         (7, 3600.0, 0.0, False),
     ]
     for j, target_d, speed_mps, want_route in targets:

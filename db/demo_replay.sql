@@ -35,6 +35,7 @@ DECLARE
     next_geom public.geometry;
     charge smallint;
     gap interval;
+    window_end timestamptz := '2026-12-28 10:00:00+08';
 BEGIN
     SELECT idx,sim_time,offline INTO STRICT pos,ts,offline_now FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
     bid := 1000+person;
@@ -74,6 +75,9 @@ BEGIN
                 SELECT geom INTO v_current_geom FROM sw.elder_latest_state WHERE elder_id=person;
                 -- 回归走廊后恢复原路线时留足移动时间，避免被误判为漂移。
                 ts := ts + greatest(10,ceil(public.ST_Distance(v_current_geom,sample.geom)/8)) * interval '1 second';
+                IF ts > window_end THEN
+                    RAISE EXCEPTION '已到达 10:00 演示窗口终点，请重置回放';
+                END IF;
             END IF;
             UPDATE sw.trip SET ended_at = greatest(ended_at, ts+interval '10 seconds')
             WHERE binding_id = bid AND trip_id = 6 AND ended_at IS NOT NULL AND ended_at <= ts;
@@ -85,6 +89,9 @@ BEGIN
     IF event_kind IS NOT NULL THEN
         SELECT geom,battery INTO STRICT v_current_geom,charge FROM sw.elder_latest_state WHERE elder_id=person;
         IF event_kind='disconnect' THEN
+            IF ts + interval '130 seconds' > window_end THEN
+                RAISE EXCEPTION '剩余演示窗口不足以模拟 130 秒断联，请重置回放';
+            END IF;
             ts := ts + interval '130 seconds';
             offline_now := true;
         ELSIF event_kind IN ('sos','fall') THEN
@@ -94,6 +101,9 @@ BEGIN
             next_geom := v_current_geom;
             gap := interval '10 seconds';
             IF event_kind='drift' THEN
+                IF ts + interval '10 seconds' > window_end THEN
+                    RAISE EXCEPTION '已到达 10:00 演示窗口终点，请重置回放';
+                END IF;
                 ts := ts + interval '10 seconds';
                 UPDATE sw.trip SET ended_at = greatest(ended_at, ts+interval '10 seconds')
                 WHERE binding_id = bid AND trip_id = 6 AND ended_at IS NOT NULL AND ended_at <= ts;
@@ -113,6 +123,9 @@ BEGIN
                 gap := interval '0 seconds';
             END IF;
             FOR i IN 1..(CASE WHEN event_kind='return_corridor' THEN 3 ELSE 1 END) LOOP
+                IF ts + gap > window_end THEN
+                    RAISE EXCEPTION '已到达 10:00 演示窗口终点，请重置回放';
+                END IF;
                 ts := ts + gap;
                 IF event_kind='return_corridor' AND NOT EXISTS (
                     SELECT 1 FROM sw.habit_corridor c WHERE c.elder_id=person
@@ -160,11 +173,12 @@ RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 DECLARE
     new_ts timestamptz;
     new_geom public.geometry(Point,4549);
+    window_end timestamptz := '2026-12-28 10:00:00+08';
 BEGIN
     IF lon IS NULL OR lat IS NULL OR lon::text IN ('NaN','Infinity','-Infinity') OR lat::text IN ('NaN','Infinity','-Infinity') THEN
         RAISE EXCEPTION '无效坐标';
     END IF;
-    SELECT sim_time + make_interval(secs => greatest(0.0, coalesce(step_seconds, 0.0)))
+    SELECT least(window_end, sim_time + make_interval(secs => greatest(0.0, coalesce(step_seconds, 0.0))))
     INTO STRICT new_ts FROM sw.demo_clock WHERE active_eid=person FOR UPDATE;
     new_geom := public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint(lon, lat), 4326), 4549);
     UPDATE sw.demo_clock SET sim_time = new_ts, offline = false WHERE active_eid = person;

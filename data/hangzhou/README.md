@@ -48,11 +48,11 @@ python db/hangzhou.py --prepare "$raw_dir"
 
 ## 杭州医院离线数据集
 
-[hospitals.json](hospitals.json) 与 [hospitals.csv](hospitals.csv) 是面向演示和急救选点整理的杭州医院离线数据集（UTF-8，共 230 条真实 OSM 记录，全部来自 OpenStreetMap Overpass API 并与 `features.csv.gz` 合并去重，按 ODbL 1.0 署名使用）。
+[hospitals.json](hospitals.json) 与 [hospitals.csv](hospitals.csv) 是面向演示和急救选点整理的杭州四城区研究区医院离线数据集（UTF-8，共 104 条真实 OSM 记录，全部来自 OpenStreetMap Overpass API 并与 `features.csv.gz` 合并去重，按 ODbL 1.0 署名使用）。
 
-- 覆盖范围：`lon 119.8–120.5`、`lat 29.95–30.5` 内落在杭州市各区行政边界内的医院。四核心区共 104 家（拱墅区 36、上城区 34、西湖区 27、滨江区 7），其余城区共 126 家（萧山区 62、临平区 23、余杭区 17、富阳区 16、钱塘区 8）；已剔除边界外的绍兴/海宁等地条目。
+- 覆盖范围：严格限定在拱墅区、上城区、西湖区、滨江区四城区行政边界（`ST_Covers`）内，共 104 家（拱墅区 36、上城区 34、西湖区 27、滨江区 7）；已剔除研究区外的 126 家医院（萧山区 62、临平区 23、余杭区 17、富阳区 16、钱塘区 8）以及边界外的绍兴/海宁等地条目。
 - 清洗口径：查询 `amenity=hospital` 与 `healthcare=hospital`（node/way/relation center）；过滤宠物/动物医院、药店、血液中心、疾控/公共卫生中心、医学科学院、在建院区、门栋子建筑及无名点位；按 `(osm_type, osm_id)`、同院区别名/归一化名称及近距离重复项去重，保留地址或官方全称更完整的记录。
-- 字段结构：JSON 为数组对象，CSV 表头为 `id,osm_type,osm_id,name,district,address,category,kind,lon,lat,source`。坐标为 WGS84（EPSG:4326），`kind` 分为综合医院（52）、专科医院（55）、社区卫生服务中心（43）、中医院（17）、妇幼保健（10）、医院（53）。其中 32 条附带 OSM 原始地址标签。
+- 字段结构：JSON 为数组对象，CSV 表头为 `id,osm_type,osm_id,name,district,address,category,kind,lon,lat,source`。坐标为 WGS84（EPSG:4326），`kind` 分为综合医院（33）、专科医院（27）、医院（18）、社区卫生服务中心（10）、中医院（10）、妇幼保健（6）。其中 23 条附带 OSM 原始地址标签。
 - 复现与校验：
 
 ```bash

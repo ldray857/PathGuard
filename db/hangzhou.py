@@ -272,6 +272,16 @@ def load_hospitals(conn, demo):
             ON CONFLICT (id) DO NOTHING""")
         row = conn.execute("SELECT count(*) FROM hangzhou_osm.hospital").fetchone()
         count = int(row[0]) if row else 0
+    # Ensure only hospitals strictly covered by the 4-district study area union remain
+    conn.execute("""
+        DELETE FROM hangzhou_osm.hospital h
+        WHERE NOT EXISTS (
+            SELECT 1 FROM (SELECT ST_Union(geom) AS geom FROM hangzhou_osm.boundary) b
+            WHERE ST_Covers(b.geom, h.geom)
+        )
+    """)
+    kept_row = conn.execute("SELECT count(*) FROM hangzhou_osm.hospital").fetchone()
+    count = int(kept_row[0]) if kept_row else 0
     conn.execute("CREATE INDEX IF NOT EXISTS hospital_geom_gist ON hangzhou_osm.hospital USING gist(geom)")
     conn.execute("ANALYZE hangzhou_osm.hospital")
     print("hospital", count)

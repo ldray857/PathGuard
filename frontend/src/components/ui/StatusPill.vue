@@ -49,7 +49,7 @@ const toneClasses = computed(() => {
 
 <template>
   <span
-    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none"
+    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[13px] font-semibold leading-none"
     :class="toneClasses.wrap"
   >
     <span

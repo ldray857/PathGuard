@@ -331,7 +331,7 @@ function canWorkerAccept(task: {
 
 <template>
   <aside
-    class="flex h-full w-full flex-col border-l border-[#E2E8F0] bg-white text-[13px] text-[#0F172A] md:w-[360px] md:shrink-0"
+    class="flex h-full w-full flex-col border-l border-[#E2E8F0] bg-white text-[14px] text-[#0F172A] md:w-[380px] md:shrink-0"
     aria-label="实时守护工作台"
   >
     <div class="pg-scroll flex-1 overflow-y-auto divide-y divide-[#E2E8F0]">
@@ -344,13 +344,13 @@ function canWorkerAccept(task: {
               <div class="truncate text-[16px] font-semibold tracking-tight text-[#0F172A]">
                 {{ elder?.name ?? '未绑定老人' }}
               </div>
-              <div class="mt-0.5 flex items-center gap-1 text-[12px] text-[#64748B]">
+              <div class="mt-0.5 flex items-center gap-1 text-[13px] text-[#64748B]">
                 <MapPin class="h-3.5 w-3.5 shrink-0" />
                 <span class="truncate">{{ elder?.community ?? '--' }}</span>
               </div>
             </div>
             <span
-              class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[13px] font-medium"
               :class="
                 latest?.offline
                   ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
@@ -363,15 +363,15 @@ function canWorkerAccept(task: {
             </span>
           </div>
 
-          <div class="mt-4 grid grid-cols-3 divide-x divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] py-2.5 text-[12px]">
-            <div class="px-3">
-              <div class="text-[11px] text-[#64748B]">电量</div>
+          <div class="mt-4 grid grid-cols-3 divide-x divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] py-2.5 text-[14px]">
+            <div class="px-2.5">
+              <div class="text-[13px] text-[#64748B]">电量</div>
               <div class="tabular mt-0.5 font-semibold text-[#0F172A]">
                 {{ latest?.battery != null ? `${latest.battery}%` : '--' }}
               </div>
             </div>
-            <div class="px-3">
-              <div class="text-[11px] text-[#64748B]">路线状态</div>
+            <div class="px-2.5">
+              <div class="text-[13px] text-[#64748B]">路线状态</div>
               <div
                 class="mt-0.5 truncate font-semibold"
                 :class="
@@ -383,8 +383,8 @@ function canWorkerAccept(task: {
                 {{ corridorText }}
               </div>
             </div>
-            <div class="px-3">
-              <div class="text-[11px] text-[#64748B]">最近定位</div>
+            <div class="px-2.5">
+              <div class="text-[13px] text-[#64748B]">最近定位</div>
               <div class="tabular mt-0.5 font-semibold text-[#334155]">
                 {{ latest?.last_valid_at ? formatTimeShort(latest.last_valid_at) : '--:--' }}
               </div>
@@ -395,17 +395,17 @@ function canWorkerAccept(task: {
         <!-- Rescue Progress Banner -->
         <section v-if="rescueActive && rescue" class="px-5 py-3.5">
           <div class="rounded-lg border px-3.5 py-3" :class="rescueMeta.badgeClass">
-            <div class="flex items-center justify-between gap-2 text-[13px] font-semibold">
+            <div class="flex items-center justify-between gap-2 text-[14px] font-semibold">
               <span class="inline-flex items-center gap-1.5">
                 <CarFront v-if="rescue.transport === 'taxi'" class="h-4 w-4" />
                 <span v-else class="h-2 w-2 rounded-full animate-pulse" :class="rescueMeta.dotClass" />
                 {{ rescueMeta.label }}
               </span>
-              <span v-if="rescue.eta_seconds != null" class="tabular text-[11px]">
+              <span v-if="rescue.eta_seconds != null" class="tabular text-[13px]">
                 {{ formatEta(rescue.eta_seconds) }}
               </span>
             </div>
-            <p class="mt-1 text-[12px] leading-relaxed opacity-90">
+            <p class="mt-1 text-[13px] leading-relaxed opacity-90">
               {{
                 rescue.message ||
                 [
@@ -438,21 +438,21 @@ function canWorkerAccept(task: {
             </div>
             <button
               type="button"
-              class="text-[12px] font-medium text-[#003F88] hover:underline"
+              class="text-[13px] font-medium text-[#003F88] hover:underline"
               @click="store.openModal('alerts')"
             >
               查看详情
             </button>
           </div>
 
-          <ul v-if="activeAlert?.reason?.length" class="mt-2 space-y-0.5 pl-5 text-[12px] text-[#334155]">
+          <ul v-if="activeAlert?.reason?.length" class="mt-2 space-y-0.5 pl-5 text-[13px] text-[#334155]">
             <li v-for="r in activeAlert.reason" :key="r" class="list-disc">{{ formatReason(r) }}</li>
           </ul>
-          <p v-else class="mt-1.5 text-[12px] leading-relaxed text-[#64748B]">
+          <p v-else class="mt-1.5 text-[13px] leading-relaxed text-[#64748B]">
             偏离路线、停留过久或触发求助时会第一时间提醒。
           </p>
 
-          <div v-if="activeAlert || (props.demo && store.simState?.playback_enabled && !rescueActive)" class="mt-3 flex flex-wrap gap-2">
+          <div v-if="activeAlert || (props.demo && store.simState?.playback_enabled && !rescueActive)" class="mt-3 grid grid-cols-2 gap-2">
             <ConfirmDialog
               v-if="activeAlert && store.permissions.can_confirm_safe"
               :title="`确认${elder?.name ?? '老人'}已平安？`"
@@ -462,7 +462,7 @@ function canWorkerAccept(task: {
               @confirm="store.confirmSafe(activeAlert.alert_id)"
             >
               <template #trigger>
-                <AppleButton variant="primary" size="sm" :pill="false" :disabled="actionBusy">
+                <AppleButton variant="primary" size="md" :pill="false" block :disabled="actionBusy">
                   <CheckCircle2 class="h-3.5 w-3.5" />
                   <span>确认平安</span>
                 </AppleButton>
@@ -472,8 +472,9 @@ function canWorkerAccept(task: {
             <AppleButton
               v-if="activeAlert && store.permissions.can_request_assist && !hasOpenTask"
               variant="soft"
-              size="sm"
+              size="md"
               :pill="false"
+              block
               :disabled="actionBusy"
               @click="handleRequestAssist(activeAlert.alert_id)"
             >
@@ -484,21 +485,21 @@ function canWorkerAccept(task: {
             <template v-if="props.demo && store.simState?.playback_enabled && !rescueActive">
               <button
                 type="button"
-                class="apple-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] px-2.5 text-[12px] font-medium text-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
+                class="apple-press inline-flex h-9 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] px-3 text-[14px] font-medium text-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
                 :disabled="actionBusy"
                 @click="sendQuickAssist"
               >
-                <HandHelping class="h-3.5 w-3.5" />
-                普通求助
+                <HandHelping class="h-3.5 w-3.5 shrink-0" />
+                <span>普通求助</span>
               </button>
               <button
                 type="button"
-                class="apple-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[12px] font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                class="apple-press inline-flex h-9 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-3 text-[14px] font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                 :disabled="actionBusy"
                 @click="sendQuickSos"
               >
-                <Siren class="h-3.5 w-3.5" />
-                SOS 送医
+                <Siren class="h-3.5 w-3.5 shrink-0" />
+                <span>SOS 送医</span>
               </button>
             </template>
           </div>
@@ -516,7 +517,7 @@ function canWorkerAccept(task: {
             </div>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[#64748B] transition-colors hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[13px] font-medium text-[#64748B] transition-colors hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
               :disabled="store.nearbyLoading"
               @click="store.refreshNearbyWorkers(true)"
             >
@@ -529,7 +530,7 @@ function canWorkerAccept(task: {
             <li
               v-for="w in topWorkers"
               :key="w.user_id"
-              class="flex items-center justify-between py-2 text-[12px]"
+              class="flex items-center justify-between py-2 text-[14px]"
             >
               <div class="flex min-w-0 items-center gap-2">
                 <span
@@ -540,31 +541,31 @@ function canWorkerAccept(task: {
                 <span class="truncate font-medium text-[#334155]">{{ w.name }}</span>
                 <span
                   v-if="w.assigned"
-                  class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200"
+                  class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[13px] font-medium text-amber-800 border border-amber-200"
                 >
                   {{ assignedWorkerLabel() }}
                 </span>
               </div>
-              <span class="tabular shrink-0 text-[11px] text-[#64748B]">
+              <span class="tabular shrink-0 text-[13px] text-[#64748B]">
                 {{ formatMeters(w.distance_m) }}
               </span>
             </li>
           </ul>
-          <p v-else class="mt-2 text-[12px] text-[#64748B]">正在同步附近在岗人员</p>
+          <p v-else class="mt-2 text-[13px] text-[#64748B]">正在同步附近在岗人员</p>
         </section>
 
         <!-- Service Workbench Navigation (migrated from top bar) -->
         <section class="px-5 py-4" aria-label="功能服务入口">
           <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[13px] font-semibold text-[#0F172A]">功能服务</h2>
-            <span class="text-[11px] text-[#64748B]">{{ familyServices.length }} 项</span>
+            <h2 class="text-[15px] font-semibold text-[#0F172A]">功能服务</h2>
+            <span class="text-[13px] text-[#64748B]">{{ familyServices.length }} 项</span>
           </div>
           <nav class="grid grid-cols-2 gap-2" aria-label="家属功能菜单">
             <button
               v-for="item in familyServices"
               :key="item.key"
               type="button"
-              class="apple-press flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-[12px] font-medium transition-colors"
+              class="apple-press flex h-10 items-center justify-between gap-1.5 rounded-lg border px-2.5 text-[14px] font-medium transition-colors"
               :class="[
                 item.spanFull ? 'col-span-2' : '',
                 store.activeModal === item.key
@@ -574,7 +575,7 @@ function canWorkerAccept(task: {
               :aria-pressed="store.activeModal === item.key"
               @click="store.openModal(item.key)"
             >
-              <span class="flex min-w-0 items-center gap-2">
+              <span class="flex min-w-0 items-center gap-1.5">
                 <component
                   :is="item.icon"
                   class="h-4 w-4 shrink-0"
@@ -584,7 +585,7 @@ function canWorkerAccept(task: {
               </span>
               <span
                 v-if="item.badge != null"
-                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[13px] font-semibold leading-none tabular"
                 :class="badgeClass(item.badgeTone, store.activeModal === item.key)"
               >
                 {{ item.badge }}
@@ -604,12 +605,12 @@ function canWorkerAccept(task: {
               : 'bg-[#EEF4FB]'
           "
         >
-          <div class="flex items-center gap-2.5 text-[20px] font-semibold text-[#0F172A]">
-            <ShieldCheck v-if="!activeAlert && !rescueActive" class="h-7 w-7 text-[#003F88]" />
-            <AlertTriangle v-else class="h-7 w-7 text-amber-600" />
+          <div class="flex items-center gap-2.5 text-[16px] font-semibold text-[#0F172A]">
+            <ShieldCheck v-if="!activeAlert && !rescueActive" class="h-6 w-6 text-[#003F88]" />
+            <AlertTriangle v-else class="h-6 w-6 text-amber-600" />
             <span>{{ rescueActive ? rescueMeta.label : activeAlert ? '已发出提醒' : '一切正常' }}</span>
           </div>
-          <p class="mt-2 text-[15px] leading-relaxed text-[#334155]">
+          <p class="mt-2 text-[14px] leading-relaxed text-[#334155]">
             {{
               rescueActive && rescue?.message
                 ? rescue.message
@@ -624,16 +625,16 @@ function canWorkerAccept(task: {
         <section class="space-y-3 px-5 py-4">
           <button
             type="button"
-            class="apple-press flex h-14 w-full items-center justify-center gap-2.5 rounded-xl bg-red-600 text-[18px] font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+            class="apple-press flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-red-600 text-[16px] font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
             :disabled="actionBusy"
             @click="sendQuickSos"
           >
-            <Siren class="h-6 w-6" />
+            <Siren class="h-5 w-5" />
             <span>SOS 紧急求助</span>
           </button>
           <button
             type="button"
-            class="apple-press flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#C5D7EE] bg-[#EEF4FB] text-[16px] font-semibold text-[#003F88] transition-colors hover:bg-[#E3EDF9] disabled:opacity-50"
+            class="apple-press flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#C5D7EE] bg-[#EEF4FB] text-[15px] font-semibold text-[#003F88] transition-colors hover:bg-[#E3EDF9] disabled:opacity-50"
             :disabled="actionBusy"
             @click="sendQuickAssist"
           >
@@ -644,16 +645,16 @@ function canWorkerAccept(task: {
 
         <!-- Device Status -->
         <section class="px-5 py-4">
-          <div class="grid grid-cols-2 divide-x divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] py-3 text-[15px]">
+          <div class="grid grid-cols-2 divide-x divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] py-3 text-[14px]">
             <div class="flex items-center justify-center gap-2 px-3">
-              <BatteryCharging class="h-5 w-5 text-[#003F88]" />
+              <BatteryCharging class="h-4 w-4 text-[#003F88]" />
               <span class="tabular font-semibold text-[#0F172A]">
                 电量 {{ latest?.battery != null ? `${latest.battery}%` : '--' }}
               </span>
             </div>
             <div class="flex items-center justify-center gap-2 px-3">
-              <Wifi v-if="!latest?.offline" class="h-5 w-5 text-[#003F88]" />
-              <WifiOff v-else class="h-5 w-5 text-[#64748B]" />
+              <Wifi v-if="!latest?.offline" class="h-4 w-4 text-[#003F88]" />
+              <WifiOff v-else class="h-4 w-4 text-[#64748B]" />
               <span class="font-semibold text-[#0F172A]">
                 {{ latest?.offline ? '手表离线' : '定位正常' }}
               </span>
@@ -667,7 +668,7 @@ function canWorkerAccept(task: {
             <h3 class="text-[15px] font-semibold text-[#0F172A]">谁能看到我的位置</h3>
             <button
               type="button"
-              class="text-[13px] font-medium text-[#003F88] hover:underline"
+              class="text-[14px] font-medium text-[#003F88] hover:underline"
               @click="store.openModal('access')"
             >
               管理
@@ -679,7 +680,7 @@ function canWorkerAccept(task: {
               :key="`${item.user_id}-${item.scope}`"
               class="flex items-center justify-between py-2"
             >
-              <span class="font-medium text-[#0F172A]">{{ item.user_name || `#${item.user_id}` }}</span>
+              <span class="font-medium text-[#0F172A]">{{ item.user_name || `账号 ${item.user_id}` }}</span>
               <span class="text-[#64748B]">{{ formatScope(item.scope) }}</span>
             </li>
           </ul>
@@ -694,7 +695,7 @@ function canWorkerAccept(task: {
               v-for="item in elderServices"
               :key="item.key"
               type="button"
-              class="apple-press flex h-12 items-center justify-center gap-2 rounded-lg border px-3 text-[15px] font-medium transition-colors"
+              class="apple-press flex h-11 items-center justify-center gap-2 rounded-lg border px-3 text-[14px] font-medium transition-colors"
               :class="[
                 item.spanFull ? 'col-span-2' : '',
                 store.activeModal === item.key
@@ -706,7 +707,7 @@ function canWorkerAccept(task: {
             >
               <component
                 :is="item.icon"
-                class="h-5 w-5 shrink-0"
+                class="h-4 w-4 shrink-0"
                 :class="store.activeModal === item.key ? 'text-[#003F88]' : 'text-[#64748B]'"
               />
               <span>{{ item.label }}</span>
@@ -724,13 +725,13 @@ function canWorkerAccept(task: {
               <div class="truncate text-[16px] font-semibold tracking-tight text-[#0F172A]">
                 {{ store.currentUser?.name ?? '社区网格员' }}
               </div>
-              <div class="mt-0.5 flex items-center gap-1 text-[12px] text-[#64748B]">
+              <div class="mt-0.5 flex items-center gap-1 text-[13px] text-[#64748B]">
                 <MapPin class="h-3.5 w-3.5 shrink-0" />
                 <span class="truncate">{{ store.currentUser?.community ?? '--' }}</span>
               </div>
             </div>
             <span
-              class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[13px] font-medium"
               :class="
                 !workerRegistered
                   ? 'border-amber-200 bg-amber-50 text-amber-800'
@@ -745,7 +746,7 @@ function canWorkerAccept(task: {
 
           <p
             v-if="!workerRegistered"
-            class="mt-3 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800"
+            class="mt-3 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800"
           >
             <span>尚未登记值班坐标，当前不会收到就近派单。</span>
             <button
@@ -757,7 +758,7 @@ function canWorkerAccept(task: {
               去登记
             </button>
           </p>
-          <p v-else class="mt-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-3 py-2 text-[12px] leading-relaxed text-[#475569]">
+          <p v-else class="mt-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-3 py-2 text-[13px] leading-relaxed text-[#475569]">
             接单前仅显示受邀任务概况与社区；接单后开放老人最新位置与前往指引，确认平安后立即收回权限。
           </p>
         </section>
@@ -765,23 +766,23 @@ function canWorkerAccept(task: {
         <!-- Active Assigned Guidance -->
         <section v-if="workerAssignedTask?.guidance" class="px-5 py-4">
           <div class="rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] p-3.5">
-            <div class="flex items-center justify-between gap-2 text-[12px] font-semibold text-[#003F88]">
+            <div class="flex items-center justify-between gap-2 text-[14px] font-semibold text-[#003F88]">
               <span class="inline-flex items-center gap-1.5">
                 <Compass class="h-4 w-4" />
                 <span>当前前往指引 · 工单 #{{ workerAssignedTask.task_id }}</span>
               </span>
               <button
                 type="button"
-                class="text-[11px] font-medium text-[#003F88] hover:underline"
+                class="text-[13px] font-medium text-[#003F88] hover:underline"
                 @click="store.openModal('tasks')"
               >
                 提交反馈
               </button>
             </div>
-            <p class="mt-1.5 text-[12px] font-medium leading-relaxed text-[#0F172A]">
+            <p class="mt-1.5 text-[14px] font-medium leading-relaxed text-[#0F172A]">
               {{ workerAssignedTask.guidance.summary_text }}
             </p>
-            <div class="mt-2.5 grid grid-cols-3 divide-x divide-[#C5D7EE] border-t border-[#C5D7EE] pt-2 text-[11px]">
+            <div class="mt-2.5 grid grid-cols-3 divide-x divide-[#C5D7EE] border-t border-[#C5D7EE] pt-2 text-[13px]">
               <div class="pr-2">
                 <div class="text-[#64748B]">方位</div>
                 <div class="tabular mt-0.5 font-semibold text-[#0F172A]">
@@ -811,13 +812,13 @@ function canWorkerAccept(task: {
         <!-- Invited & Active Tasks -->
         <section class="px-5 py-4 space-y-2.5">
           <div class="flex items-center justify-between">
-            <h3 class="text-[14px] font-semibold text-[#0F172A]">
+            <h3 class="text-[15px] font-semibold text-[#0F172A]">
               我的协助任务
-              <span class="ml-1 tabular text-[12px] text-[#003F88]">{{ workerOpenTasks.length }} 单</span>
+              <span class="ml-1 tabular text-[13px] text-[#003F88]">{{ workerOpenTasks.length }} 单</span>
             </h3>
             <button
               type="button"
-              class="text-[12px] font-medium text-[#003F88] hover:underline"
+              class="text-[13px] font-medium text-[#003F88] hover:underline"
               @click="store.openModal('tasks')"
             >
               全部工单
@@ -825,19 +826,19 @@ function canWorkerAccept(task: {
           </div>
 
           <div v-if="workerOpenTasks.length" class="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-white">
-            <article v-for="task in workerOpenTasks.slice(0, 3)" :key="task.task_id" class="p-3 text-[12px]">
+            <article v-for="task in workerOpenTasks.slice(0, 3)" :key="task.task_id" class="p-3 text-[14px]">
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5 font-semibold text-[#0F172A]">
                   <span>工单 #{{ task.task_id }}</span>
                   <span
                     v-if="task.level"
-                    class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                    class="rounded border px-1.5 py-0.5 text-[13px] font-semibold"
                     :class="ALERT_LEVEL_META[task.level]?.chipClass"
                   >
                     L{{ task.level }}
                   </span>
                 </div>
-                <span class="text-[11px] font-medium text-[#64748B]">
+                <span class="text-[13px] font-medium text-[#64748B]">
                   {{
                     task.assignee_id === store.currentUserId
                       ? '已接单'
@@ -847,7 +848,7 @@ function canWorkerAccept(task: {
                   }}
                 </span>
               </div>
-              <p class="mt-1 text-[11px] text-[#64748B]">
+              <p class="mt-1 text-[13px] text-[#64748B]">
                 {{ task.community }}
                 <span v-if="task.reasons?.length">
                   · {{ task.reasons.map(formatReason).join('、') }}
@@ -877,7 +878,7 @@ function canWorkerAccept(task: {
               </div>
             </article>
           </div>
-          <p v-else class="rounded-lg border border-dashed border-[#CBD5E1] px-3 py-5 text-center text-[12px] text-[#64748B]">
+          <p v-else class="rounded-lg border border-dashed border-[#CBD5E1] px-3 py-5 text-center text-[13px] text-[#64748B]">
             当前暂无分派给您的协助任务
           </p>
         </section>
@@ -885,15 +886,15 @@ function canWorkerAccept(task: {
         <!-- Worker Service Navigation -->
         <section class="px-5 py-4" aria-label="执勤功能入口">
           <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[13px] font-semibold text-[#0F172A]">执勤功能</h2>
-            <span class="text-[11px] text-[#64748B]">{{ workerServices.length }} 项</span>
+            <h2 class="text-[15px] font-semibold text-[#0F172A]">执勤功能</h2>
+            <span class="text-[13px] text-[#64748B]">{{ workerServices.length }} 项</span>
           </div>
           <nav class="grid grid-cols-2 gap-2" aria-label="网格员功能菜单">
             <button
               v-for="item in workerServices"
               :key="item.key"
               type="button"
-              class="apple-press flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-[12px] font-medium transition-colors"
+              class="apple-press flex h-10 items-center justify-between gap-1.5 rounded-lg border px-2.5 text-[14px] font-medium transition-colors"
               :class="[
                 item.spanFull ? 'col-span-2' : '',
                 store.activeModal === item.key
@@ -903,7 +904,7 @@ function canWorkerAccept(task: {
               :aria-pressed="store.activeModal === item.key"
               @click="store.openModal(item.key)"
             >
-              <span class="flex min-w-0 items-center gap-2">
+              <span class="flex min-w-0 items-center gap-1.5">
                 <component
                   :is="item.icon"
                   class="h-4 w-4 shrink-0"
@@ -913,7 +914,7 @@ function canWorkerAccept(task: {
               </span>
               <span
                 v-if="item.badge != null"
-                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[13px] font-semibold leading-none tabular"
                 :class="badgeClass(item.badgeTone, store.activeModal === item.key)"
               >
                 {{ item.badge }}
@@ -928,54 +929,54 @@ function canWorkerAccept(task: {
         <!-- Infrastructure Summary -->
         <section class="px-5 py-4 space-y-3">
           <div class="flex items-center justify-between">
-            <h3 class="text-[14px] font-semibold text-[#0F172A]">杭州基础设施</h3>
-            <span class="rounded-md border border-[#E2E8F0] bg-[#F7F9FC] px-2 py-0.5 text-[11px] font-medium text-[#334155]">
+            <h3 class="text-[15px] font-semibold text-[#0F172A]">杭州基础设施</h3>
+            <span class="rounded-md border border-[#E2E8F0] bg-[#F7F9FC] px-2 py-0.5 text-[13px] font-medium text-[#334155]">
               PostGIS
             </span>
           </div>
           <div class="grid grid-cols-2 overflow-hidden rounded-lg border border-[#E2E8F0] bg-white">
             <div class="border-b border-r border-[#E2E8F0] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
-                <Hospital class="h-3.5 w-3.5 text-[#003F88]" />
+              <div class="flex items-center gap-1.5 text-[13px] text-[#64748B]">
+                <Hospital class="h-4 w-4 text-[#be123c]" />
                 <span>杭州医院</span>
               </div>
-              <div class="tabular mt-1 text-[20px] font-semibold text-[#0F172A]">
+              <div class="tabular mt-1 text-[16px] font-semibold text-[#0F172A]">
                 {{ store.totalHospitalCount }}
-                <span class="text-[12px] font-normal text-[#64748B]">家</span>
+                <span class="text-[13px] font-normal text-[#64748B]">家</span>
               </div>
             </div>
             <div class="border-b border-[#E2E8F0] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
-                <Users class="h-3.5 w-3.5 text-[#003F88]" />
+              <div class="flex items-center gap-1.5 text-[13px] text-[#64748B]">
+                <Users class="h-4 w-4 text-[#003F88]" />
                 <span>网格员</span>
               </div>
-              <div class="tabular mt-1 text-[20px] font-semibold text-[#0F172A]">
+              <div class="tabular mt-1 text-[16px] font-semibold text-[#0F172A]">
                 {{ workerStats.onDuty }}
-                <span class="text-[12px] font-normal text-[#64748B]">/ {{ workerStats.total }} 在岗</span>
+                <span class="text-[13px] font-normal text-[#64748B]">/ {{ workerStats.total }} 在岗</span>
               </div>
             </div>
             <div class="border-r border-[#E2E8F0] p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
-                <AlertTriangle class="h-3.5 w-3.5 text-amber-600" />
+              <div class="flex items-center gap-1.5 text-[13px] text-[#64748B]">
+                <AlertTriangle class="h-4 w-4 text-amber-600" />
                 <span>风险区</span>
               </div>
-              <div class="tabular mt-1 text-[18px] font-semibold text-[#0F172A]">
+              <div class="tabular mt-1 text-[16px] font-semibold text-[#0F172A]">
                 {{ dangerZoneCount }}
-                <span class="text-[12px] font-normal text-[#64748B]">处</span>
+                <span class="text-[13px] font-normal text-[#64748B]">处</span>
               </div>
             </div>
             <div class="p-3">
-              <div class="flex items-center gap-1.5 text-[11px] text-[#64748B]">
-                <Compass class="h-3.5 w-3.5 text-[#003F88]" />
+              <div class="flex items-center gap-1.5 text-[13px] text-[#64748B]">
+                <Compass class="h-4 w-4 text-[#003F88]" />
                 <span>参考步道</span>
               </div>
-              <div class="tabular mt-1 text-[18px] font-semibold text-[#0F172A]">
+              <div class="tabular mt-1 text-[16px] font-semibold text-[#0F172A]">
                 {{ walkwayCount }}
-                <span class="text-[12px] font-normal text-[#64748B]">条</span>
+                <span class="text-[13px] font-normal text-[#64748B]">条</span>
               </div>
             </div>
           </div>
-          <div class="flex items-center justify-between text-[12px]">
+          <div class="flex items-center justify-between text-[14px]">
             <span class="inline-flex items-center gap-1.5 text-[#64748B]">
               <ClipboardList class="h-3.5 w-3.5 text-[#64748B]" />
               活跃协助工单
@@ -987,12 +988,12 @@ function canWorkerAccept(task: {
         <!-- All Elders Overview (formal device/binding in live mode, live replay in demo mode) -->
         <section class="px-5 py-4 space-y-2">
           <div class="flex items-center justify-between">
-            <h3 class="text-[14px] font-semibold text-[#0F172A]">
+            <h3 class="text-[15px] font-semibold text-[#0F172A]">
               {{ props.demo ? '四位老人运行总览' : '在册老人与设备总览' }}
             </h3>
             <button
               type="button"
-              class="inline-flex items-center gap-1 text-[12px] font-medium text-[#003F88] hover:underline"
+              class="inline-flex items-center gap-1 text-[13px] font-medium text-[#003F88] hover:underline"
               @click="store.refreshWalkersSummary()"
             >
               <RefreshCw class="h-3 w-3" />
@@ -1008,8 +1009,8 @@ function canWorkerAccept(task: {
               @click="store.focusPerson(item.elder_id)"
             >
               <div class="min-w-0">
-                <div class="font-medium text-[#0F172A]">{{ item.name }}</div>
-                <div class="mt-0.5 flex items-center gap-2 text-[11px] text-[#64748B]">
+                <div class="text-[14px] font-medium text-[#0F172A]">{{ item.name }}</div>
+                <div class="mt-0.5 flex items-center gap-2 text-[13px] text-[#64748B]">
                   <span>{{ item.community }}</span>
                   <span v-if="props.demo">
                     {{
@@ -1030,7 +1031,7 @@ function canWorkerAccept(task: {
               <div class="shrink-0 text-right">
                 <template v-if="props.demo">
                   <span
-                    class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                    class="rounded border px-1.5 py-0.5 text-[13px] font-semibold"
                     :class="
                       item.offline
                         ? 'border-[#E2E8F0] bg-[#F7F9FC] text-[#64748B]'
@@ -1043,13 +1044,13 @@ function canWorkerAccept(task: {
                   >
                     {{ item.offline ? '离线' : item.active_alert_level ? `L${item.active_alert_level}` : '正常' }}
                   </span>
-                  <div class="mt-0.5 tabular text-[10px] text-[#64748B]">
+                  <div class="mt-0.5 tabular text-[13px] text-[#64748B]">
                     {{ progressPercent(item.current_index, item.total_points) }}%
                   </div>
                 </template>
                 <span
                   v-else
-                  class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                  class="rounded border px-1.5 py-0.5 text-[13px] font-semibold"
                   :class="
                     item.bound && item.device_status === 'online'
                       ? 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88]'
@@ -1070,7 +1071,7 @@ function canWorkerAccept(task: {
                 </span>
               </div>
             </button>
-            <p v-if="!adminWalkers.length" class="py-4 text-center text-[12px] text-[#64748B]">
+            <p v-if="!adminWalkers.length" class="py-4 text-center text-[13px] text-[#64748B]">
               暂无运行记录
             </p>
           </div>
@@ -1079,15 +1080,15 @@ function canWorkerAccept(task: {
         <!-- Admin Service Navigation (migrated from top bar) -->
         <section class="px-5 py-4" aria-label="管理工作台入口">
           <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[13px] font-semibold text-[#0F172A]">管理功能</h2>
-            <span class="text-[11px] text-[#64748B]">{{ adminServices.length }} 项</span>
+            <h2 class="text-[15px] font-semibold text-[#0F172A]">管理功能</h2>
+            <span class="text-[13px] text-[#64748B]">{{ adminServices.length }} 项</span>
           </div>
           <nav class="grid grid-cols-2 gap-2" aria-label="管理员功能菜单">
             <button
               v-for="item in adminServices"
               :key="item.key"
               type="button"
-              class="apple-press flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-[12px] font-medium transition-colors"
+              class="apple-press flex h-10 items-center justify-between gap-1.5 rounded-lg border px-2.5 text-[14px] font-medium transition-colors"
               :class="[
                 item.spanFull ? 'col-span-2' : '',
                 store.activeModal === item.key
@@ -1097,7 +1098,7 @@ function canWorkerAccept(task: {
               :aria-pressed="store.activeModal === item.key"
               @click="store.openModal(item.key)"
             >
-              <span class="flex min-w-0 items-center gap-2">
+              <span class="flex min-w-0 items-center gap-1.5">
                 <component
                   :is="item.icon"
                   class="h-4 w-4 shrink-0"
@@ -1107,7 +1108,7 @@ function canWorkerAccept(task: {
               </span>
               <span
                 v-if="item.badge != null"
-                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[13px] font-semibold leading-none tabular"
                 :class="badgeClass(item.badgeTone, store.activeModal === item.key)"
               >
                 {{ item.badge }}
@@ -1119,7 +1120,7 @@ function canWorkerAccept(task: {
     </div>
 
     <!-- Subtle Status Footer -->
-    <div class="flex shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-[#F7F9FC] px-5 py-2.5 text-[11px] text-[#64748B]">
+    <div class="flex shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-[#F7F9FC] px-5 py-2.5 text-[13px] text-[#64748B]">
       <span class="inline-flex items-center gap-1.5">
         <Activity class="h-3.5 w-3.5" :class="store.sseState === 'open' ? 'text-[#003F88]' : 'text-amber-600'" />
         {{ store.sseState === 'open' ? '实时连接正常' : '连接已断开' }}

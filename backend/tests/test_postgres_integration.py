@@ -54,7 +54,7 @@ async def _verify_repository(repo: PostgresPathGuardRepository) -> None:
     assert len(layers_family.workers.features) == 28
     # 周边 5km 动态网格员查询 + 杭州医院查询
     nearby = await repo.get_nearby_workers(users[202], DEMO_ELDER_ID, radius_m=5000.0, force=True)
-    assert nearby.refresh_interval_seconds == 30
+    assert nearby.refresh_interval_seconds == 1
     assert len(nearby.workers) >= 4
     assert all(w.distance_m <= 5000.0 for w in nearby.workers)
     h_low = await repo.get_hospitals_in_bbox(users[202], 120.1, 30.2, 120.2, 30.35, 12)

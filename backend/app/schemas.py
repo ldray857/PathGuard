@@ -229,7 +229,7 @@ class NearbyWorkersResponse(BaseModel):
     computed_at: datetime
     next_refresh_at: datetime
     next_refresh_seconds: int
-    refresh_interval_seconds: int = 30
+    refresh_interval_seconds: int = 1
     workers: list[NearbyWorkerItem] = Field(default_factory=list)
 
 

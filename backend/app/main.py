@@ -1,8 +1,10 @@
 """知归 PathGuard FastAPI 主应用入口。"""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 import psycopg
@@ -13,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.auth import resolve_current_user, resolve_stream_user, session_active
 from app.auth import router as auth_router
 from app.config import get_settings
-from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS
+from app.constants import DEMO_ELDER_ID, SIM_TOTAL_POINTS, WORKER_TICK_MAX_MULTIPLIER
 from app.ingest import ingestion, monitor
 from app.operations import operations
 from app.repositories.base import PathGuardRepository
@@ -76,6 +78,7 @@ class AppContainer:
                         self.broadcaster,
                         self.settings.simulation_default_speed,
                         can_view_rescue=self._can_view_rescue,
+                        sync_workers_cb=self.sync_workers_for_elder,
                     )
         else:
             mock_repo = MockPathGuardRepository()
@@ -86,7 +89,76 @@ class AppContainer:
                 broadcaster=self.broadcaster,
                 default_speed=self.settings.simulation_default_speed,
                 can_view_rescue=self._can_view_rescue,
+                sync_workers_cb=self.sync_workers_for_elder,
             )
+
+    async def publish_workers_for_elders(self, target_elders: set[int]) -> None:
+        """按订阅者权限立即推送指定老人的周边网格员最新位置（SSE event: workers）。"""
+        if not target_elders or not self.broadcaster.has_subscribers:
+            return
+        sub_uids = await self.broadcaster.subscriber_user_ids()
+        user_elder_map: dict[int, dict[int, dict[str, Any]]] = {}
+        for uid in sub_uids:
+            if isinstance(self.repo, PostgresPathGuardRepository):
+                user = await self.repo.lookup_user(uid)
+            elif isinstance(self.repo, MockPathGuardRepository):
+                user = self.repo._user_map.get(uid)
+            else:
+                continue
+            if user is None or user.role == "admin":
+                continue
+            try:
+                elders = await self.repo.list_elders(user)
+            except HTTPException:
+                continue
+            for elder in elders:
+                if elder.elder_id not in target_elders:
+                    continue
+                sim = self.simulators.get(elder.elder_id)
+                assigned_id = (
+                    sim.rescue.worker_id if (sim is not None and sim.rescue.active) else None
+                )
+                try:
+                    resp = await self.repo.get_nearby_workers(
+                        user, elder.elder_id, force=False, assigned_worker_id=assigned_id
+                    )
+                except HTTPException:
+                    continue
+                user_elder_map.setdefault(uid, {})[elder.elder_id] = {
+                    "elder_id": elder.elder_id,
+                    "computed_at": resp.computed_at.isoformat(),
+                    "refresh_interval_seconds": resp.refresh_interval_seconds,
+                    "workers": [w.model_dump(mode="json") for w in resp.workers],
+                }
+        if not user_elder_map:
+            return
+        snapshot_map = user_elder_map
+        elder_ids = sorted({eid for by_eid in snapshot_map.values() for eid in by_eid})
+        for eid in elder_ids:
+            def _make_builder(
+                target_eid: int,
+                data: dict[int, dict[int, dict[str, Any]]] = snapshot_map,
+            ) -> Any:
+                def _builder(sub_uid: int) -> dict[str, Any] | None:
+                    return data.get(sub_uid, {}).get(target_eid)
+                return _builder
+            await self.broadcaster.publish_per_user("workers", _make_builder(eid))
+
+    async def sync_workers_for_elder(
+        self, elder_id: int, sim_time: datetime | None, skip_user_ids: list[int]
+    ) -> None:
+        """拖动时间条/单步/重置/切换场景时确定性同步网格员位置并立即推送 SSE workers。"""
+        if isinstance(self.repo, PostgresPathGuardRepository):
+            if not self.settings.demo_replay:
+                return
+            await self.repo.sync_demo_workers_to_time(elder_id, sim_time, skip_user_ids)
+            self.repo.invalidate_nearby_cache(elder_id)
+        elif isinstance(self.repo, MockPathGuardRepository):
+            self.repo.sync_workers_to_time(sim_time, skip_user_ids)
+            self.repo.invalidate_nearby_cache(elder_id)
+        else:
+            return
+        await self.publish_workers_for_elders({elder_id})
 
     async def _can_view_rescue(self, user_id: int, elder_id: int) -> bool:
         if isinstance(self.repo, PostgresPathGuardRepository):
@@ -120,9 +192,60 @@ def create_app() -> FastAPI:
     """创建并配置 FastAPI 应用实例。"""
     container = AppContainer()
 
+    async def run_worker_ticker() -> None:
+        """仅在播放运行中每秒（1 Hz）平滑推进对应城区在岗网格员陆地道路位置，并按权限推送 SSE workers 事件。"""
+        log = logging.getLogger(__name__)
+        while True:
+            await asyncio.sleep(1.0)
+            try:
+                running_elders = {
+                    eid for eid, sim in container.simulators.items() if sim.is_running
+                }
+                if not running_elders:
+                    continue
+                skip_set: set[int] = {
+                    sim.rescue.worker_id
+                    for sim in container.simulators.values()
+                    if sim.rescue.active and sim.rescue.worker_id is not None
+                }
+                # 跳过未处于播放状态（初始/暂停/结束）城区的全部网格员，确保静止时不发生任何位移
+                for eid in container.simulators:
+                    if eid not in running_elders:
+                        base_uid = 300 + 10 * (eid - 1)
+                        skip_set.update(range(base_uid + 1, base_uid + 8))
+                skip_ids = sorted(skip_set)
+                if isinstance(container.repo, PostgresPathGuardRepository):
+                    if not container.settings.demo_replay:
+                        continue
+                    # 平时巡逻与救援统一按 1 Hz 推进并封顶 3× 时间加速比，确保电动车巡逻节奏清晰且不瞬移
+                    step_groups: dict[float, list[int]] = {}
+                    for eid in sorted(running_elders):
+                        sim_speed = container.simulators[eid].speed
+                        step_s = 1.0 * min(max(1.0, sim_speed), WORKER_TICK_MAX_MULTIPLIER)
+                        step_groups.setdefault(step_s, []).append(eid)
+                    for step_s, group_eids in step_groups.items():
+                        await container.repo.tick_demo_workers(
+                            step_s, skip_ids, elder_ids=group_eids
+                        )
+                elif isinstance(container.repo, MockPathGuardRepository):
+                    mock_sim = container.simulators.get(DEMO_ELDER_ID)
+                    mock_speed = mock_sim.speed if mock_sim is not None else 1.0
+                    mock_step_s = 1.0 * min(max(1.0, mock_speed), WORKER_TICK_MAX_MULTIPLIER)
+                    container.repo.tick_workers(mock_step_s, skip_user_ids=skip_ids)
+                else:
+                    continue
+                for eid in running_elders:
+                    container.repo.invalidate_nearby_cache(eid)
+                await container.publish_workers_for_elders(running_elders)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.debug("1 Hz 网格员位置更新跳过本次周期", exc_info=True)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         watcher = None
+        worker_ticker = None
         try:
             if isinstance(container.repo, PostgresPathGuardRepository):
                 await container.repo.pool.open(wait=True)
@@ -130,8 +253,14 @@ def create_app() -> FastAPI:
                 await simulator.initialize()
             if isinstance(container.repo, PostgresPathGuardRepository) and not container.settings.demo_replay:
                 watcher = asyncio.create_task(monitor(container.repo, container.broadcaster))
+            if container.settings.data_mode == "mock" or container.settings.demo_replay:
+                worker_ticker = asyncio.create_task(run_worker_ticker())
             yield
         finally:
+            if worker_ticker:
+                worker_ticker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker_ticker
             if watcher:
                 watcher.cancel()
                 with suppress(asyncio.CancelledError):

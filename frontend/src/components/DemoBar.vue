@@ -1,19 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Activity,
   CarFront,
   ChevronDown,
   ChevronUp,
-  Compass,
   GripHorizontal,
-  HandHelping,
   Pause,
   Play,
   RotateCcw,
-  Siren,
   SkipForward,
-  SlidersHorizontal,
   Square,
   Users,
   Wifi,
@@ -104,8 +99,8 @@ function clampPosition(x: number, y: number): { x: number; y: number } {
   const vw = window.innerWidth
   const vh = window.innerHeight
   const rect = panelRef.value?.getBoundingClientRect()
-  const width = rect?.width || Math.min(428, vw - 32)
-  const height = rect?.height || Math.min(Math.round(vh * 0.72), 580)
+  const width = rect?.width || Math.min(344, vw - 24)
+  const height = rect?.height || Math.min(Math.round(vh * 0.68), 520)
 
   const maxX = Math.max(PANEL_MARGIN, vw - width - PANEL_MARGIN)
   const minY = height + HEADER_SAFE_TOP + PANEL_MARGIN <= vh ? HEADER_SAFE_TOP : PANEL_MARGIN
@@ -295,28 +290,76 @@ const canPickScene = computed(
 )
 const canPickElderInDemo = computed(() => isAdminPg.value && store.elders.length > 1)
 const canFleetDemo = computed(() => store.dataMode === 'postgres')
+const DEMO_WINDOW_START_SEC = 8 * 3600
+const DEMO_WINDOW_END_SEC = 10 * 3600
+const DEMO_WINDOW_SECONDS = DEMO_WINDOW_END_SEC - DEMO_WINDOW_START_SEC
+const DEMO_WINDOW_STEP_SECONDS = 10
+const DEMO_WINDOW_STEPS = DEMO_WINDOW_SECONDS / DEMO_WINDOW_STEP_SECONDS
+const WINDOW_TICKS = ['08:00', '09:00', '10:00']
+
+function formatClockSec(totalSeconds: number): string {
+  const clamped = Math.max(DEMO_WINDOW_START_SEC, Math.min(DEMO_WINDOW_END_SEC, Math.round(totalSeconds)))
+  const hh = String(Math.floor(clamped / 3600)).padStart(2, '0')
+  const mm = String(Math.floor((clamped % 3600) / 60)).padStart(2, '0')
+  const ss = String(clamped % 60).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+function isoToBeijingSecOfDay(iso: string | null | undefined): number | null {
+  if (!iso) return null
+  const text = formatTimeShort(iso)
+  const m = text.match(/^(\d{2}):(\d{2}):(\d{2})$/)
+  if (!m) return null
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
+}
+
 const totalPoints = computed(() => Math.max(1, store.simState?.total_points ?? 1))
 const maxIndex = computed(() => Math.max(0, totalPoints.value - 1))
 const currentIndex = computed(() => store.simState?.current_index ?? 0)
+const routeEndStep = computed(() => Math.min(DEMO_WINDOW_STEPS, maxIndex.value))
+const routeCoveragePct = computed(() =>
+  Math.min(100, Math.max(0, (routeEndStep.value / DEMO_WINDOW_STEPS) * 100))
+)
+const routeEndClock = computed(() =>
+  formatClockSec(DEMO_WINDOW_START_SEC + routeEndStep.value * DEMO_WINDOW_STEP_SECONDS)
+)
+const currentWindowStep = computed(() => {
+  const sec = isoToBeijingSecOfDay(store.simState?.sim_time)
+  if (sec !== null) {
+    const step = Math.round((sec - DEMO_WINDOW_START_SEC) / DEMO_WINDOW_STEP_SECONDS)
+    return Math.min(DEMO_WINDOW_STEPS, Math.max(0, step))
+  }
+  return Math.min(DEMO_WINDOW_STEPS, Math.max(0, currentIndex.value))
+})
 const sliderValue = computed<number[]>(() => {
-  const raw = isScrubbing.value && scrubValue.value !== null ? scrubValue.value : currentIndex.value
-  return [Math.min(maxIndex.value, Math.max(0, raw))]
+  const raw = isScrubbing.value && scrubValue.value !== null ? scrubValue.value : currentWindowStep.value
+  return [Math.min(DEMO_WINDOW_STEPS, Math.max(0, raw))]
+})
+const displayedSimTime = computed(() => {
+  if (isScrubbing.value && scrubValue.value !== null) {
+    return formatClockSec(DEMO_WINDOW_START_SEC + scrubValue.value * DEMO_WINDOW_STEP_SECONDS)
+  }
+  return store.simState?.sim_time ? formatTimeShort(store.simState.sim_time) : '08:00:00'
 })
 
 function onSliderUpdate(vals: number[] | undefined) {
-  const idx = vals?.[0]
-  if (typeof idx !== 'number' || !Number.isFinite(idx)) return
+  const step = vals?.[0]
+  if (typeof step !== 'number' || !Number.isFinite(step)) return
   isScrubbing.value = true
-  scrubValue.value = Math.min(maxIndex.value, Math.max(0, Math.round(idx)))
+  scrubValue.value = Math.min(DEMO_WINDOW_STEPS, Math.max(0, Math.round(step)))
 }
 
 async function onSliderCommit(vals: number[]) {
-  const idx = vals[0]
+  const rawStep = vals[0]
   isScrubbing.value = false
   scrubValue.value = null
-  if (typeof idx !== 'number' || !Number.isFinite(idx)) return
-  const clamped = Math.min(maxIndex.value, Math.max(0, Math.round(idx)))
-  await runSimAction(() => store.controlSim('seek', { index: clamped }))
+  if (typeof rawStep !== 'number' || !Number.isFinite(rawStep)) return
+  const clampedStep = Math.min(DEMO_WINDOW_STEPS, Math.max(0, Math.round(rawStep)))
+  const targetIdx = Math.min(maxIndex.value, clampedStep)
+  if (clampedStep > maxIndex.value) {
+    store.notify(`当前路线采样至 ${routeEndClock.value}，已定位至末点`, 'info')
+  }
+  await runSimAction(() => store.controlSim('seek', { index: targetIdx }))
 }
 
 const isPlaying = computed(
@@ -336,36 +379,6 @@ const quickInjections: Array<{
   tone: string
 }> = [
   {
-    type: 'assist',
-    label: '普通求助',
-    icon: HandHelping,
-    tone: 'border-[#9FBEE3] bg-[#E3EDF9] text-[#002F6C] hover:bg-[#D5E5F6] hover:border-[#003F88]'
-  },
-  {
-    type: 'sos',
-    label: 'SOS 送医',
-    icon: Siren,
-    tone: 'border-rose-200 bg-rose-50 text-rose-900 hover:bg-rose-100 hover:border-rose-300'
-  },
-  {
-    type: 'fall',
-    label: '跌倒上报',
-    icon: Activity,
-    tone: 'border-orange-200 bg-orange-50 text-orange-900 hover:bg-orange-100 hover:border-orange-300'
-  },
-  {
-    type: 'return_corridor',
-    label: '回归走廊',
-    icon: Compass,
-    tone: 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88] hover:bg-[#E3EDF9] hover:border-[#9FBEE3]'
-  },
-  {
-    type: 'drift',
-    label: 'GPS 漂移',
-    icon: SlidersHorizontal,
-    tone: 'border-[#D8E1EC] bg-[#F7F9FC] text-[#334155] hover:bg-[#EEF2F7] hover:border-[#CBD5E1]'
-  },
-  {
     type: 'disconnect',
     label: '断联',
     icon: WifiOff,
@@ -375,7 +388,7 @@ const quickInjections: Array<{
     type: 'reconnect',
     label: '重连',
     icon: Wifi,
-    tone: 'border-[#D8E1EC] bg-white text-[#0F172A] hover:bg-[#EEF4FB] hover:border-[#C5D7EE] hover:text-[#003F88]'
+    tone: 'border-[#C5D7EE] bg-[#EEF4FB] text-[#003F88] hover:bg-[#E3EDF9] hover:border-[#003F88]'
   }
 ]
 
@@ -434,7 +447,8 @@ async function runSimAction(fn: () => Promise<unknown>) {
 
 function togglePlay() {
   if (isPlaying.value) {
-    void runSimAction(() => store.controlSim('pause'))
+    // 暂停操作优先直达后端，绝不被仍在进行的 start/refresh 请求吞掉。
+    void store.controlSim('pause')
   } else if (store.simState?.status === 'paused') {
     void runSimAction(() => store.controlSim('resume', { speed: prefs.playbackSpeed }))
   } else {
@@ -498,7 +512,7 @@ watch(arrowLeft, (v) => {
       :aria-controls="isOpen ? 'pg-demo-console-panel' : undefined"
       :aria-label="isOpen ? '收起演示控制面板' : '打开演示控制面板'"
       :title="isOpen ? '点击收起演示控制台' : '点击打开演示控制台'"
-      class="apple-press flex h-11 items-center gap-2.5 rounded-xl border px-4 text-[14px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88]"
+      class="apple-press flex h-10 items-center gap-2 rounded-xl border px-3.5 text-[length:var(--pg-text-body)] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88]"
       :class="
         isOpen
           ? 'border-[#002F6C] bg-[#003F88] text-white shadow-[0_6px_18px_rgba(0,63,136,0.28)] hover:bg-[#003371]'
@@ -525,7 +539,7 @@ watch(arrowLeft, (v) => {
       <span>演示</span>
       <span
         v-if="auto.isRunning"
-        class="rounded px-1.5 py-0.5 text-[11px] font-semibold leading-none"
+        class="rounded px-1.5 py-0.5 text-[length:var(--pg-text-meta)] font-semibold leading-none"
         :class="isOpen ? 'bg-white/20 text-white' : 'bg-[#EEF4FB] text-[#003F88] border border-[#C5D7EE]'"
       >
         自动
@@ -544,7 +558,7 @@ watch(arrowLeft, (v) => {
       data-testid="demo-panel"
       role="region"
       aria-label="演示控制台"
-      class="fixed left-0 top-0 z-[580] flex max-h-[min(82vh,760px)] w-[min(428px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[#D8E1EC] bg-white shadow-[0_14px_38px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)]"
+      class="fixed left-0 top-0 z-[580] flex max-h-[min(76vh,620px)] w-[min(344px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-[#D8E1EC] bg-white shadow-[0_12px_32px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)]"
       :class="[
         isPositioned ? 'visible' : 'invisible',
         isDragging ? 'will-change-transform' : ''
@@ -563,7 +577,7 @@ watch(arrowLeft, (v) => {
       <header
         ref="headerRef"
         data-testid="demo-drag-handle"
-        class="pg-demo-drag-handle flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F7F9FC] px-4 py-3"
+        class="pg-demo-drag-handle flex shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F7F9FC] px-3 py-2"
         :class="isDragging ? 'is-dragging' : ''"
         @pointerdown="onHandlePointerDown"
         @pointermove="onHandlePointerMove"
@@ -571,29 +585,24 @@ watch(arrowLeft, (v) => {
         @pointercancel="finishDrag"
         @lostpointercapture="finishDrag()"
       >
-        <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex min-w-0 items-center gap-2">
           <button
             ref="gripBtnRef"
             type="button"
             aria-label="拖动演示控制台，可使用方向键微调位置"
             title="拖动移动面板，或聚焦后按方向键微调"
-            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#D8E1EC] bg-white text-[#64748B] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88]"
+            class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#D8E1EC] bg-white text-[#64748B] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#003F88]"
             @keydown="onHandleKeydown"
           >
-            <GripHorizontal class="h-4 w-4" aria-hidden="true" />
+            <GripHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
-          <div class="min-w-0">
-            <h2 class="truncate text-[15px] font-semibold leading-tight text-[#0F172A]">
-              演示控制台
-            </h2>
-            <p class="mt-0.5 truncate text-[12px] leading-tight text-[#64748B]">
-              拖动标题栏调整位置，再次点击左下角「演示」收起
-            </p>
-          </div>
+          <h2 class="truncate text-[length:var(--pg-text-title)] font-semibold leading-tight text-[#0F172A]">
+            演示控制台
+          </h2>
         </div>
 
         <span
-          class="shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold leading-none"
+          class="shrink-0 whitespace-nowrap rounded-md border px-2 py-0.5 text-[length:var(--pg-text-meta)] font-semibold leading-none"
           :class="
             auto.isRunning
               ? 'border-[#003F88] bg-[#003F88] text-white'
@@ -606,35 +615,35 @@ watch(arrowLeft, (v) => {
         </span>
       </header>
 
-      <!-- 内容区：内部平滑滚动 -->
-      <div class="pg-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+      <!-- 内容区：紧凑内边距与内部平滑滚动 -->
+      <div class="pg-scroll min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
         <TabsRoot v-model="demoTab" class="w-full">
           <TabsList
-            class="grid w-full grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-1"
+            class="grid w-full grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-0.5"
             aria-label="演示模式"
           >
             <TabsTrigger
               value="manual"
               data-testid="demo-tab-manual"
-              class="h-8 rounded-md text-[13px] font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
+              class="h-8 rounded-md text-[length:var(--pg-text-meta)] font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
             >
               手动模式
             </TabsTrigger>
             <TabsTrigger
               value="auto"
               data-testid="demo-tab-auto"
-              class="h-8 rounded-md text-[13px] font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
+              class="h-8 rounded-md text-[length:var(--pg-text-meta)] font-medium text-[#64748B] transition-colors hover:text-[#0F172A] data-[state=active]:bg-[#003F88] data-[state=active]:font-semibold data-[state=active]:text-white data-[state=active]:shadow-sm"
             >
               自动模式
             </TabsTrigger>
           </TabsList>
 
           <!-- 手动模式 -->
-          <TabsContent value="manual" class="mt-3.5 space-y-3.5 focus:outline-none">
+          <TabsContent value="manual" class="mt-2.5 space-y-2.5 focus:outline-none">
             <!-- 实时救援状态条 -->
             <div
               v-if="activeRescue && rescue"
-              class="rounded-lg border px-3.5 py-2.5 text-[13px]"
+              class="rounded-lg border px-2.5 py-2 text-[length:var(--pg-text-meta)]"
               :class="rescueMeta.badgeClass"
             >
               <div class="flex items-center justify-between gap-2 font-semibold">
@@ -643,11 +652,11 @@ watch(arrowLeft, (v) => {
                   <span v-else class="h-2 w-2 rounded-full" :class="rescueMeta.dotClass" />
                   {{ rescueMeta.label }}
                 </span>
-                <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-[12px] opacity-85">
+                <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-[length:var(--pg-text-meta)] opacity-85">
                   约 {{ formatEta(rescue.eta_seconds) }}
                 </span>
               </div>
-              <p class="mt-1 text-[12px] leading-relaxed opacity-90">
+              <p class="mt-1 text-[length:var(--pg-text-meta)] leading-relaxed opacity-90">
                 {{
                   rescue.message ||
                   (rescue.destination_name
@@ -660,17 +669,16 @@ watch(arrowLeft, (v) => {
             </div>
 
             <!-- 场景与对象选择 -->
-            <section v-if="canPickElderInDemo || canPickScene" class="space-y-2.5">
-              <h3 class="text-[12px] font-semibold text-[#334155]">场景选择</h3>
-              <div class="grid grid-cols-2 gap-3">
+            <section v-if="canPickElderInDemo || canPickScene" class="space-y-1.5">
+              <div class="grid grid-cols-2 gap-2">
                 <label v-if="canPickElderInDemo" class="block">
-                  <span class="mb-1.5 block text-[12px] text-[#64748B]">当前老人</span>
+                  <span class="mb-1 block text-[length:var(--pg-text-meta)] text-[#64748B]">当前老人</span>
                   <select
                     data-testid="demo-elder-select"
                     aria-label="演示老人"
                     :value="store.selectedElderId"
                     :disabled="store.switchingScene"
-                    class="h-10 w-full rounded-lg border border-[#D8E1EC] bg-white px-3 text-[13px] text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
+                    class="h-8 w-full rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-[length:var(--pg-text-meta)] text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
                     @change="
                       (ev) => {
                         const v = Number((ev.target as HTMLSelectElement).value)
@@ -689,13 +697,13 @@ watch(arrowLeft, (v) => {
                   class="block"
                   :class="!canPickElderInDemo ? 'col-span-2' : ''"
                 >
-                  <span class="mb-1.5 block text-[12px] text-[#64748B]">出行场景</span>
+                  <span class="mb-1 block text-[length:var(--pg-text-meta)] text-[#64748B]">出行场景</span>
                   <select
                     data-testid="demo-scene-select"
                     aria-label="选择场景"
                     :value="store.simState?.scenario ?? 0"
                     :disabled="store.switchingScene"
-                    class="h-10 w-full rounded-lg border border-[#D8E1EC] bg-white px-3 text-[13px] text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
+                    class="h-8 w-full rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-[length:var(--pg-text-meta)] text-[#0F172A] transition-colors hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20 disabled:opacity-50"
                     @change="
                       (ev) => {
                         const el = ev.target as HTMLSelectElement
@@ -711,122 +719,134 @@ watch(arrowLeft, (v) => {
               </div>
             </section>
 
-            <!-- 播放与进度时间轴 -->
-            <section class="space-y-2.5 border-t border-[#E2E8F0] pt-3.5">
-              <div class="flex items-center justify-between">
-                <h3 class="text-[12px] font-semibold text-[#334155]">播放与进度时间轴</h3>
-                <time class="tabular font-mono text-[12px] font-medium text-[#003F88]">
-                  {{ store.simState?.sim_time ? formatTimeShort(store.simState.sim_time) : '08:00:00' }}
+            <!-- 播放与进度时间轴（08:00–10:00 两小时演示窗口） -->
+            <section class="space-y-2 border-t border-[#E2E8F0] pt-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-[length:var(--pg-text-meta)] font-semibold text-[#334155]">时间轴</h3>
+                <time class="tabular font-mono text-[length:var(--pg-text-meta)] font-semibold text-[#003F88]">
+                  {{ displayedSimTime }}
                 </time>
               </div>
 
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5">
                 <button
                   type="button"
                   data-testid="demo-play-toggle"
-                  class="apple-press flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#003F88] px-4 text-[13px] font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
+                  class="apple-press flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#003F88] px-3 text-[length:var(--pg-text-meta)] font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
                   :disabled="store.switchingScene || store.showAll"
                   @click="togglePlay"
                 >
-                  <component :is="isPlaying ? Pause : Play" class="h-4 w-4" aria-hidden="true" />
+                  <component :is="isPlaying ? Pause : Play" class="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{{ isPlaying ? '暂停' : '播放' }}</span>
                 </button>
                 <button
                   type="button"
                   data-testid="demo-step-btn"
-                  class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#D8E1EC] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
+                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#D8E1EC] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
                   aria-label="前进十秒"
                   title="前进十秒"
                   :disabled="store.switchingScene || store.showAll || isActionBusy"
                   @click="runSimAction(() => store.controlSim('step'))"
                 >
-                  <SkipForward class="h-4 w-4" aria-hidden="true" />
+                  <SkipForward class="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   data-testid="demo-reset-btn"
-                  class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#D8E1EC] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
+                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#D8E1EC] bg-white text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88] disabled:opacity-50"
                   aria-label="重置回放至 08:00"
                   title="重置回放至 08:00"
                   :disabled="store.switchingScene"
                   @click="runWithConfirm(() => void store.controlSim('reset'))"
                 >
-                  <RotateCcw class="h-4 w-4" aria-hidden="true" />
+                  <RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
                 <select
                   data-testid="demo-speed-select"
                   aria-label="播放倍速"
                   :value="prefs.playbackSpeed"
-                  class="h-10 rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-[13px] font-medium text-[#0F172A] hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+                  class="h-8 rounded-lg border border-[#D8E1EC] bg-white px-2 text-[length:var(--pg-text-meta)] font-medium text-[#0F172A] hover:border-[#9FBEE3] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
                   @change="setSpeed(Number(($event.target as HTMLSelectElement).value))"
                 >
                   <option v-for="n in [1, 5, 15, 30, 60]" :key="n" :value="n">{{ n }}×</option>
                 </select>
               </div>
 
-              <!-- 进度滑块 -->
-              <div class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-3.5 py-2">
+              <!-- 08:00–10:00 进度滑块 -->
+              <div class="rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-1.5">
                 <SliderRoot
                   :model-value="sliderValue"
                   data-testid="demo-progress-slider"
                   :min="0"
-                  :max="maxIndex"
+                  :max="DEMO_WINDOW_STEPS"
                   :step="1"
-                  :disabled="store.switchingScene || store.showAll || maxIndex <= 0"
-                  class="relative flex h-6 w-full touch-none select-none items-center"
-                  aria-label="回放进度"
+                  :disabled="store.switchingScene || store.showAll"
+                  class="relative flex h-5 w-full touch-none select-none items-center"
+                  aria-label="回放进度（08:00 至 10:00）"
                   @update:model-value="onSliderUpdate"
                   @value-commit="onSliderCommit"
                 >
-                  <SliderTrack class="relative h-2 grow rounded-full bg-[#DCE5F1]">
+                  <SliderTrack class="relative h-1.5 grow overflow-hidden rounded-full bg-[#DCE5F1]">
+                    <span
+                      class="pointer-events-none absolute inset-y-0 left-0 bg-[#BFD6F2]"
+                      :style="{ width: `${routeCoveragePct}%` }"
+                      aria-hidden="true"
+                    />
                     <SliderRange class="absolute h-full rounded-full bg-[#003F88]" />
                   </SliderTrack>
                   <SliderThumb
-                    class="block h-4 w-4 rounded-full border-2 border-[#003F88] bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-[#003F88]/30"
+                    class="block h-3.5 w-3.5 rounded-full border-2 border-[#003F88] bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-[#003F88]/30"
                   />
                 </SliderRoot>
-                <div class="mt-1 flex items-center justify-between text-[12px] text-[#64748B]">
-                  <span>轨迹采样点</span>
-                  <span class="tabular font-mono font-medium text-[#334155]">
-                    {{ sliderValue[0] }} / {{ maxIndex }}
+                <div class="mt-0.5 flex items-center justify-between font-mono text-[length:var(--pg-text-meta)] tabular text-[#64748B]">
+                  <span
+                    v-for="(tick, idx) in WINDOW_TICKS"
+                    :key="tick"
+                    :data-testid="idx === 0 ? 'demo-timeline-start' : idx === WINDOW_TICKS.length - 1 ? 'demo-timeline-end' : undefined"
+                    :class="idx === 0 || idx === WINDOW_TICKS.length - 1 ? 'font-semibold text-[#0F172A]' : 'text-[#64748B]'"
+                  >
+                    {{ tick }}
+                  </span>
+                </div>
+                <div class="mt-1 flex items-center justify-between gap-2 text-[length:var(--pg-text-meta)] text-[#64748B]">
+                  <span class="truncate">覆盖至 {{ routeEndClock }}</span>
+                  <span class="shrink-0 tabular font-mono font-medium text-[#334155]">
+                    {{ Math.min(maxIndex, currentIndex) }}/{{ maxIndex }}
                   </span>
                 </div>
               </div>
 
               <!-- 快速跳转点 -->
-              <div v-if="milestones.length" data-testid="demo-milestones" class="space-y-2">
-                <div class="text-[12px] text-[#64748B]">快速跳转点</div>
-                <div class="flex flex-wrap gap-2">
-                  <button
-                    v-for="m in milestones"
-                    :key="m.label"
-                    type="button"
-                    class="apple-press inline-flex h-8 items-center gap-1.5 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-3 text-[12px] font-medium text-[#003F88] hover:border-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
-                    :disabled="store.switchingScene || store.showAll"
-                    @click="runWithConfirm(() => void store.controlSim('seek', { index: m.index }))"
-                  >
-                    <span>{{ m.label }}</span>
-                    <span class="tabular font-mono text-[11px] opacity-75">{{ m.time }}</span>
-                  </button>
-                </div>
+              <div v-if="milestones.length" data-testid="demo-milestones" class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="m in milestones"
+                  :key="m.label"
+                  type="button"
+                  class="apple-press inline-flex h-7 items-center gap-1 rounded-md border border-[#C5D7EE] bg-[#EEF4FB] px-2 text-[length:var(--pg-text-meta)] font-medium text-[#003F88] hover:border-[#003F88] hover:bg-[#E3EDF9] disabled:opacity-50"
+                  :disabled="store.switchingScene || store.showAll"
+                  @click="runWithConfirm(() => void store.controlSim('seek', { index: m.index }))"
+                >
+                  <span>{{ m.label }}</span>
+                  <span class="tabular font-mono text-[length:var(--pg-text-meta)] opacity-80">{{ m.time.slice(0, 5) }}</span>
+                </button>
               </div>
             </section>
 
-            <!-- 异常事件模拟 -->
-            <section class="space-y-2 border-t border-[#E2E8F0] pt-3.5">
-              <h3 class="text-[12px] font-semibold text-[#334155]">异常事件模拟</h3>
-              <div class="grid grid-cols-2 gap-2">
+            <!-- 手表连接模拟 -->
+            <section class="space-y-1.5 border-t border-[#E2E8F0] pt-2.5">
+              <h3 class="text-[length:var(--pg-text-meta)] font-semibold text-[#334155]">手表连接</h3>
+              <div class="grid grid-cols-2 gap-1.5">
                 <button
                   v-for="item in quickInjections"
                   :key="item.type"
                   type="button"
                   :data-testid="`demo-inject-${item.type}`"
-                  class="apple-press flex h-9 items-center gap-2 rounded-lg border px-3 text-[13px] font-medium disabled:opacity-50"
-                  :class="[item.tone, item.type === 'reconnect' ? 'col-span-2 justify-center' : '']"
+                  class="apple-press flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[length:var(--pg-text-meta)] font-medium disabled:opacity-50"
+                  :class="item.tone"
                   :disabled="store.switchingScene || store.showAll || isActionBusy"
                   @click="void runSimAction(() => store.injectEvent(item.type))"
                 >
-                  <component :is="item.icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <component :is="item.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span class="truncate">{{ item.label }}</span>
                 </button>
               </div>
@@ -834,35 +854,35 @@ watch(arrowLeft, (v) => {
           </TabsContent>
 
           <!-- 自动模式 -->
-          <TabsContent value="auto" class="mt-4 space-y-4 focus:outline-none">
+          <TabsContent value="auto" class="mt-2.5 space-y-2.5 focus:outline-none">
             <!-- 当前自动演示阶段状态 -->
             <div
               v-if="auto.currentStage"
-              class="rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] p-3.5 text-[13px]"
+              class="rounded-lg border border-[#C5D7EE] bg-[#EEF4FB] p-2.5 text-[length:var(--pg-text-meta)]"
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="font-semibold text-[#002F6C]">{{ auto.currentStage.label }}</span>
                 <span
-                  class="tabular rounded-md border border-[#C5D7EE] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-[#003F88]"
+                  class="tabular rounded-md border border-[#C5D7EE] bg-white px-1.5 py-0.5 font-mono text-[length:var(--pg-text-meta)] font-semibold text-[#003F88]"
                 >
-                  {{ auto.currentStage.index }} / {{ auto.currentStage.total }}
+                  {{ auto.currentStage.index }}/{{ auto.currentStage.total }}
                 </span>
               </div>
-              <p class="mt-1.5 text-[12px] leading-relaxed text-[#334155]">
+              <p class="mt-1 text-[length:var(--pg-text-meta)] leading-snug text-[#334155]">
                 {{ auto.currentStage.detail }}
               </p>
-              <div class="mt-3 flex items-center gap-2">
+              <div class="mt-2 flex items-center gap-1.5">
                 <button
                   v-if="auto.mode === 'single'"
                   type="button"
-                  class="h-9 flex-1 rounded-lg border border-[#C5D7EE] bg-white text-[13px] font-medium text-[#003F88] hover:bg-[#E3EDF9]"
+                  class="h-8 flex-1 rounded-lg border border-[#C5D7EE] bg-white text-[length:var(--pg-text-meta)] font-medium text-[#003F88] hover:bg-[#E3EDF9]"
                   @click="auto.togglePause()"
                 >
                   {{ auto.paused ? '继续' : '暂停' }}
                 </button>
                 <button
                   type="button"
-                  class="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F172A] text-[13px] font-medium text-white hover:bg-[#1E293B]"
+                  class="flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-[#0F172A] text-[length:var(--pg-text-meta)] font-medium text-white hover:bg-[#1E293B]"
                   @click="auto.mode === 'fleet' ? auto.pauseFleet() : auto.stop()"
                 >
                   <Square class="h-3.5 w-3.5" aria-hidden="true" />
@@ -872,19 +892,19 @@ watch(arrowLeft, (v) => {
             </div>
 
             <!-- 单老人多场景自动演示 -->
-            <section class="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-4">
+            <section class="space-y-2 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-3">
               <div>
-                <h3 class="text-[14px] font-semibold text-[#0F172A]">单老人多场景</h3>
-                <p class="mt-1 text-[12px] leading-relaxed text-[#64748B]">
-                  依次演示日常出行、偏离后普通求助（护送回家）、SOS 打车送往最近医院。
+                <h3 class="text-[length:var(--pg-text-title)] font-semibold text-[#0F172A]">单老人多场景</h3>
+                <p class="mt-0.5 text-[length:var(--pg-text-meta)] leading-snug text-[#64748B]">
+                  日常出行、普通求助、SOS 送医（08:00–10:00）。
                 </p>
               </div>
-              <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              <div class="flex flex-col gap-2">
                 <select
                   v-if="canPickElderInDemo"
                   v-model.number="autoElderId"
                   aria-label="自动演示老人"
-                  class="h-10 flex-1 rounded-lg border border-[#D8E1EC] bg-white px-3 text-[13px] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
+                  class="h-8 w-full rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-[length:var(--pg-text-meta)] text-[#0F172A] focus:border-[#003F88] focus:outline-none focus:ring-2 focus:ring-[#003F88]/20"
                 >
                   <option v-for="e in store.elders" :key="e.elder_id" :value="e.elder_id">
                     {{ e.name }}（{{ e.community }}）
@@ -893,12 +913,11 @@ watch(arrowLeft, (v) => {
                 <button
                   type="button"
                   data-testid="demo-auto-single-btn"
-                  class="apple-press flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-[#003F88] px-4 text-[13px] font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
-                  :class="!canPickElderInDemo ? 'w-full' : ''"
+                  class="apple-press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#003F88] px-3 text-[length:var(--pg-text-meta)] font-semibold text-white hover:bg-[#003371] disabled:opacity-50"
                   :disabled="store.switchingScene"
                   @click="auto.startSingleSequence(autoElderId)"
                 >
-                  <Play class="h-4 w-4" aria-hidden="true" />
+                  <Play class="h-3.5 w-3.5" aria-hidden="true" />
                   <span>开始自动演示</span>
                 </button>
               </div>
@@ -907,32 +926,32 @@ watch(arrowLeft, (v) => {
             <!-- 四人并发演示 -->
             <section
               v-if="canFleetDemo"
-              class="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-4"
+              class="space-y-2 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] p-3"
             >
               <div>
-                <h3 class="flex items-center gap-2 text-[14px] font-semibold text-[#0F172A]">
+                <h3 class="flex items-center gap-1.5 text-[length:var(--pg-text-title)] font-semibold text-[#0F172A]">
                   <Users class="h-4 w-4 text-[#003F88]" aria-hidden="true" />
                   <span>四人并发演示</span>
                 </h3>
-                <p class="mt-1 text-[12px] leading-relaxed text-[#64748B]">
-                  同时运行 4 位老人：日常出行、走错路求助、SOS 送医、沿路徘徊，同步展示周边 5km 网格员响应。
+                <p class="mt-0.5 text-[length:var(--pg-text-meta)] leading-snug text-[#64748B]">
+                  四位老人同步运行并联动周边 5km 网格员。
                 </p>
               </div>
-              <div class="flex gap-2.5">
+              <div class="flex gap-1.5">
                 <button
                   type="button"
                   data-testid="demo-auto-fleet-btn"
-                  class="apple-press flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-[#002F6C] px-4 text-[13px] font-semibold text-white hover:bg-[#002454] disabled:opacity-50"
+                  class="apple-press flex h-8 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#002F6C] px-2.5 text-[length:var(--pg-text-meta)] font-semibold text-white hover:bg-[#002454] disabled:opacity-50"
                   :disabled="store.switchingScene"
                   @click="auto.startFleetConcurrent()"
                 >
-                  <Play class="h-4 w-4" aria-hidden="true" />
+                  <Play class="h-3.5 w-3.5" aria-hidden="true" />
                   <span>启动四人并发</span>
                 </button>
                 <button
                   type="button"
                   data-testid="demo-auto-fleet-pause-btn"
-                  class="h-10 rounded-lg border border-[#D8E1EC] bg-white px-4 text-[13px] font-medium text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88]"
+                  class="h-8 whitespace-nowrap rounded-lg border border-[#D8E1EC] bg-white px-2.5 text-[length:var(--pg-text-meta)] font-medium text-[#334155] hover:border-[#C5D7EE] hover:bg-[#EEF4FB] hover:text-[#003F88]"
                   @click="auto.pauseFleet()"
                 >
                   全部暂停

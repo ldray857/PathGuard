@@ -113,7 +113,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   const walkers = shallowRef<WalkerState[]>([])
   const walkersSummary = shallowRef<WalkerSummaryItem[]>([])
   const workerDuty = ref<WorkerDutyState | null>(null)
-  const totalHospitalCount = ref<number>(230)
+  const totalHospitalCount = ref<number>(104)
   const showAll = ref(false)
   let fleetVersion = 0
   async function refreshWalkers() {
@@ -178,14 +178,15 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     () => simState.value?.rescue ?? overview.value?.rescue ?? null
   )
 
-  // Nearby 5km dynamic grid workers (30s refresh cadence)
+  // Nearby 5km dynamic grid workers (1s live push / refresh cadence)
   const nearbyWorkers = shallowRef<NearbyWorker[]>([])
   const nearbyRadiusM = ref(5000)
   const nearbyComputedAt = ref<string | null>(null)
-  const nearbySecondsLeft = ref(30)
+  const nearbySecondsLeft = ref(1)
   const nearbyElderAnchor = ref<[number, number] | null>(null)
   const nearbyLoading = ref(false)
   let nearbyVersion = 0
+  let lastWorkersSseAt = 0
 
   // Hangzhou hospital POIs (shown at zoom >= 13)
   const hospitals = shallowRef<HospitalPoi[]>([])
@@ -279,6 +280,8 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   let session = 0
   let switchVersion = 0
   let refreshVersion = 0
+  let simStateSeq = 0
+  let lastPauseRequestedAt = 0
 
   function invalidatePrivateData() {
     session++
@@ -319,8 +322,9 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     nearbyWorkers.value = []
     nearbyComputedAt.value = null
     nearbyElderAnchor.value = null
-    nearbySecondsLeft.value = 30
+    nearbySecondsLeft.value = 1
     nearbyLoading.value = false
+    lastWorkersSseAt = 0
   }
 
   let refreshTimer: number | null = null
@@ -410,7 +414,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       nearbyComputedAt.value = res.computed_at ?? new Date().toISOString()
       nearbySecondsLeft.value = Math.max(
         1,
-        Math.min(30, Math.round(res.next_refresh_seconds ?? res.refresh_interval_seconds ?? 30))
+        Math.min(1, Math.round(res.next_refresh_seconds ?? res.refresh_interval_seconds ?? 1))
       )
       if (res.elder_lon != null && res.elder_lat != null) {
         nearbyElderAnchor.value = [res.elder_lon, res.elder_lat]
@@ -422,7 +426,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
           nearbyComputedAt.value = null
           nearbyElderAnchor.value = null
         }
-        nearbySecondsLeft.value = 30
+        nearbySecondsLeft.value = 1
       }
     } finally {
       if (version === nearbyVersion) nearbyLoading.value = false
@@ -463,15 +467,18 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     }
   }
 
-  // 30-second countdown & auto-refresh for nearby 5km workers via @vueuse/core
+  // 1-second refresh for nearby 5km workers only while playback is running (fallback when SSE workers stream is idle)
   useIntervalFn(() => {
     if (!initialized.value || document.hidden) return
     if (!elders.value.length || currentRole.value === 'admin') return
     if (currentRole.value === 'family' && !permissions.value.can_view_location) return
-    if (nearbySecondsLeft.value > 1) {
-      nearbySecondsLeft.value -= 1
-    } else {
-      nearbySecondsLeft.value = 30
+    if (simState.value?.status !== 'running') return
+    if (Date.now() - lastWorkersSseAt < 2200) {
+      nearbySecondsLeft.value = 1
+      return
+    }
+    if (!nearbyLoading.value) {
+      nearbySecondsLeft.value = 1
       void refreshNearbyWorkers(true)
     }
   }, 1000)
@@ -608,18 +615,43 @@ export const usePathGuardStore = defineStore('pathguard', () => {
       if (!switchingScene.value) void syncScene(progress)
       return
     }
+    if (eventName === 'workers' && payload && typeof payload === 'object') {
+      const p = payload as {
+        elder_id?: number
+        computed_at?: string
+        refresh_interval_seconds?: number
+        workers?: NearbyWorker[]
+      }
+      if (p.elder_id !== undefined && p.elder_id !== selectedElderId.value) return
+      if (currentRole.value === 'admin') return
+      if (currentRole.value === 'family' && !permissions.value.can_view_location) return
+      if (Array.isArray(p.workers)) {
+        nearbyWorkers.value = p.workers
+        nearbyComputedAt.value = p.computed_at ?? new Date().toISOString()
+        nearbySecondsLeft.value = Math.max(1, Math.min(1, Math.round(p.refresh_interval_seconds ?? 1)))
+        lastWorkersSseAt = Date.now()
+      }
+      return
+    }
     if (eventName === 'tick' && payload && typeof payload === 'object') {
       const p = payload as Record<string, unknown>
-      if (p.simulation && typeof p.simulation === 'object') {
-        simState.value = {
-          ...(simState.value ?? ({} as SimulationState)),
-          ...(p.simulation as SimulationState)
+      const incoming =
+        p.simulation && typeof p.simulation === 'object'
+          ? (p.simulation as Partial<SimulationState>)
+          : 'current_index' in p || 'sim_time' in p
+            ? (p as Partial<SimulationState>)
+            : null
+      if (incoming) {
+        const merged = { ...(simState.value ?? ({} as SimulationState)), ...incoming }
+        // 避免暂停瞬间已发出的旧 tick 把状态刷回 running
+        if (
+          Date.now() - lastPauseRequestedAt < 1500 &&
+          simState.value?.status === 'paused' &&
+          merged.status === 'running'
+        ) {
+          merged.status = 'paused'
         }
-      } else if ('current_index' in p || 'sim_time' in p) {
-        simState.value = {
-          ...(simState.value ?? ({} as SimulationState)),
-          ...(p as unknown as SimulationState)
-        }
+        simState.value = merged
       }
       scheduleRefresh(180)
       return
@@ -840,16 +872,18 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     const personal = role === 'elder' || role === 'family'
     const requests: Promise<unknown>[] = []
     if (personal && !elders.value.length) return
-    if (personal && simState.value?.playback_enabled)
+    if (personal && simState.value?.playback_enabled) {
+      const reqSimSeq = simStateSeq
       requests.push(
         api
           .simulationState(elderId)
           .then((s) => {
-            if (version !== refreshVersion) return
+            if (version !== refreshVersion || reqSimSeq !== simStateSeq) return
             simState.value = s
           })
           .catch(() => undefined)
       )
+    }
     if (personal || role === 'worker')
       requests.push(
         api
@@ -1041,13 +1075,26 @@ export const usePathGuardStore = defineStore('pathguard', () => {
   ) {
     try {
       const requested = session
+      if (action === 'pause') {
+        lastPauseRequestedAt = Date.now()
+        simStateSeq += 1
+        if (simState.value) {
+          simState.value = { ...simState.value, status: 'paused' }
+        }
+      } else if (action === 'start' || action === 'resume') {
+        lastPauseRequestedAt = 0
+        simStateSeq += 1
+      }
       const next = await api.simulationControl({ action, elder_id: selectedElderId.value, ...extra })
       if (requested !== session) return
+      simStateSeq += 1
       simState.value = next
       if (action === 'seek' || action === 'start') concurrentDemoResult.value = null
       if (action === 'reset') {
         concurrentDemoResult.value = null
         notify('已重置到 08:00:00 起点', 'info')
+        void refreshNearbyWorkers(true)
+      } else if (action === 'seek' || action === 'step') {
         void refreshNearbyWorkers(true)
       }
       await refreshDynamicData(true)
@@ -1182,7 +1229,7 @@ export const usePathGuardStore = defineStore('pathguard', () => {
     try {
       await api.revokeAccess(selectedElderId.value, userId, scope)
       if (actor !== session) return
-      notify(`已撤销账号 #${userId} 的权限，更改已生效`, 'warning')
+      notify(`已撤销账号 ${userId} 的权限，更改已生效`, 'warning')
       await refreshDynamicData(true)
     } catch (err) {
       if (actor === session) notify(err instanceof Error ? err.message : '撤销授权失败', 'error')

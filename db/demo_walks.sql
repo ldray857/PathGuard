@@ -9,7 +9,7 @@ CREATE TABLE sw.demo_worker_anchor (
     district text NOT NULL,
     anchor_geom public.geometry(Point,4549) NOT NULL,
     heading_deg double precision NOT NULL DEFAULT 0.0,
-    speed_mps double precision NOT NULL DEFAULT 6.0
+    speed_mps double precision NOT NULL DEFAULT 6.2
 );
 -- 真实陆地路网巡逻边（由 import_walks.py 从 hangzhou_osm.road 导入并严格剔除水域相交路段）。
 CREATE TABLE sw.demo_patrol_edge (
@@ -30,7 +30,7 @@ CREATE TABLE sw.demo_worker_patrol (
     edge_id bigint NOT NULL REFERENCES sw.demo_patrol_edge(edge_id),
     progress double precision NOT NULL DEFAULT 0.5 CHECK (progress BETWEEN 0.0 AND 1.0),
     forward boolean NOT NULL DEFAULT true,
-    speed_mps double precision NOT NULL DEFAULT 6.0,
+    speed_mps double precision NOT NULL DEFAULT 6.2,
     anchor_geom public.geometry(Point,4549) NOT NULL
 );
 CREATE FUNCTION sw.install_walk(person int, w jsonb) RETURNS void
@@ -62,6 +62,61 @@ BEGIN
     FROM generate_series(0,1) m CROSS JOIN LATERAL
       jsonb_array_elements(w->(CASE WHEN m=0 THEN 'normal' ELSE 'detour' END)->'fixes')
       WITH ORDINALITY f(fix,n);
+    -- 先按单程起终点登记熟悉地点（家与目的地），随后扩展为 >=1h 的完整晨练/绕行轨迹。
+    SELECT max(recorded_at)-start_at INTO duration FROM sw.demo_routes WHERE eid=person AND mode=0;
+    INSERT INTO sw.familiar_place(elder_id,created_by,name,place_type,geom,radius_m)
+    SELECT person,100+person,CASE WHEN idx=0 THEN w->'places'->>0 ELSE title END,
+           CASE WHEN idx=0 THEN 'home' ELSE 'destination' END,geom,25
+    FROM sw.demo_routes WHERE eid=person AND mode=0 AND recorded_at IN(start_at,start_at+duration);
+    -- 日常出行（mode=0）扩展为 >=60 分钟的自然往返晨练（全程留在走廊与常去地点内，0 误报）。
+    DECLARE
+        base_n int;
+        last_idx int;
+        home_g public.geometry(Point,4549);
+        dest_g public.geometry(Point,4549);
+    BEGIN
+        SELECT count(*), max(idx) INTO base_n, last_idx FROM sw.demo_routes WHERE eid=person AND mode=0;
+        SELECT geom INTO home_g FROM sw.demo_routes WHERE eid=person AND mode=0 AND idx=0;
+        SELECT geom INTO dest_g FROM sw.demo_routes WHERE eid=person AND mode=0 AND idx=last_idx;
+        IF (base_n - 1) * 10 >= 1600 THEN
+            -- 公园休憩 6 分钟（36 个 10s 采样）后原路返程
+            INSERT INTO sw.demo_routes
+            SELECT person,0,last_idx+i,start_at+(last_idx+i)*interval '10 seconds',dest_g,90
+            FROM generate_series(1,36) i;
+            INSERT INTO sw.demo_routes
+            SELECT person,0,last_idx+36+(last_idx-r.idx),start_at+(last_idx+36+(last_idx-r.idx))*interval '10 seconds',r.geom,90
+            FROM sw.demo_routes r WHERE r.eid=person AND r.mode=0 AND r.idx BETWEEN 0 AND last_idx-1;
+        ELSE
+            -- 短路线两次往返并穿插 3 分钟休憩（18 个 10s 采样），覆盖 >=63 分钟
+            INSERT INTO sw.demo_routes
+            SELECT person,0,last_idx+i,start_at+(last_idx+i)*interval '10 seconds',dest_g,90
+            FROM generate_series(1,18) i;
+            INSERT INTO sw.demo_routes
+            SELECT person,0,last_idx+18+(last_idx-r.idx),start_at+(last_idx+18+(last_idx-r.idx))*interval '10 seconds',r.geom,90
+            FROM sw.demo_routes r WHERE r.eid=person AND r.mode=0 AND r.idx BETWEEN 0 AND last_idx-1;
+            INSERT INTO sw.demo_routes
+            SELECT person,0,2*last_idx+18+i,start_at+(2*last_idx+18+i)*interval '10 seconds',home_g,90
+            FROM generate_series(1,18) i;
+            INSERT INTO sw.demo_routes
+            SELECT person,0,2*last_idx+36+r.idx,start_at+(2*last_idx+36+r.idx)*interval '10 seconds',r.geom,90
+            FROM sw.demo_routes r WHERE r.eid=person AND r.mode=0 AND r.idx BETWEEN 1 AND last_idx;
+            INSERT INTO sw.demo_routes
+            SELECT person,0,3*last_idx+36+i,start_at+(3*last_idx+36+i)*interval '10 seconds',dest_g,90
+            FROM generate_series(1,18) i;
+            INSERT INTO sw.demo_routes
+            SELECT person,0,3*last_idx+54+(last_idx-r.idx),start_at+(3*last_idx+54+(last_idx-r.idx))*interval '10 seconds',r.geom,90
+            FROM sw.demo_routes r WHERE r.eid=person AND r.mode=0 AND r.idx BETWEEN 0 AND last_idx-1;
+        END IF;
+    END;
+    -- 走错路（mode=1）衔接真实 OSM 道路延伸段至 62 分钟（3720s，373 点，全程无滞留/徘徊误升级）。
+    IF w ? 'detour_ext' THEN
+        INSERT INTO sw.demo_routes
+        SELECT person,1,p.idx+n::int,p.recorded_at+n::int*interval '10 seconds',
+               public.ST_Transform(public.ST_SetSRID(public.ST_MakePoint(
+                 (pt->>1)::float8,(pt->>0)::float8),4326),4549),90
+        FROM (SELECT idx,recorded_at FROM sw.demo_routes WHERE eid=person AND mode=1 ORDER BY idx DESC LIMIT 1) p
+        CROSS JOIN LATERAL jsonb_array_elements(w->'detour_ext') WITH ORDINALITY e(pt,n);
+    END IF;
     INSERT INTO sw.demo_routes SELECT person,2,idx,recorded_at,geom,battery
       FROM sw.demo_routes WHERE eid=person AND mode=1;
     INSERT INTO sw.demo_routes
@@ -77,14 +132,10 @@ BEGIN
       CROSS JOIN generate_series(1,60) i
       JOIN sw.demo_routes r ON r.eid=person AND r.mode=1 AND r.idx=p.idx-15+abs(i%30-15);
     SELECT max(recorded_at)-start_at INTO duration FROM sw.demo_routes WHERE eid=person AND mode=0;
-    INSERT INTO sw.familiar_place(elder_id,created_by,name,place_type,geom,radius_m)
-    SELECT person,100+person,CASE WHEN idx=0 THEN w->'places'->>0 ELSE title END,
-           CASE WHEN idx=0 THEN 'home' ELSE 'destination' END,geom,25
-    FROM sw.demo_routes WHERE eid=person AND mode=0 AND recorded_at IN(start_at,start_at+duration);
     INSERT INTO sw.demo_clock(active_eid,idx,sim_time,offline) VALUES(person,-1,start_at,false);
     INSERT INTO sw.device_event(binding_id,recorded_at,event_type,value,note)
-    VALUES (bid,start_at-interval '30 minutes','heart_rate',72,'晨起静息心率'),
-           (bid,start_at-interval '5 minutes','heart_rate',78,'出发前心率');
+    VALUES (bid,start_at,'heart_rate',72,'出发静息心率'),
+           (bid,start_at+interval '5 minutes','heart_rate',78,'行进初期心率');
     INSERT INTO sw.demo_points SELECT eid,idx,recorded_at,geom,battery FROM sw.demo_routes WHERE eid=person AND mode=0;
     -- 每个城区配置 7 名网格员（共 28 名），分布在老人家周边 0.3–6.1km，支持动态巡逻移动。
     INSERT INTO sw.app_user(user_id,name,role,community)
@@ -115,7 +166,7 @@ BEGIN
            w->>'district',
            p.geom,
            ((j*57 + person*31) % 360)::float8,
-           (ARRAY[4.5,4.8,6.8,7.2,8.0,8.5,0.0])[j]
+           (ARRAY[5.5,5.8,6.2,6.5,6.8,6.9,0.0])[j]
     FROM sw.demo_points p CROSS JOIN generate_series(1,7) j WHERE eid=person AND idx=0;
     FOR hist IN SELECT value FROM jsonb_array_elements(w->'history') LOOP
         tid := 16-(hist->>'days')::int;
@@ -131,18 +182,24 @@ BEGIN
     INSERT INTO sw.trip(binding_id,trip_id,route_name,started_at,ended_at)
     VALUES(bid,6,title,start_at,start_at+duration+interval '10 seconds');
     INSERT INTO sw.habit_corridor(corridor_id,elder_id,route_name,day_type,start_time,end_time)
-    VALUES(person,person,title,'daily','07:00','09:00');
+    VALUES(person,person,title,'daily','08:00','10:00');
     PERFORM sw.fn_rebuild_habit_corridor(person);
     IF person=5 THEN
-        -- 单独的下午时段，用五趟模拟历史建模，避免空走廊。
+        -- 单独的第二条早间时段（08:30–10:00），前移 15 天（2026-12-08..12-12，避免与 12-13..12-27 重叠）并用 5 趟模拟历史建模。
         INSERT INTO sw.trip(binding_id,trip_id,route_name,started_at,ended_at,is_habit_sample,confirmed_by)
-        SELECT bid,trip_id+20,route_name,started_at+interval '8 hours',ended_at+interval '8 hours',true,fam_id
+        SELECT bid,trip_id+20,route_name,
+               started_at-interval '15 days'+interval '30 minutes',
+               ended_at-interval '15 days'+interval '30 minutes',
+               true,fam_id
         FROM sw.trip WHERE binding_id=bid AND trip_id BETWEEN 12 AND 16;
         INSERT INTO sw.location_log(binding_id,trip_id,recorded_at,received_at,geom,battery)
-        SELECT bid,trip_id+20,recorded_at+interval '8 hours',received_at+interval '8 hours',geom,battery
+        SELECT bid,trip_id+20,
+               recorded_at-interval '15 days'+interval '30 minutes',
+               received_at-interval '15 days'+interval '30 minutes',
+               geom,battery
         FROM sw.location_log WHERE binding_id=bid AND trip_id BETWEEN 12 AND 16 ORDER BY recorded_at;
         INSERT INTO sw.habit_corridor(corridor_id,elder_id,route_name,day_type,start_time,end_time)
-        VALUES(6,person,title,'daily','15:00','17:00');
+        VALUES(6,person,title,'daily','08:30','10:00');
         PERFORM sw.fn_rebuild_habit_corridor(6);
     END IF;
     DELETE FROM sw.elder_latest_state WHERE elder_id=person;

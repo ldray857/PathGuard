@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from psycopg.errors import NoDataFound
 from psycopg_pool import AsyncConnectionPool
 
-from app.services.rescue import query_local_nearest_hospitals
+from app.services.rescue import compute_local_road_route, query_local_nearest_hospitals
 from app.spatial import lonlat_to_metric, metric_to_lonlat
 
 
@@ -219,30 +219,31 @@ class PostgresReplay:
                 dest_name = home_name
                 dest_xy = home_xy
 
-            # 4) 尝试用 pgRouting 计算步行路径（失败则回退插值折线）
-            async def try_walk_path(orig: tuple[float, float], dst: tuple[float, float]) -> list[tuple[float, float]] | None:
-                try:
-                    async with conn.transaction():
-                        await cur.execute("SET LOCAL ROLE sw_worker")
-                        await cur.execute(
-                            "SELECT ST_AsGeoJSON(sw.walk_path(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
-                            (district, orig[0], orig[1], dst[0], dst[1]),
-                        )
-                        prow = await cur.fetchone()
-                        if prow and prow[0]:
-                            obj = json.loads(prow[0])
-                            if obj.get("type") == "LineString" and len(obj.get("coordinates", [])) >= 2:
-                                return [(float(c[0]), float(c[1])) for c in obj["coordinates"]]
-                except (
-                    psycopg.errors.UndefinedFunction,
-                    psycopg.errors.UndefinedTable,
-                    psycopg.errors.InsufficientPrivilege,
-                ):
-                    pass
-                return None
+            # 4) 计算道路折线：优先 sw.road_path -> sw.walk_path -> 本地离线 A* 路网图
+            async def try_road_path(orig: tuple[float, float], dst: tuple[float, float]) -> list[tuple[float, float]] | None:
+                for fn_name in ("sw.road_path", "sw.walk_path"):
+                    try:
+                        async with conn.transaction():
+                            await cur.execute("SET LOCAL ROLE sw_worker")
+                            await cur.execute(
+                                f"SELECT ST_AsGeoJSON({fn_name}(%s, ST_SetSRID(ST_MakePoint(%s,%s),4549), ST_SetSRID(ST_MakePoint(%s,%s),4549)))",
+                                (district, orig[0], orig[1], dst[0], dst[1]),
+                            )
+                            prow = await cur.fetchone()
+                            if prow and prow[0]:
+                                obj = json.loads(prow[0])
+                                if obj.get("type") == "LineString" and len(obj.get("coordinates", [])) >= 2:
+                                    return [(float(c[0]), float(c[1])) for c in obj["coordinates"]]
+                    except (
+                        psycopg.errors.UndefinedFunction,
+                        psycopg.errors.UndefinedTable,
+                        psycopg.errors.InsufficientPrivilege,
+                    ):
+                        continue
+                return compute_local_road_route(district, orig, dst)
 
-            approach = await try_walk_path(worker_xy, elder_xy)
-            transport = await try_walk_path(elder_xy, dest_xy) if dest_type == "home" else None
+            approach = await try_road_path(worker_xy, elder_xy)
+            transport = await try_road_path(elder_xy, dest_xy)
 
             return {
                 "elder_xy": elder_xy,

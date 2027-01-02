@@ -26,6 +26,13 @@
     --pg-ink-secondary: #334155;
     --pg-ink-muted: #64748b;
 
+    /* 统一中等字号层级（杜绝 10/11px 极小字与 18px+ 过大字） */
+    --pg-text-meta: 13px;
+    --pg-text-body: 14px;
+    --pg-text-title: 15px;
+    --pg-text-heading: 16px;
+    --pg-text-kpi: 16px;
+
     /* 语义告警色（仅保留 L1 琥珀 / L2 橙 / L3 红；安全与在线态统一浙大蓝） */
     --pg-l1: #b45309;
     --pg-l1-bg: #fffbeb;
@@ -77,6 +84,8 @@
     font-family:
       -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC",
       "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: var(--pg-text-body);
+    line-height: 1.5;
     background-color: var(--pg-surface-subtle);
     color: var(--pg-ink);
     accent-color: var(--zju-blue);
@@ -205,7 +214,7 @@
 
   /* Clean form input */
   .apple-input {
-    @apply rounded-lg border border-pg-border-strong bg-white px-2.5 text-xs text-pg-ink placeholder:text-slate-400 transition-colors;
+    @apply rounded-lg border border-pg-border-strong bg-white px-2.5 text-[14px] text-pg-ink placeholder:text-slate-400 transition-colors;
   }
 
   .apple-input:hover {
@@ -296,7 +305,7 @@
   background: var(--pg-surface) !important;
   color: var(--pg-ink) !important;
   box-shadow: var(--pg-shadow-md) !important;
-  font-size: 12px !important;
+  font-size: var(--pg-text-body) !important;
   font-weight: 500 !important;
 }
 
@@ -353,7 +362,7 @@
 }
 
 .leaflet-control-attribution {
-  font-size: 10px !important;
+  font-size: 12px !important;
   background: rgba(255, 255, 255, 0.92) !important;
   color: var(--pg-ink-muted) !important;
   padding: 2px 8px !important;
@@ -376,7 +385,7 @@
   width: 32px !important;
   height: 32px !important;
   line-height: 30px !important;
-  font-size: 15px !important;
+  font-size: 16px !important;
   font-weight: 500;
   transition: background-color 140ms ease, color 140ms ease;
 }
@@ -400,7 +409,7 @@
 
 .leaflet-popup-content {
   margin: 10px 12px !important;
-  font-size: 12px !important;
+  font-size: var(--pg-text-meta) !important;
   line-height: 1.5 !important;
 }
 
@@ -409,7 +418,7 @@
   border: 1px solid var(--pg-border-strong);
   border-radius: 6px;
   color: var(--pg-ink);
-  font-size: 11px;
+  font-size: var(--pg-text-meta);
   font-weight: 600;
   padding: 2px 8px;
   box-shadow: var(--pg-shadow-sm);
@@ -418,6 +427,21 @@
 
 .leaflet-tooltip.pg-map-label::before {
   display: none;
+}
+
+/* 杜绝任何 tooltip / 标注在插入 DOM 或非缩放态从左上角 (0,0) 飞入 */
+.leaflet-container:not(.leaflet-zoom-anim) .leaflet-tooltip,
+.leaflet-container:not(.leaflet-zoom-anim) .leaflet-marker-icon {
+  transition: none !important;
+  -webkit-transition: none !important;
+}
+
+.leaflet-tooltip.pg-map-label[style*='translate3d(0px, 0px'],
+.leaflet-marker-icon[style*='translate3d(0px, 0px'],
+.leaflet-tooltip.pg-label-snap,
+.leaflet-marker-icon.pg-label-snap {
+  transition: none !important;
+  -webkit-transition: none !important;
 }
 
 /* Elder location beacon animation */

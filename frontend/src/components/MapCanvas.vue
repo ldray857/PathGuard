@@ -24,6 +24,7 @@ import {
   TooltipTrigger
 } from 'reka-ui'
 import { attachReferences } from './map/referenceLayers'
+import { buildHospitalSvg } from './map/hospitalIcon'
 import MapLayersPopover from './map/MapLayersPopover.vue'
 import MapLegendPopover from './map/MapLegendPopover.vue'
 import { type BasemapId, usePathGuardStore } from '@/stores/pathguard'
@@ -108,28 +109,106 @@ const groups = {
   nearbyWorkers: L.layerGroup(),
   guidance: L.layerGroup(),
   rescue: L.layerGroup(),
+  rescuePins: L.layerGroup(),
   elder: L.layerGroup(),
   others: L.layerGroup(),
   drawing: L.layerGroup(),
   picked: L.layerGroup()
 }
 
-// 持久 Marker 集合与平滑插值动画
+// 持久 Marker 集合与平滑插值动画（避免高频 clearLayers 重建导致 tooltip 从左上角飞入）
+type DeferredSyncKey =
+  | 'hospitals'
+  | 'nearbyWorkers'
+  | 'nearbyRadius'
+  | 'rescue'
+  | 'elder'
+  | 'others'
+  | 'tracks'
+  | 'corridors'
+  | 'circularFence'
+  | 'dangerZones'
+  | 'walkways'
+  | 'familiarPlaces'
+  | 'workers'
+  | 'guidance'
+
 const nearbyWorkerMarkers = new Map<number, L.Marker>()
+const hospitalMarkers = new Map<
+  string,
+  { marker: L.Marker; permanent: boolean; target: boolean; size: number; label: string }
+>()
 const workerAnimTargets = new Map<number, { from: [number, number]; to: [number, number]; start: number }>()
 let workerAnimRaf = 0
+let lastSimTimeMs: number | null = null
+let workerSnapPending = false
+let elderMarker: L.Marker | null = null
+let elderMarkerColor = ''
+let elderMarkerTooltip = ''
 let lastRescueKey = ''
 let lastRescueElderId = -1
 let rescueCarMarker: L.Marker | null = null
+let rescueCarTooltip = ''
 let rescueCarTarget: { from: [number, number]; to: [number, number]; start: number } | null = null
 let rescueCarRaf = 0
+let rescueDestMarker: L.Marker | null = null
+let rescueDestKey = ''
 let resizeRaf = 0
+let isZooming = false
+let zoomEndRaf = 0
+let pendingResize = false
+let pendingFitRescue = false
+const dirtyAfterZoom = new Set<DeferredSyncKey>()
+
+function isMapAnimating(): boolean {
+  return isZooming || Boolean(mapEl.value?.classList.contains('leaflet-zoom-anim'))
+}
+
+function clearHospitalMarkers() {
+  groups.hospitals.clearLayers()
+  hospitalMarkers.clear()
+}
+
+function clearElderMarker() {
+  groups.elder.clearLayers()
+  elderMarker = null
+  elderMarkerColor = ''
+  elderMarkerTooltip = ''
+}
+
+function clearRescuePins() {
+  groups.rescuePins.clearLayers()
+  rescueCarMarker = null
+  rescueCarTooltip = ''
+  rescueDestMarker = null
+  rescueDestKey = ''
+}
+
+function stopDynamicRafs() {
+  if (workerAnimRaf) {
+    cancelAnimationFrame(workerAnimRaf)
+    workerAnimRaf = 0
+  }
+  if (rescueCarRaf) {
+    cancelAnimationFrame(rescueCarRaf)
+    rescueCarRaf = 0
+  }
+}
 
 useResizeObserver(mapEl, () => {
   if (!map) return
+  if (isMapAnimating()) {
+    pendingResize = true
+    return
+  }
   if (resizeRaf) cancelAnimationFrame(resizeRaf)
   resizeRaf = requestAnimationFrame(() => {
-    map?.invalidateSize({ animate: false, pan: false })
+    if (!map) return
+    if (isMapAnimating()) {
+      pendingResize = true
+    } else {
+      map.invalidateSize({ animate: false, pan: false })
+    }
     resizeRaf = 0
   })
 })
@@ -240,7 +319,7 @@ const rescueBannerMeta = computed(() => {
     case 'waiting_worker':
       return {
         tone: 'amber',
-        title: `${r.worker_name ?? '网格员'}正赶往老人位置`,
+        title: `${r.worker_name ?? '网格员'}正骑电动车赶往老人位置`,
         sub: tail || r.message || '请留意实时路线'
       }
     case 'escorting_home':
@@ -274,11 +353,11 @@ const rescueBannerMeta = computed(() => {
 
 // 医院 POI 按视窗和缩放级别加载（zoom < 13 强制清空）
 const refreshViewportHospitals = useDebounceFn(() => {
-  if (!map) return
+  if (!map || isMapAnimating()) return
   const z = map.getZoom()
   currentZoom.value = z
   if (!store.layers.hospitals || z < HOSPITAL_MIN_ZOOM) {
-    groups.hospitals.clearLayers()
+    clearHospitalMarkers()
     void store.fetchHospitals('', Math.floor(z))
     return
   }
@@ -310,16 +389,42 @@ function hospitalLabelPriority(kind: string | null | undefined, target: boolean)
   return 5
 }
 
+function buildHospitalIcon(size: number, target: boolean): L.DivIcon {
+  const iconHtml = target
+    ? `<div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;">
+         <span class="pg-beacon-ring" style="position:absolute;inset:-4px;border-radius:999px;background:#be123c;"></span>
+         <span style="position:relative;display:flex;align-items:center;justify-content:center;">${buildHospitalSvg({ size: 32, target: true, shadow: true })}</span>
+       </div>`
+    : `<div style="width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;">${buildHospitalSvg({ size, target: false, shadow: true })}</div>`
+  return L.divIcon({
+    className: '',
+    html: iconHtml,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2]
+  })
+}
+
 function syncHospitals() {
-  groups.hospitals.clearLayers()
-  if (!map || !store.layers.hospitals || currentZoom.value < HOSPITAL_MIN_ZOOM) return
+  if (!map) return
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('hospitals')
+    return
+  }
+  if (!store.layers.hospitals || currentZoom.value < HOSPITAL_MIN_ZOOM) {
+    clearHospitalMarkers()
+    return
+  }
   const list = store.hospitals ?? []
-  if (!list.length) return
+  if (!list.length) {
+    clearHospitalMarkers()
+    return
+  }
 
   const elderLL = getElderAnchorLatLng()
   const placedLabels: L.Point[] = []
   const allowPermanent = currentZoom.value >= 14
   const maxPermanent = currentZoom.value >= 16 ? 24 : currentZoom.value >= 15 ? 16 : 10
+  const alive = new Set<string>()
 
   // 优先给目标医院与综合/中医院分配常驻名称标签，避免社区卫生服务点遮挡三甲医院
   const sorted = [...list].sort((a, b) => {
@@ -342,26 +447,10 @@ function syncHospitals() {
     const target = isTargetHospital(h.name, h.lat, h.lon)
     // 抵达阶段由救援层独占绘制终点徽章与「已抵达」标签，避免双层标注叠压
     if (target && activeRescue.value?.phase === 'arrived_hospital') continue
-    const size = target ? 34 : currentZoom.value >= 15 ? 26 : 22
+    const key = h.id || `${h.name}|${h.lat}|${h.lon}`
+    alive.add(key)
 
-    const iconHtml = target
-      ? `<div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;">
-           <span class="pg-beacon-ring" style="position:absolute;inset:-4px;border-radius:999px;background:#e11d48;"></span>
-           <span style="position:relative;width:28px;height:28px;border-radius:9px;background:#e11d48;color:#fff;border:2px solid #fff;box-shadow:0 4px 14px rgba(225,29,72,0.45);display:flex;align-items:center;justify-content:center;">
-             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v12"/><path d="M6 12h12"/></svg>
-           </span>
-         </div>`
-      : `<div style="width:${size}px;height:${size}px;border-radius:8px;background:#ffffff;color:#e11d48;border:1.5px solid #fda4af;box-shadow:0 2px 8px rgba(15,23,42,0.14);display:flex;align-items:center;justify-content:center;">
-           <svg width="${size >= 26 ? 13 : 11}" height="${size >= 26 ? 13 : 11}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v12"/><path d="M6 12h12"/></svg>
-         </div>`
-
-    const icon = L.divIcon({
-      className: '',
-      html: iconHtml,
-      iconSize: [size, size],
-      iconAnchor: [size / 2, size / 2]
-    })
-
+    const size = target ? 36 : currentZoom.value >= 15 ? 28 : 24
     const distM =
       h.distance_m != null
         ? h.distance_m
@@ -371,16 +460,11 @@ function syncHospitals() {
 
     const metaParts = [h.district, h.kind].filter(Boolean).map((s) => escapeHtml(String(s)))
     const popupHtml = `
-      <div class="font-bold text-rose-700">${escapeHtml(h.name)}${target ? '（目标医院）' : ''}</div>
-      ${metaParts.length ? `<div class="mt-0.5 text-[11px] text-slate-600">${metaParts.join(' · ')}</div>` : ''}
-      ${h.address ? `<div class="mt-0.5 text-[11px] text-slate-500">${escapeHtml(h.address)}</div>` : ''}
-      ${distM != null ? `<div class="mt-1 text-[11px] font-medium text-slate-700">距当前老人直线约 ${formatMeters(distM)}</div>` : ''}
+      <div class="font-bold text-rose-700 text-[14px]">${escapeHtml(h.name)}${target ? '（目标医院）' : ''}</div>
+      ${metaParts.length ? `<div class="mt-0.5 text-[13px] text-slate-600">${metaParts.join(' · ')}</div>` : ''}
+      ${h.address ? `<div class="mt-0.5 text-[13px] text-slate-500">${escapeHtml(h.address)}</div>` : ''}
+      ${distM != null ? `<div class="mt-1 text-[13px] font-medium text-slate-700">距当前老人直线约 ${formatMeters(distM)}</div>` : ''}
     `
-
-    const marker = L.marker(ll, {
-      icon,
-      zIndexOffset: target ? 820 : 320
-    }).bindPopup(popupHtml)
 
     let permanent = target
     if (!permanent && allowPermanent && placedLabels.length < maxPermanent) {
@@ -395,19 +479,64 @@ function syncHospitals() {
     }
 
     const shortLabel = h.name.length > 10 ? h.name.slice(0, 10) + '…' : h.name
-    marker.bindTooltip(escapeHtml(target ? h.name : shortLabel), {
-      permanent,
-      direction: 'top',
-      offset: [0, target ? -24 : -(size / 2 + 4)],
-      className: target ? 'pg-map-label pg-hospital-target' : 'pg-map-label pg-hospital-label'
-    })
+    const labelText = escapeHtml(target ? h.name : shortLabel)
+    const offset: L.PointExpression = [0, target ? -24 : -(size / 2 + 4)]
+    const tooltipClass = target ? 'pg-map-label pg-hospital-target' : 'pg-map-label pg-hospital-label'
 
-    marker.addTo(groups.hospitals)
+    const existing = hospitalMarkers.get(key)
+    if (existing) {
+      existing.marker.setLatLng(ll)
+      existing.marker.setPopupContent(popupHtml)
+      if (existing.target !== target || existing.size !== size) {
+        existing.marker.setIcon(buildHospitalIcon(size, target))
+        existing.marker.setZIndexOffset(target ? 820 : 320)
+      }
+      if (existing.permanent !== permanent || existing.target !== target || existing.label !== labelText) {
+        existing.marker.unbindTooltip()
+        existing.marker.bindTooltip(labelText, {
+          permanent,
+          direction: 'top',
+          offset,
+          className: tooltipClass
+        })
+      }
+      existing.permanent = permanent
+      existing.target = target
+      existing.size = size
+      existing.label = labelText
+      continue
+    }
+
+    const marker = L.marker(ll, {
+      icon: buildHospitalIcon(size, target),
+      zIndexOffset: target ? 820 : 320
+    })
+      .bindPopup(popupHtml)
+      .bindTooltip(labelText, {
+        permanent,
+        direction: 'top',
+        offset,
+        className: tooltipClass
+      })
+      .addTo(groups.hospitals)
+
+    hospitalMarkers.set(key, { marker, permanent, target, size, label: labelText })
+  }
+
+  for (const [key, entry] of hospitalMarkers) {
+    if (!alive.has(key)) {
+      groups.hospitals.removeLayer(entry.marker)
+      hospitalMarkers.delete(key)
+    }
   }
 }
 
 // 5km 守护范围虚线圈
 function syncNearbyRadius() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('nearbyRadius')
+    return
+  }
   groups.nearbyRadius.clearLayers()
   if (!store.layers.nearbyRadius) return
   if (store.currentRole === 'admin' && store.showAll) return
@@ -435,14 +564,18 @@ function syncNearbyRadius() {
       className: '',
       iconSize: [72, 20],
       iconAnchor: [36, 10],
-      html: `<span style="display:inline-flex;align-items:center;justify-content:center;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.94);border:1px solid rgba(74,111,165,0.42);color:#003F88;font-size:10px;font-weight:600;white-space:nowrap;">${(radiusM / 1000).toFixed(0)}km 范围</span>`
+      html: `<span style="display:inline-flex;align-items:center;justify-content:center;padding:1px 8px;border-radius:999px;background:rgba(255,255,255,0.94);border:1px solid rgba(74,111,165,0.42);color:#003F88;font-size:13px;font-weight:600;white-space:nowrap;">${(radiusM / 1000).toFixed(0)}km 范围</span>`
     })
   }).addTo(groups.nearbyRadius)
 }
 
 function stepWorkerAnimations(now: number) {
+  if (isMapAnimating()) {
+    workerAnimRaf = 0
+    return
+  }
   let active = false
-  const duration = 760
+  const duration = 920
   for (const [id, anim] of workerAnimTargets) {
     const marker = nearbyWorkerMarkers.get(id)
     if (!marker) {
@@ -450,10 +583,9 @@ function stepWorkerAnimations(now: number) {
       continue
     }
     const t = Math.min(1, (now - anim.start) / duration)
-    // smooth ease-out cubic
-    const eased = 1 - Math.pow(1 - t, 3)
-    const lat = anim.from[0] + (anim.to[0] - anim.from[0]) * eased
-    const lon = anim.from[1] + (anim.to[1] - anim.from[1]) * eased
+    // linear interpolation pairs seamlessly with 1 Hz worker updates
+    const lat = anim.from[0] + (anim.to[0] - anim.from[0]) * t
+    const lon = anim.from[1] + (anim.to[1] - anim.from[1]) * t
     marker.setLatLng([lat, lon])
     if (t < 1) active = true
     else workerAnimTargets.delete(id)
@@ -494,6 +626,10 @@ function workerBadgeIcon(assigned: boolean, onDuty: boolean, phase?: string): L.
 }
 
 function syncNearbyWorkers() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('nearbyWorkers')
+    return
+  }
   const show =
     store.layers.nearbyWorkers &&
     !(store.currentRole === 'admin' && store.showAll) &&
@@ -508,10 +644,21 @@ function syncNearbyWorkers() {
   const r = activeRescue.value
   const list = store.nearbyWorkers ?? []
   const alive = new Set<number>()
+  const hideAssignedMarker =
+    r?.phase === 'taxi_to_hospital' || r?.phase === 'escorting_home'
+  const shouldSnap = workerSnapPending
+  workerSnapPending = false
+  if (shouldSnap && workerAnimRaf) {
+    cancelAnimationFrame(workerAnimRaf)
+    workerAnimRaf = 0
+    workerAnimTargets.clear()
+  }
 
   for (const w of list) {
-    alive.add(w.user_id)
     const isAssigned = Boolean(w.assigned || (r?.worker_id != null && r.worker_id === w.user_id))
+    // 送医（同乘出租车）与护送回家（同行步行）阶段隐藏已汇合网格员的独立图标，避免双图标叠压或错位
+    if (isAssigned && hideAssignedMarker) continue
+    alive.add(w.user_id)
     const targetLL: [number, number] =
       isAssigned && r?.worker_lat != null && r?.worker_lon != null
         ? [r.worker_lat, r.worker_lon]
@@ -520,10 +667,10 @@ function syncNearbyWorkers() {
     const statusText = isAssigned ? '响应中' : w.on_duty ? '在岗' : '离岗'
     const tooltipText = `${escapeHtml(w.name)} · ${formatMeters(w.distance_m)} · ${statusText}`
     const popupHtml = `
-      <div class="font-bold text-slate-900">${escapeHtml(w.name)}${isAssigned ? ' · 正在响应' : ''}</div>
-      <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(w.community || '社区网格')} · ${statusText}</div>
-      <div class="mt-0.5 text-[11px] text-slate-600">距老人 ${formatMeters(w.distance_m)}</div>
-      ${w.recorded_at ? `<div class="mt-0.5 text-[11px] text-slate-500">更新于 ${formatTimeShort(w.recorded_at)}</div>` : ''}
+      <div class="font-bold text-slate-900 text-[14px]">${escapeHtml(w.name)}${isAssigned ? ' · 正在响应' : ''}</div>
+      <div class="mt-0.5 text-[13px] text-slate-600">${escapeHtml(w.community || '社区网格')} · ${statusText}</div>
+      <div class="mt-0.5 text-[13px] text-slate-600">距老人 ${formatMeters(w.distance_m)}</div>
+      ${w.recorded_at ? `<div class="mt-0.5 text-[13px] text-slate-500">更新于 ${formatTimeShort(w.recorded_at)}</div>` : ''}
     `
 
     const icon = workerBadgeIcon(isAssigned, w.on_duty, r?.phase)
@@ -535,14 +682,15 @@ function syncNearbyWorkers() {
       existing.setTooltipContent(tooltipText)
       existing.setPopupContent(popupHtml)
       const moved = haversineMeters(cur.lat, cur.lng, targetLL[0], targetLL[1])
-      if (moved > 1.5 && moved < 2500) {
+      if (!shouldSnap && moved > 0.3 && moved < 60) {
         workerAnimTargets.set(w.user_id, {
           from: [cur.lat, cur.lng],
           to: targetLL,
           start: performance.now()
         })
         if (!workerAnimRaf) workerAnimRaf = requestAnimationFrame(stepWorkerAnimations)
-      } else if (moved >= 2500) {
+      } else if (shouldSnap || moved >= 60) {
+        workerAnimTargets.delete(w.user_id)
         existing.setLatLng(targetLL)
       }
       continue
@@ -562,8 +710,14 @@ function syncNearbyWorkers() {
     nearbyWorkerMarkers.set(w.user_id, marker)
   }
 
-  // 若救援已分配网格员但暂不在 nearbyWorkers 列表中，单独补充绘制
-  if (r?.worker_id != null && !alive.has(r.worker_id) && r.worker_lat != null && r.worker_lon != null) {
+  // 若救援已分配网格员且尚未汇合同行、暂不在 nearbyWorkers 列表中，单独补充绘制
+  if (
+    !hideAssignedMarker &&
+    r?.worker_id != null &&
+    !alive.has(r.worker_id) &&
+    r.worker_lat != null &&
+    r.worker_lon != null
+  ) {
     const id = r.worker_id
     alive.add(id)
     const targetLL: [number, number] = [r.worker_lat, r.worker_lon]
@@ -596,14 +750,18 @@ function syncNearbyWorkers() {
 }
 
 function stepRescueCar(now: number) {
+  if (isMapAnimating()) {
+    rescueCarRaf = 0
+    return
+  }
   if (!rescueCarMarker || !rescueCarTarget) {
     rescueCarRaf = 0
     return
   }
-  const t = Math.min(1, (now - rescueCarTarget.start) / 680)
-  const eased = 1 - Math.pow(1 - t, 3)
-  const lat = rescueCarTarget.from[0] + (rescueCarTarget.to[0] - rescueCarTarget.from[0]) * eased
-  const lon = rescueCarTarget.from[1] + (rescueCarTarget.to[1] - rescueCarTarget.from[1]) * eased
+  const t = Math.min(1, (now - rescueCarTarget.start) / 920)
+  // 匀速线性插值对齐后端 1.0s 1 Hz 推送节奏
+  const lat = rescueCarTarget.from[0] + (rescueCarTarget.to[0] - rescueCarTarget.from[0]) * t
+  const lon = rescueCarTarget.from[1] + (rescueCarTarget.to[1] - rescueCarTarget.from[1]) * t
   rescueCarMarker.setLatLng([lat, lon])
   if (t < 1) {
     rescueCarRaf = requestAnimationFrame(stepRescueCar)
@@ -615,6 +773,10 @@ function stepRescueCar(now: number) {
 
 function fitRescueBounds() {
   if (!map) return
+  if (isMapAnimating()) {
+    pendingFitRescue = true
+    return
+  }
   const r = activeRescue.value
   if (!r) return
   const bounds = L.latLngBounds([])
@@ -626,15 +788,19 @@ function fitRescueBounds() {
   const elderLL = getElderAnchorLatLng()
   if (elderLL) bounds.extend(elderLL)
   if (bounds.isValid()) {
-    map.fitBounds(bounds, { padding: [64, 64], maxZoom: 16, animate: true })
+    map.fitBounds(bounds, { padding: [64, 64], maxZoom: 16, animate: false })
   }
 }
 
 function syncRescueRoute() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('rescue')
+    return
+  }
   groups.rescue.clearLayers()
-  rescueCarMarker = null
   const r = activeRescue.value
   if (!r || !map) {
+    clearRescuePins()
     lastRescueKey = ''
     lastRescueElderId = -1
     rescueCarTarget = null
@@ -645,6 +811,7 @@ function syncRescueRoute() {
     return
   }
   if (lastRescueElderId !== store.selectedElderId) {
+    clearRescuePins()
     rescueCarTarget = null
     lastRescueElderId = store.selectedElderId
   }
@@ -739,84 +906,120 @@ function syncRescueRoute() {
     }
   }
 
-  // 出租车移动图标（SOS 送医阶段）
+  // 出租车移动图标（SOS 送医阶段，持久化复用；精简标签避免与顶部浮标/医院名重复）
   if (r.phase === 'taxi_to_hospital') {
     const carPos = elderLL ?? workerLL
     if (carPos) {
-      const taxiIcon = L.divIcon({
-        className: '',
-        iconSize: [38, 38],
-        iconAnchor: [19, 19],
-        html: `<div style="position:relative;width:38px;height:38px;display:flex;align-items:center;justify-content:center;">
-          <span class="pg-beacon-ring" style="position:absolute;inset:-4px;border-radius:999px;background:#e11d48;"></span>
-          <span style="position:relative;width:32px;height:32px;border-radius:10px;background:#f59e0b;color:#111827;border:2.5px solid #fff;box-shadow:0 4px 14px rgba(15,23,42,0.34);display:flex;align-items:center;justify-content:center;">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 8-2 2-1.5-3.7A2 2 0 0 0 15.646 5H8.4a2 2 0 0 0-1.903 1.257L5 10 3 8"/><path d="M7 14h.01"/><path d="M17 14h.01"/><rect width="18" height="8" x="3" y="10" rx="2"/><path d="M5 18v2"/><path d="M19 18v2"/></svg>
-          </span>
-        </div>`
-      })
       const etaLabel = r.eta_seconds != null ? ` · 约 ${formatEta(r.eta_seconds)}` : ''
-      const prevLatLng = rescueCarTarget ? rescueCarTarget.to : carPos
-      rescueCarMarker = L.marker(prevLatLng, { icon: taxiIcon, zIndexOffset: 980 })
-        .bindTooltip(`打车送医${escapeHtml(r.destination_name ? ' · ' + r.destination_name : '')}${etaLabel}`, {
-          permanent: true,
-          direction: 'top',
-          offset: [0, -24],
-          className: 'pg-map-label'
+      const nextTooltip = `送医中${etaLabel}`
+      if (!rescueCarMarker) {
+        const taxiIcon = L.divIcon({
+          className: '',
+          iconSize: [38, 38],
+          iconAnchor: [19, 19],
+          html: `<div style="position:relative;width:38px;height:38px;display:flex;align-items:center;justify-content:center;">
+            <span class="pg-beacon-ring" style="position:absolute;inset:-4px;border-radius:999px;background:#e11d48;"></span>
+            <span style="position:relative;width:32px;height:32px;border-radius:10px;background:#f59e0b;color:#111827;border:2.5px solid #fff;box-shadow:0 4px 14px rgba(15,23,42,0.34);display:flex;align-items:center;justify-content:center;">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 8-2 2-1.5-3.7A2 2 0 0 0 15.646 5H8.4a2 2 0 0 0-1.903 1.257L5 10 3 8"/><path d="M7 14h.01"/><path d="M17 14h.01"/><rect width="18" height="8" x="3" y="10" rx="2"/><path d="M5 18v2"/><path d="M19 18v2"/></svg>
+            </span>
+          </div>`
         })
-        .addTo(groups.rescue)
-      if (!rescueCarTarget || prevLatLng[0] !== carPos[0] || prevLatLng[1] !== carPos[1]) {
-        rescueCarTarget = { from: prevLatLng, to: carPos, start: performance.now() }
-        if (prevLatLng[0] !== carPos[0] || prevLatLng[1] !== carPos[1]) {
+        rescueCarMarker = L.marker(carPos, { icon: taxiIcon, zIndexOffset: 980 })
+          .bindTooltip(nextTooltip, {
+            permanent: true,
+            direction: 'top',
+            offset: [0, -24],
+            className: 'pg-map-label'
+          })
+          .addTo(groups.rescuePins)
+        rescueCarTooltip = nextTooltip
+        rescueCarTarget = { from: carPos, to: carPos, start: performance.now() }
+      } else {
+        if (rescueCarTooltip !== nextTooltip) {
+          rescueCarMarker.setTooltipContent(nextTooltip)
+          rescueCarTooltip = nextTooltip
+        }
+        const cur = rescueCarMarker.getLatLng()
+        const moved = haversineMeters(cur.lat, cur.lng, carPos[0], carPos[1])
+        if (moved > 0.3 && moved < 120) {
+          rescueCarTarget = { from: [cur.lat, cur.lng], to: carPos, start: performance.now() }
           if (!rescueCarRaf) rescueCarRaf = requestAnimationFrame(stepRescueCar)
+        } else if (moved >= 120) {
+          if (rescueCarRaf) {
+            cancelAnimationFrame(rescueCarRaf)
+            rescueCarRaf = 0
+          }
+          rescueCarMarker.setLatLng(carPos)
+          rescueCarTarget = { from: carPos, to: carPos, start: performance.now() }
         }
       }
     }
+  } else if (rescueCarMarker) {
+    groups.rescuePins.removeLayer(rescueCarMarker)
+    rescueCarMarker = null
+    rescueCarTooltip = ''
+    rescueCarTarget = null
+    if (rescueCarRaf) {
+      cancelAnimationFrame(rescueCarRaf)
+      rescueCarRaf = 0
+    }
   }
 
-  // 终点标记（家 / 医院）
-  if (destLL) {
-    const isHospital = r.destination_type === 'hospital'
-    const isDone = r.phase === 'completed_home' || r.phase === 'arrived_hospital'
-    // 医院在 zoom >= 13 且图层开启时已在 hospitals 层有脉冲高亮，此处仅在 zoom < 13 或抵达或回家时补画
-    const needDestPin = !isHospital || isDone || currentZoom.value < HOSPITAL_MIN_ZOOM || !store.layers.hospitals
-    if (needDestPin) {
-      const bg = isHospital ? '#e11d48' : '#003F88'
+  // 终点标记（家 / 医院，持久化复用）
+  const isHospital = r.destination_type === 'hospital'
+  const isDone = r.phase === 'completed_home' || r.phase === 'arrived_hospital'
+  const needDestPin =
+    Boolean(destLL) && (!isHospital || isDone || currentZoom.value < HOSPITAL_MIN_ZOOM || !store.layers.hospitals)
+
+  if (needDestPin && destLL) {
+    const label = isDone
+      ? isHospital
+        ? `已抵达 · ${r.destination_name ?? '医院'}`
+        : '已护送回家'
+      : isHospital
+        ? r.destination_name ?? '目标医院'
+        : '回家终点'
+    const nextDestKey = `${isHospital ? 'H' : 'M'}|${isDone ? '1' : '0'}|${label}|${destLL[0].toFixed(6)}|${destLL[1].toFixed(6)}`
+    const popupHtml = `<div class="font-bold text-slate-900 text-[14px]">${escapeHtml(label)}</div>
+      ${r.message ? `<div class="mt-0.5 text-[13px] text-slate-600">${escapeHtml(r.message)}</div>` : ''}
+      ${r.completed_at ? `<div class="mt-0.5 text-[13px] text-slate-500">时间 ${formatTimeShort(r.completed_at)}</div>` : ''}`
+
+    if (rescueDestMarker && rescueDestKey === nextDestKey) {
+      rescueDestMarker.setPopupContent(popupHtml)
+    } else {
+      if (rescueDestMarker) {
+        groups.rescuePins.removeLayer(rescueDestMarker)
+        rescueDestMarker = null
+      }
+      const bg = isHospital ? '#be123c' : '#003F88'
       const destIcon = L.divIcon({
         className: '',
-        iconSize: [34, 34],
-        iconAnchor: [17, 17],
-        html: `<div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+        iconSize: [36, 36],
+        iconAnchor: [18, 18],
+        html: `<div style="position:relative;width:36px;height:36px;display:flex;align-items:center;justify-content:center;">
           ${isDone ? '' : `<span class="pg-beacon-ring" style="position:absolute;inset:-4px;border-radius:999px;background:${bg};"></span>`}
-          <span style="position:relative;width:28px;height:28px;border-radius:9px;background:${bg};color:#fff;border:2px solid #fff;box-shadow:0 4px 12px rgba(15,23,42,0.3);display:flex;align-items:center;justify-content:center;">
-            ${
-              isHospital
-                ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 6v12"/><path d="M6 12h12"/></svg>'
-                : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>'
-            }
-          </span>
+          ${
+            isHospital
+              ? `<span style="position:relative;display:flex;align-items:center;justify-content:center;">${buildHospitalSvg({ size: 32, target: true, shadow: true })}</span>`
+              : `<span style="position:relative;width:30px;height:30px;border-radius:9px;background:${bg};color:#fff;border:2px solid #fff;box-shadow:0 4px 12px rgba(15,23,42,0.3);display:flex;align-items:center;justify-content:center;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></span>`
+          }
         </div>`
       })
-      const label = isDone
-        ? isHospital
-          ? `已抵达 · ${r.destination_name ?? '医院'}`
-          : '已护送回家'
-        : isHospital
-          ? r.destination_name ?? '目标医院'
-          : '回家终点'
-      L.marker(destLL, { icon: destIcon, zIndexOffset: 880 })
+      rescueDestMarker = L.marker(destLL, { icon: destIcon, zIndexOffset: 880 })
         .bindTooltip(escapeHtml(label), {
           permanent: true,
           direction: 'top',
           offset: [0, -24],
           className: 'pg-map-label'
         })
-        .bindPopup(
-          `<div class="font-bold text-slate-900">${escapeHtml(label)}</div>
-           ${r.message ? `<div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(r.message)}</div>` : ''}
-           ${r.completed_at ? `<div class="mt-0.5 text-[11px] text-slate-500">时间 ${formatTimeShort(r.completed_at)}</div>` : ''}`
-        )
-        .addTo(groups.rescue)
+        .bindPopup(popupHtml)
+        .addTo(groups.rescuePins)
+      rescueDestKey = nextDestKey
     }
+  } else if (rescueDestMarker) {
+    groups.rescuePins.removeLayer(rescueDestMarker)
+    rescueDestMarker = null
+    rescueDestKey = ''
   }
 
   // 进入新救援阶段时自动平滑框选一次
@@ -830,6 +1033,10 @@ function syncRescueRoute() {
 }
 
 function syncCircularFence() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('circularFence')
+    return
+  }
   groups.circularFence.clearLayers()
   if (!store.layers.circularFence) return
   const fence = store.overview?.circular_fence
@@ -851,6 +1058,10 @@ function syncCircularFence() {
 }
 
 function syncCorridors() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('corridors')
+    return
+  }
   groups.corridor.clearLayers()
   if (!store.layers.corridor) return
   const fc = store.overview?.habit_corridors
@@ -865,9 +1076,9 @@ function syncCorridors() {
     onEachFeature: (feature, layer) => {
       const p = feature.properties ?? {}
       const html = `
-        <div class="font-bold text-[#003F88]">${escapeHtml(String(p.route_name ?? '习惯走廊'))}</div>
-        <div class="mt-1 text-[11px] text-slate-600">${escapeHtml(String(p.start_time ?? ''))} - ${escapeHtml(String(p.end_time ?? ''))}</div>
-        <div class="text-[11px] text-slate-600">${formatAreaWan(Number(p.area_m2))}</div>
+        <div class="font-bold text-[#003F88] text-[14px]">${escapeHtml(String(p.route_name ?? '习惯走廊'))}</div>
+        <div class="mt-1 text-[13px] text-slate-600">${escapeHtml(String(p.start_time ?? ''))} - ${escapeHtml(String(p.end_time ?? ''))}</div>
+        <div class="text-[13px] text-slate-600">${formatAreaWan(Number(p.area_m2))}</div>
       `
       layer.bindPopup(html)
     }
@@ -875,6 +1086,10 @@ function syncCorridors() {
 }
 
 function syncDangerZones() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('dangerZones')
+    return
+  }
   groups.dangerZones.clearLayers()
   if (!store.layers.dangerZones) return
   const fc = store.mapLayers?.danger_zones
@@ -900,14 +1115,18 @@ function syncDangerZones() {
         offset: [0, -6]
       })
       layer.bindPopup(`
-        <div class="font-bold text-red-700">${escapeHtml(title)}</div>
-        <div class="mt-0.5 text-[11px] text-slate-600">${p.is_forbidden ? '禁入区 · 进入即 L3' : '警示区 · 靠近提醒'}</div>
+        <div class="font-bold text-red-700 text-[14px]">${escapeHtml(title)}</div>
+        <div class="mt-0.5 text-[13px] text-slate-600">${p.is_forbidden ? '禁入区 · 进入即 L3' : '警示区 · 靠近提醒'}</div>
       `)
     }
   }).addTo(groups.dangerZones)
 }
 
 function syncWalkways() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('walkways')
+    return
+  }
   groups.walkways.clearLayers()
   if (!store.layers.walkways) return
   const fc = store.mapLayers?.walkways
@@ -927,6 +1146,10 @@ function syncWalkways() {
 }
 
 function syncFamiliarPlaces() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('familiarPlaces')
+    return
+  }
   groups.familiarPlaces.clearLayers()
   if (!store.layers.familiarPlaces) return
   const fc = store.overview?.familiar_places
@@ -947,26 +1170,30 @@ function syncFamiliarPlaces() {
     const shortChar = p.place_type === 'home' ? '家' : p.name.slice(0, 1) || '点'
     const icon = L.divIcon({
       className: '',
-      html: `<div style="width:24px;height:24px;border-radius:999px;background:#2563A8;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(37,99,168,0.3);">${escapeHtml(shortChar)}</div>`,
-      iconSize: [24, 24],
-      iconAnchor: [12, 12]
+      html: `<div style="width:26px;height:26px;border-radius:999px;background:#2563A8;color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(37,99,168,0.3);">${escapeHtml(shortChar)}</div>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13]
     })
 
     L.marker(ll, { icon })
       .bindTooltip(`${escapeHtml(p.name)} (${p.radius_m}m)`, {
         direction: 'bottom',
-        offset: [0, 10],
+        offset: [0, 12],
         className: 'pg-map-label'
       })
       .bindPopup(
-        `<div class="font-bold text-[#003F88]">${escapeHtml(p.name)}</div>
-         <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(formatPlaceType(p.place_type))} · ${p.radius_m}m</div>`
+        `<div class="font-bold text-[#003F88] text-[14px]">${escapeHtml(p.name)}</div>
+         <div class="mt-0.5 text-[13px] text-slate-600">${escapeHtml(formatPlaceType(p.place_type))} · ${p.radius_m}m</div>`
       )
       .addTo(groups.familiarPlaces)
   }
 }
 
 function syncTracks() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('tracks')
+    return
+  }
   groups.tracks.clearLayers()
   if (store.sampleLine && store.overview?.permissions?.can_view_location) {
     const previewCoords: [number, number][] = store.sampleLine.coordinates.map(([lon, lat]) => [lat, lon])
@@ -1045,8 +1272,8 @@ function syncTracks() {
       })
       L.marker(ll, { icon })
         .bindPopup(
-          `<div class="font-bold text-violet-800">漂移点 · ${formatTimeShort(p.recorded_at)}</div>
-           <div class="mt-0.5 text-[11px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s · 已过滤</div>`
+          `<div class="font-bold text-violet-800 text-[14px]">漂移点 · ${formatTimeShort(p.recorded_at)}</div>
+           <div class="mt-0.5 text-[13px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s · 已过滤</div>`
         )
         .addTo(groups.tracks)
     } else if (q === 'pending') {
@@ -1059,8 +1286,8 @@ function syncTracks() {
         fillOpacity: 0.95
       })
         .bindPopup(
-          `<div class="font-bold text-amber-800">待核点 · ${formatTimeShort(p.recorded_at)}</div>
-           <div class="mt-0.5 text-[11px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s</div>`
+          `<div class="font-bold text-amber-800 text-[14px]">待核点 · ${formatTimeShort(p.recorded_at)}</div>
+           <div class="mt-0.5 text-[13px] text-slate-600">速度 ${p.speed_mps != null ? p.speed_mps.toFixed(1) : '--'} m/s</div>`
         )
         .addTo(groups.tracks)
     } else {
@@ -1072,9 +1299,9 @@ function syncTracks() {
         fillOpacity: 0.96
       })
         .bindPopup(
-          `<div class="font-bold text-[#003F88]">${formatTimeShort(p.recorded_at)}</div>
-           <div class="mt-0.5 text-[11px] text-slate-600">距走廊 ${formatMeters(p.distance_to_corridor_m)} · 距风险 ${formatMeters(p.distance_to_danger_m)}</div>
-           <div class="text-[11px] text-slate-600">对照圆 ${p.in_circular_fence == null ? '--' : p.in_circular_fence ? '内' : '外'} · ${p.speed_mps == null ? '--' : p.speed_mps.toFixed(1) + ' m/s'}</div>`
+          `<div class="font-bold text-[#003F88] text-[14px]">${formatTimeShort(p.recorded_at)}</div>
+           <div class="mt-0.5 text-[13px] text-slate-600">距走廊 ${formatMeters(p.distance_to_corridor_m)} · 距风险 ${formatMeters(p.distance_to_danger_m)}</div>
+           <div class="text-[13px] text-slate-600">对照圆 ${p.in_circular_fence == null ? '--' : p.in_circular_fence ? '内' : '外'} · ${p.speed_mps == null ? '--' : p.speed_mps.toFixed(1) + ' m/s'}</div>`
         )
         .addTo(groups.tracks)
     }
@@ -1110,6 +1337,10 @@ function syncTracks() {
 }
 
 function syncWorkers() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('workers')
+    return
+  }
   groups.workers.clearLayers()
   if (!store.layers.workers) return
   const fc = store.mapLayers?.workers
@@ -1129,14 +1360,18 @@ function syncWorkers() {
     L.marker(ll, { icon })
       .bindTooltip(escapeHtml(p.name))
       .bindPopup(
-        `<div class="font-bold text-slate-900">${escapeHtml(p.name)}</div>
-         <div class="mt-0.5 text-[11px] text-slate-600">${escapeHtml(p.community ?? '社区未知')} · ${p.on_duty ? '在岗' : '离岗'}</div>`
+        `<div class="font-bold text-slate-900 text-[14px]">${escapeHtml(p.name)}</div>
+         <div class="mt-0.5 text-[13px] text-slate-600">${escapeHtml(p.community ?? '社区未知')} · ${p.on_duty ? '在岗' : '离岗'}</div>`
       )
       .addTo(groups.workers)
   }
 }
 
 function syncGuidance() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('guidance')
+    return
+  }
   groups.guidance.clearLayers()
   if (!store.layers.guidance) return
   const task = store.acceptedTaskWithGuidance
@@ -1209,19 +1444,65 @@ function syncGuidance() {
 }
 
 function syncElderMarker() {
-  groups.elder.clearLayers()
-  if (!store.canSeeElderLocation) return
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('elder')
+    return
+  }
+  if (!store.canSeeElderLocation) {
+    clearElderMarker()
+    return
+  }
   const latest = store.effectiveLatestState
   const ll = pointToLatLng(latest?.geom)
-  if (!ll) return
+  if (!ll) {
+    clearElderMarker()
+    return
+  }
   // 若正在打车送医中，出租车图标已取代老人单点
-  if (activeRescue.value?.phase === 'taxi_to_hospital') return
+  if (activeRescue.value?.phase === 'taxi_to_hospital') {
+    clearElderMarker()
+    return
+  }
 
   const lvl = store.activeAlert?.level ?? null
   const color = lvl ? ALERT_LEVEL_META[lvl].accentHex : '#003F88'
   const timeText = formatTimeShort(latest?.last_valid_at ?? latest?.last_reported_at)
   const name = escapeHtml(store.overview?.elder?.name ?? '受护老人')
   const offlineLabel = latest?.offline ? ' · 离线' : ''
+  const escortLabel =
+    activeRescue.value?.phase === 'escorting_home'
+      ? ` · ${escapeHtml(activeRescue.value.worker_name ?? '网格员')}护送中`
+      : ''
+  const tooltipText = escortLabel ? `${name}${escortLabel}` : `${name} · ${timeText}${offlineLabel}`
+  const popupHtml = `<div class="font-bold text-[#003F88] text-[14px]">${name}</div>
+     <div class="mt-0.5 text-[13px] text-slate-600">${timeText} · ${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}</div>
+     ${latest?.battery != null ? `<div class="text-[13px] text-slate-600">手表电量 ${latest.battery}%</div>` : ''}`
+
+  if (elderMarker) {
+    elderMarker.setLatLng(ll)
+    if (elderMarkerColor !== color) {
+      elderMarker.setIcon(
+        L.divIcon({
+          className: '',
+          html: `
+            <div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;">
+              <span class="pg-beacon-ring" style="position:absolute;inset:0;border-radius:999px;background:${color};"></span>
+              <span style="position:relative;width:18px;height:18px;border-radius:999px;background:${color};border:3px solid #fff;box-shadow:0 3px 12px rgba(0,47,104,0.38);"></span>
+            </div>
+          `,
+          iconSize: [32, 32],
+          iconAnchor: [16, 16]
+        })
+      )
+      elderMarkerColor = color
+    }
+    if (elderMarkerTooltip !== tooltipText) {
+      elderMarker.setTooltipContent(tooltipText)
+      elderMarkerTooltip = tooltipText
+    }
+    elderMarker.setPopupContent(popupHtml)
+    return
+  }
 
   const icon = L.divIcon({
     className: '',
@@ -1235,19 +1516,17 @@ function syncElderMarker() {
     iconAnchor: [16, 16]
   })
 
-  L.marker(ll, { icon, zIndexOffset: 900 })
-    .bindTooltip(`${name} · ${timeText}${offlineLabel}`, {
+  elderMarker = L.marker(ll, { icon, zIndexOffset: 900 })
+    .bindTooltip(tooltipText, {
       permanent: true,
       direction: 'right',
       offset: [15, 0],
       className: 'pg-map-label'
     })
-    .bindPopup(
-      `<div class="font-bold text-[#003F88]">${name}</div>
-       <div class="mt-0.5 text-[11px] text-slate-600">${timeText} · ${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}</div>
-       ${latest?.battery != null ? `<div class="text-[11px] text-slate-600">手表电量 ${latest.battery}%</div>` : ''}`
-    )
+    .bindPopup(popupHtml)
     .addTo(groups.elder)
+  elderMarkerColor = color
+  elderMarkerTooltip = tooltipText
 }
 
 function syncPickedMarker() {
@@ -1266,6 +1545,10 @@ function syncPickedMarker() {
 
 const liveMarkers = new Map<number, L.CircleMarker>()
 function syncOthers() {
+  if (isMapAnimating()) {
+    dirtyAfterZoom.add('others')
+    return
+  }
   const rows = store.showAll ? store.walkers : []
   for (const [id, marker] of liveMarkers) {
     if (!rows.some((w) => w.elder_id === id && w.point)) {
@@ -1314,18 +1597,93 @@ function fitPeople() {
 }
 
 function resetRescueAnimationState() {
-  rescueCarMarker = null
+  clearRescuePins()
   rescueCarTarget = null
   lastRescueKey = ''
+  pendingFitRescue = false
   if (rescueCarRaf) {
     cancelAnimationFrame(rescueCarRaf)
     rescueCarRaf = 0
   }
 }
 
+function flushDirtyAfterZoom() {
+  if (!map || isMapAnimating()) return
+  if (pendingResize) {
+    pendingResize = false
+    map.invalidateSize({ animate: false, pan: false })
+  }
+  if (dirtyAfterZoom.size) {
+    const keys = Array.from(dirtyAfterZoom)
+    dirtyAfterZoom.clear()
+    for (const k of keys) {
+      switch (k) {
+        case 'hospitals':
+          syncHospitals()
+          break
+        case 'nearbyWorkers':
+          syncNearbyWorkers()
+          break
+        case 'nearbyRadius':
+          syncNearbyRadius()
+          break
+        case 'rescue':
+          syncRescueRoute()
+          break
+        case 'elder':
+          syncElderMarker()
+          break
+        case 'others':
+          syncOthers()
+          break
+        case 'tracks':
+          syncTracks()
+          break
+        case 'corridors':
+          syncCorridors()
+          break
+        case 'circularFence':
+          syncCircularFence()
+          break
+        case 'dangerZones':
+          syncDangerZones()
+          break
+        case 'walkways':
+          syncWalkways()
+          break
+        case 'familiarPlaces':
+          syncFamiliarPlaces()
+          break
+        case 'workers':
+          syncWorkers()
+          break
+        case 'guidance':
+          syncGuidance()
+          break
+      }
+    }
+  }
+  if (pendingFitRescue) {
+    pendingFitRescue = false
+    fitRescueBounds()
+  }
+  // 将缩放前中断的网格员/出租车插值直接对齐至最新目标坐标，避免滞后或错位
+  if (workerAnimTargets.size) {
+    for (const [id, anim] of workerAnimTargets) {
+      nearbyWorkerMarkers.get(id)?.setLatLng(anim.to)
+    }
+    workerAnimTargets.clear()
+  }
+  if (rescueCarMarker && rescueCarTarget) {
+    rescueCarMarker.setLatLng(rescueCarTarget.to)
+    rescueCarTarget = { from: rescueCarTarget.to, to: rescueCarTarget.to, start: performance.now() }
+  }
+}
+
 function syncAllLayers() {
   if (store.showAll) {
     resetRescueAnimationState()
+    clearElderMarker()
     for (const [key, group] of Object.entries(groups)) {
       if (key === 'others' || key === 'nearbyRadius' || key === 'nearbyWorkers' || key === 'hospitals') {
         continue
@@ -1416,15 +1774,42 @@ onMounted(() => {
     zoomControl: false
   })
   currentZoom.value = map.getZoom()
-  map.on('zoomstart movestart', () => {
+  map.on('zoomstart', () => {
+    isZooming = true
+    if (zoomEndRaf) {
+      cancelAnimationFrame(zoomEndRaf)
+      zoomEndRaf = 0
+    }
+    stopDynamicRafs()
     viewTileLoads = 0
     viewTileErrors = 0
   })
-  map.on('zoomend moveend', () => {
+  map.on('movestart', () => {
+    viewTileLoads = 0
+    viewTileErrors = 0
+  })
+  map.on('zoomend', () => {
     if (!map) return
     currentZoom.value = map.getZoom()
+    if (zoomEndRaf) cancelAnimationFrame(zoomEndRaf)
+    // 等待一帧确保 Leaflet 移除 .leaflet-zoom-anim 后再补同步，杜绝标签飞入与 transform 冲突
+    zoomEndRaf = requestAnimationFrame(() => {
+      zoomEndRaf = 0
+      isZooming = false
+      if (!map) return
+      currentZoom.value = map.getZoom()
+      if (currentZoom.value < HOSPITAL_MIN_ZOOM) {
+        clearHospitalMarkers()
+      }
+      flushDirtyAfterZoom()
+      refreshViewportHospitals()
+    })
+  })
+  map.on('moveend', () => {
+    if (!map || isMapAnimating()) return
+    currentZoom.value = map.getZoom()
     if (currentZoom.value < HOSPITAL_MIN_ZOOM) {
-      groups.hospitals.clearLayers()
+      clearHospitalMarkers()
     }
     refreshViewportHospitals()
   })
@@ -1479,14 +1864,28 @@ watch(
   () => syncHospitals()
 )
 watch(
-  () => [store.layers.hospitals, currentZoom.value] as const,
-  ([show, z]) => {
-    if (!show || z < HOSPITAL_MIN_ZOOM) {
-      groups.hospitals.clearLayers()
+  () => store.layers.hospitals,
+  (show) => {
+    if (!show || currentZoom.value < HOSPITAL_MIN_ZOOM) {
+      clearHospitalMarkers()
       return
     }
     refreshViewportHospitals()
     syncHospitals()
+  }
+)
+watch(
+  () => store.simState?.sim_time,
+  (next) => {
+    const ms = next ? new Date(next).getTime() : NaN
+    if (!Number.isFinite(ms)) {
+      lastSimTimeMs = null
+      return
+    }
+    if (lastSimTimeMs !== null && Math.abs(ms - lastSimTimeMs) > 15_000) {
+      workerSnapPending = true
+    }
+    lastSimTimeMs = ms
   }
 )
 watch(
@@ -1576,14 +1975,6 @@ watch(
   }
 )
 watch(
-  () => store.effectiveLatestState?.last_valid_at,
-  () => {
-    if (!map || store.showAll) return
-    const ll = pointToLatLng(store.effectiveLatestState?.geom)
-    if (ll && !activeRescue.value && !map.getBounds().pad(-0.18).contains(ll)) fitCorridorView()
-  }
-)
-watch(
   () => store.fitCoreSeq,
   () => fitCorridorView()
 )
@@ -1657,17 +2048,24 @@ onUnmounted(() => {
     cancelAnimationFrame(resizeRaf)
     resizeRaf = 0
   }
-  if (workerAnimRaf) {
-    cancelAnimationFrame(workerAnimRaf)
-    workerAnimRaf = 0
+  if (zoomEndRaf) {
+    cancelAnimationFrame(zoomEndRaf)
+    zoomEndRaf = 0
   }
+  stopDynamicRafs()
   resetRescueAnimationState()
+  clearElderMarker()
+  lastSimTimeMs = null
+  workerSnapPending = false
+  dirtyAfterZoom.clear()
+  pendingResize = false
   lastRescueElderId = -1
   baseTileLayer = null
   disposeReferences?.()
   if (map) {
     Object.values(groups).forEach((g) => g.clearLayers())
     nearbyWorkerMarkers.clear()
+    hospitalMarkers.clear()
     workerAnimTargets.clear()
     liveMarkers.clear()
     map.remove()
@@ -1746,8 +2144,8 @@ onUnmounted(() => {
           <Navigation v-else class="h-4 w-4" aria-hidden="true" />
         </span>
         <div class="min-w-0">
-          <div class="truncate text-xs font-semibold">{{ rescueBannerMeta.title }}</div>
-          <div class="truncate text-[11px] text-[#475569]">{{ rescueBannerMeta.sub }}</div>
+          <div class="truncate text-[14px] font-semibold">{{ rescueBannerMeta.title }}</div>
+          <div class="truncate text-[13px] text-[#475569]">{{ rescueBannerMeta.sub }}</div>
         </div>
       </button>
     </Transition>
@@ -1762,7 +2160,7 @@ onUnmounted(() => {
     >
       <div
         v-if="store.layers.hospitals && currentZoom < HOSPITAL_MIN_ZOOM"
-        class="rounded-lg border border-[#D8E1EC] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
+        class="rounded-lg border border-[#D8E1EC] bg-white px-3 py-1.5 text-[13px] font-medium text-[#475569] shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
       >
         Z{{ Math.round(currentZoom) }} · 放大至 13 级显示医院
       </div>
@@ -1792,7 +2190,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2.5 py-1 text-[13px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 定位老人
               </TooltipContent>
@@ -1815,7 +2213,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2.5 py-1 text-[13px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 查看全览
               </TooltipContent>
@@ -1858,7 +2256,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2.5 py-1 text-[13px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 放大
               </TooltipContent>
@@ -1882,7 +2280,7 @@ onUnmounted(() => {
               <TooltipContent
                 side="left"
                 :side-offset="8"
-                class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+                class="z-[1150] rounded-md bg-[#0F172A] px-2.5 py-1 text-[13px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
               >
                 缩小
               </TooltipContent>
@@ -1903,7 +2301,7 @@ onUnmounted(() => {
     >
       <div
         v-if="store.pickPlaceMode"
-        class="absolute left-1/2 top-4 z-[450] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#C5D7EE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#002F6C] shadow-[0_6px_20px_rgba(15,23,42,0.1)]"
+        class="absolute left-1/2 top-4 z-[450] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#C5D7EE] bg-white px-3.5 py-1.5 text-[14px] font-semibold text-[#002F6C] shadow-[0_6px_20px_rgba(15,23,42,0.1)]"
       >
         <Crosshair class="h-3.5 w-3.5 text-[#003F88]" aria-hidden="true" />
         <span>点击地图选取坐标</span>
@@ -1921,7 +2319,7 @@ onUnmounted(() => {
     <!-- 离线底图提示（置于左上角，避免占用左下角演示按钮位置） -->
     <div
       v-if="tileErrorCount >= 4 && waitingForTiles && !(props.demo && store.dataMode === 'postgres')"
-      class="absolute left-5 top-4 z-[410] rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-[11px] font-medium text-amber-900 shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
+      class="absolute left-5 top-4 z-[410] rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-[13px] font-medium text-amber-900 shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
     >
       底图暂不可用，已切换网格视图
     </div>

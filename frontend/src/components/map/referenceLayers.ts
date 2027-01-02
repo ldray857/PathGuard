@@ -134,7 +134,7 @@ export function attachReferences(
       if (typeof name !== 'string' || name.length > 12 || names.has(name)) continue
       const center = line.getBounds().getCenter()
       const at = map.latLngToContainerPoint(center)
-      if (at.x < 50 || at.y < 25 || at.x > size.x - 50 || at.y > size.y - 35) continue
+      if (at.x < 90 || at.y < 40 || at.x > size.x - 90 || at.y > size.y - 45) continue
       if (placed.some((p) => Math.abs(p.x - at.x) < minDx && Math.abs(p.y - at.y) < minDy)) continue
       const label = document.createElement('span')
       label.textContent = name
@@ -143,7 +143,12 @@ export function attachReferences(
           interactive: false,
           keyboard: false,
           pane: 'street-labels',
-          icon: L.divIcon({ html: label, className: 'street-name', iconSize: [140, 20] })
+          icon: L.divIcon({
+            html: label,
+            className: 'street-name',
+            iconSize: [140, 20],
+            iconAnchor: [70, 10]
+          })
         })
       )
       names.add(name)
@@ -162,7 +167,12 @@ export function attachReferences(
           interactive: false,
           keyboard: false,
           pane: 'street-labels',
-          icon: L.divIcon({ html: label, className: 'district-name', iconSize: [120, 22] })
+          icon: L.divIcon({
+            html: label,
+            className: 'district-name',
+            iconSize: [120, 22],
+            iconAnchor: [60, 11]
+          })
         })
       )
       return
@@ -181,7 +191,12 @@ export function attachReferences(
           interactive: false,
           keyboard: false,
           pane: 'street-labels',
-          icon: L.divIcon({ html: label, className: 'district-name', iconSize: [80, 22] })
+          icon: L.divIcon({
+            html: label,
+            className: 'district-name',
+            iconSize: [80, 22],
+            iconAnchor: [40, 11]
+          })
         })
       )
     }
@@ -216,7 +231,12 @@ export function attachReferences(
           interactive: false,
           keyboard: false,
           pane: 'street-labels',
-          icon: L.divIcon({ html: label, className: 'water-name', iconSize: [100, 18] })
+          icon: L.divIcon({
+            html: label,
+            className: 'water-name',
+            iconSize: [100, 18],
+            iconAnchor: [50, 9]
+          })
         })
       )
       names.add(name)
@@ -228,11 +248,35 @@ export function attachReferences(
   const groups = new Map<Reference, L.GeoJSON>()
   const pending = new Map<Reference, AbortController>()
   const drawnSig = new Map<Reference, string>()
+  const pendingSwaps = new Map<Reference, { group: L.GeoJSON; sig: string; notifyTruncated: boolean }>()
   let timer: number | undefined
+  let isZooming = false
+  let zoomEndRaf = 0
+
+  function isMapZoomAnimating(): boolean {
+    return isZooming || map.getContainer().classList.contains('leaflet-zoom-anim')
+  }
+
+  function applySwap(key: Reference, group: L.GeoJSON, sig: string, notifyTruncated: boolean) {
+    groups.get(key)?.remove()
+    groups.set(key, group)
+    drawnSig.set(key, sig)
+    group.addTo(map)
+    if (notifyTruncated) store.notify('当前视野要素较多，请放大查看全部细节', 'info')
+  }
+
+  function flushPendingSwaps() {
+    if (isMapZoomAnimating()) return
+    for (const [key, item] of pendingSwaps) {
+      applySwap(key, item.group, item.sig, item.notifyTruncated)
+    }
+    pendingSwaps.clear()
+  }
 
   function removeLayer(key: Reference) {
     pending.get(key)?.abort()
     pending.delete(key)
+    pendingSwaps.delete(key)
     groups.get(key)?.remove()
     groups.delete(key)
     drawnSig.delete(key)
@@ -301,11 +345,13 @@ export function attachReferences(
       if (base && key === 'water') addWaterLabels(group, z)
 
       // 数据就绪后再替换旧图层，避免缩放或平移过程中出现白屏闪烁。
-      groups.get(key)?.remove()
-      groups.set(key, group)
-      drawnSig.set(key, sig)
-      group.addTo(map)
-      if (!base && data.truncated) store.notify('当前视野要素较多，请放大查看全部细节', 'info')
+      // 缩放动画期间暂存新图层，等 zoomend 结束且移除 leaflet-zoom-anim 后再挂载，杜绝路名/区名从左上角飞入。
+      if (isMapZoomAnimating()) {
+        pendingSwaps.set(key, { group, sig, notifyTruncated: !base && Boolean(data.truncated) })
+      } else {
+        pendingSwaps.delete(key)
+        applySwap(key, group, sig, !base && Boolean(data.truncated))
+      }
     } catch (e) {
       if (!controller.signal.aborted)
         store.notify(e instanceof Error ? e.message : '参考图层加载失败', 'error')
@@ -384,11 +430,32 @@ export function attachReferences(
     timer = window.setTimeout(sync, 120)
   }
 
+  function onZoomStart() {
+    isZooming = true
+    if (zoomEndRaf) {
+      cancelAnimationFrame(zoomEndRaf)
+      zoomEndRaf = 0
+    }
+  }
+
+  function onZoomEnd() {
+    if (zoomEndRaf) cancelAnimationFrame(zoomEndRaf)
+    // 等待 Leaflet 完成 _onZoomTransitionEnd 并移除 .leaflet-zoom-anim 类
+    zoomEndRaf = requestAnimationFrame(() => {
+      zoomEndRaf = 0
+      isZooming = false
+      flushPendingSwaps()
+      schedule()
+    })
+  }
+
   const stop = watch(
     () => [fallback(), store.dataMode, store.currentRole, ...references.map((k) => store.layers[k])],
     schedule,
     { immediate: true }
   )
+  map.on('zoomstart', onZoomStart)
+  map.on('zoomend', onZoomEnd)
   map.on('moveend', schedule)
   map.attributionControl?.addAttribution(
     '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors · ODbL</a>'
@@ -396,9 +463,16 @@ export function attachReferences(
   return () => {
     stop()
     window.clearTimeout(timer)
+    if (zoomEndRaf) {
+      cancelAnimationFrame(zoomEndRaf)
+      zoomEndRaf = 0
+    }
+    map.off('zoomstart', onZoomStart)
+    map.off('zoomend', onZoomEnd)
     map.off('moveend', schedule)
     pending.forEach((c) => c.abort())
     pending.clear()
+    pendingSwaps.clear()
     groups.forEach((g) => g.remove())
     groups.clear()
     drawnSig.clear()

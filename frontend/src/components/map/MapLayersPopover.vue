@@ -14,9 +14,12 @@ import {
   TooltipTrigger
 } from 'reka-ui'
 import { districtViews, references } from './referenceLayers'
+import { buildHospitalSvg } from './hospitalIcon'
 import { type BasemapId, type LayerVisibility, usePathGuardStore } from '@/stores/pathguard'
 import AppleSwitch from '@/components/ui/AppleSwitch.vue'
 import AppleButton from '@/components/ui/AppleButton.vue'
+
+const HOSPITAL_SWATCH_SVG = buildHospitalSvg({ size: 16, target: false, shadow: false })
 
 const props = withDefaults(
   defineProps<{
@@ -59,8 +62,8 @@ const CORE_LAYERS: {
   {
     key: 'hospitals',
     label: '医院点位',
-    hint: '13级起显示',
-    swatchClass: 'bg-rose-500 rounded-sm ring-1 ring-rose-200'
+    hint: '13级起',
+    swatchClass: 'bg-rose-700 rounded-sm ring-1 ring-rose-200'
   },
   {
     key: 'nearbyWorkers',
@@ -164,7 +167,7 @@ function setCorePreset() {
 <template>
   <section
     v-if="props.inline"
-    class="w-[min(90vw,308px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
+    class="w-[min(90vw,336px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
     role="dialog"
     aria-label="图层与底图"
   >
@@ -173,7 +176,7 @@ function setCorePreset() {
         <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
           <Layers class="h-4 w-4" aria-hidden="true" />
         </div>
-        <h3 class="text-xs font-semibold text-[#0F172A]">底图与图层</h3>
+        <h3 class="text-[15px] font-semibold text-[#0F172A]">底图与图层</h3>
       </div>
       <div class="flex items-center gap-1">
         <button
@@ -201,7 +204,7 @@ function setCorePreset() {
         v-for="bm in basemapOptions"
         :key="bm.id"
         type="button"
-        class="apple-press rounded-md py-1 text-[11px] font-semibold transition-colors"
+        class="apple-press rounded-md py-1 text-[13px] font-semibold transition-colors"
         :class="
           store.basemap === bm.id
             ? 'border border-[#C5D7EE] bg-white text-[#003F88] shadow-[0_1px_2px_rgba(0,63,136,0.08)]'
@@ -220,7 +223,7 @@ function setCorePreset() {
     </div>
 
     <div v-if="store.dataMode === 'postgres'" class="mt-2.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
-      <div class="flex items-center justify-between text-[11px] font-medium">
+      <div class="flex items-center justify-between text-[13px] font-medium">
         <button type="button" class="font-semibold text-[#003F88] hover:underline" @click="locate(null)">四区</button>
         <button
           v-for="(point, district) in districtViews"
@@ -241,11 +244,17 @@ function setCorePreset() {
         class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-[#EEF4FB]/70"
       >
         <div class="flex min-w-0 items-center gap-2">
-          <span class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
-          <span class="truncate text-xs font-medium text-[#1E293B]">{{ item.label }}</span>
+          <span
+            v-if="item.key === 'hospitals'"
+            class="inline-flex h-4 w-4 shrink-0 items-center justify-center"
+            aria-hidden="true"
+            v-html="HOSPITAL_SWATCH_SVG"
+          />
+          <span v-else class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
+          <span class="truncate text-[14px] font-medium text-[#1E293B]">{{ item.label }}</span>
           <span
             v-if="'hint' in item && item.hint"
-            class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]"
+            class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[13px] font-medium text-[#64748B]"
           >
             {{ item.hint }}
           </span>
@@ -276,7 +285,7 @@ function setCorePreset() {
           <TooltipContent
             side="left"
             :side-offset="8"
-            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+            class="z-[1150] rounded-md bg-[#0F172A] px-2.5 py-1 text-[13px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
           >
             图层
           </TooltipContent>
@@ -289,14 +298,14 @@ function setCorePreset() {
           align="end"
           :side-offset="12"
           :collision-padding="16"
-          class="pg-popover-anim z-[1100] w-[min(90vw,308px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)] outline-none"
+          class="pg-popover-anim z-[1100] w-[min(90vw,336px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)] outline-none"
         >
           <div class="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
             <div class="flex items-center gap-2">
               <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
                 <Layers class="h-4 w-4" aria-hidden="true" />
               </div>
-              <h3 class="text-xs font-semibold text-[#0F172A]">底图与图层</h3>
+              <h3 class="text-[15px] font-semibold text-[#0F172A]">底图与图层</h3>
             </div>
             <div class="flex items-center gap-1">
               <button
@@ -322,7 +331,7 @@ function setCorePreset() {
               v-for="bm in basemapOptions"
               :key="bm.id"
               type="button"
-              class="apple-press rounded-md py-1 text-[11px] font-semibold transition-colors"
+              class="apple-press rounded-md py-1 text-[13px] font-semibold transition-colors"
               :class="
                 store.basemap === bm.id
                   ? 'border border-[#C5D7EE] bg-white text-[#003F88] shadow-[0_1px_2px_rgba(0,63,136,0.08)]'
@@ -341,7 +350,7 @@ function setCorePreset() {
           </div>
 
           <div v-if="store.dataMode === 'postgres'" class="mt-2.5 rounded-lg border border-[#E2E8F0] bg-[#F7F9FC] px-2.5 py-2">
-            <div class="flex items-center justify-between text-[11px] font-medium">
+            <div class="flex items-center justify-between text-[13px] font-medium">
               <button type="button" class="font-semibold text-[#003F88] hover:underline" @click="locate(null)">四区</button>
               <button
                 v-for="(point, district) in districtViews"
@@ -362,11 +371,17 @@ function setCorePreset() {
               class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-[#EEF4FB]/70"
             >
               <div class="flex min-w-0 items-center gap-2">
-                <span class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
-                <span class="truncate text-xs font-medium text-[#1E293B]">{{ item.label }}</span>
+                <span
+                  v-if="item.key === 'hospitals'"
+                  class="inline-flex h-4 w-4 shrink-0 items-center justify-center"
+                  aria-hidden="true"
+                  v-html="HOSPITAL_SWATCH_SVG"
+                />
+                <span v-else class="inline-block h-3 w-3 shrink-0" :class="item.swatchClass" aria-hidden="true" />
+                <span class="truncate text-[14px] font-medium text-[#1E293B]">{{ item.label }}</span>
                 <span
                   v-if="'hint' in item && item.hint"
-                  class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]"
+                  class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[13px] font-medium text-[#64748B]"
                 >
                   {{ item.hint }}
                 </span>

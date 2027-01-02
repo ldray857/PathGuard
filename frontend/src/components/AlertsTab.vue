@@ -74,7 +74,7 @@ const corridorSummary = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-5 text-[13px]">
+  <div class="space-y-5 text-[14px]">
     <!-- Nearby 5km Workers Live Strip -->
     <div class="flex items-center justify-between gap-3 rounded-xl border border-pg-border bg-white px-4 py-3">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -86,14 +86,14 @@ const corridorSummary = computed(() => {
             5km 内网格员
             <span class="ml-1 tabular font-semibold text-zju-800">{{ store.nearbyWorkers.length }} 人</span>
           </div>
-          <div class="tabular text-[12px] text-pg-ink-muted">
+          <div class="tabular text-[13px] text-pg-ink-muted">
             {{ store.nearbySecondsLeft }}s 后自动更新 · 仅展示在岗及已派单人员
           </div>
         </div>
       </div>
       <button
         type="button"
-        class="apple-press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 text-[12px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800 disabled:opacity-50"
+        class="apple-press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 text-[13px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800 disabled:opacity-50"
         :disabled="store.nearbyLoading"
         @click="store.refreshNearbyWorkers(true)"
       >
@@ -114,11 +114,11 @@ const corridorSummary = computed(() => {
           <span v-else class="h-2.5 w-2.5 rounded-full" :class="rescueMeta.dotClass" />
           <span>{{ rescueMeta.label }}</span>
         </div>
-        <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-[12px]">
+        <span v-if="rescue.eta_seconds != null" class="tabular font-mono text-[13px]">
           预计 {{ formatEta(rescue.eta_seconds) }}
         </span>
       </div>
-      <p class="mt-1 text-[12px] opacity-90">
+      <p class="mt-1 text-[13px] opacity-90">
         {{
           rescue.message ||
           [
@@ -147,23 +147,23 @@ const corridorSummary = computed(() => {
             <Bell v-else class="h-4 w-4 text-amber-600" />
           </div>
           <div>
-            <h3 class="text-[14px] font-semibold text-pg-ink">
+            <h3 class="text-[15px] font-semibold text-pg-ink">
               {{ ALERT_LEVEL_META[activeAlert.level].label }}
             </h3>
-            <p class="mt-0.5 tabular text-[12px] text-pg-ink-secondary">
+            <p class="mt-0.5 tabular text-[13px] text-pg-ink-secondary">
               {{ formatTimeShort(activeAlert.created_at) }} · 告警 #{{ activeAlert.alert_id }}
             </p>
           </div>
         </div>
         <span
-          class="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold"
+          class="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[13px] font-bold"
           :class="ALERT_LEVEL_META[activeAlert.level].chipClass"
         >
           {{ ALERT_LEVEL_META[activeAlert.level].code }}
         </span>
       </div>
 
-      <ul v-if="activeAlert.reason?.length" class="mt-2.5 space-y-1 pl-6 text-[12px] text-pg-ink">
+      <ul v-if="activeAlert.reason?.length" class="mt-2.5 space-y-1 pl-6 text-[13px] text-pg-ink">
         <li v-for="r in activeAlert.reason" :key="r" class="list-disc">{{ formatReason(r) }}</li>
       </ul>
 
@@ -209,7 +209,7 @@ const corridorSummary = computed(() => {
       </div>
     </section>
 
-    <section v-else-if="store.alertsDeniedReason" class="pg-group-list p-4 text-[12px] text-pg-ink-secondary">
+    <section v-else-if="store.alertsDeniedReason" class="pg-group-list p-4 text-[13px] text-pg-ink-secondary">
       <div class="flex items-center gap-1.5 font-medium text-pg-ink">
         <Lock class="h-3.5 w-3.5 text-pg-ink-muted" aria-hidden="true" />
         <span>当前账号暂无告警查看权限</span>
@@ -218,37 +218,37 @@ const corridorSummary = computed(() => {
     </section>
 
     <section v-else class="rounded-xl border border-pg-border bg-white p-4">
-      <div class="flex items-center gap-2 text-[13px] font-medium text-pg-ink">
+      <div class="flex items-center gap-2 text-[14px] font-medium text-pg-ink">
         <span class="h-2 w-2 rounded-full bg-zju-800" aria-hidden="true" />
         <span>暂无待处理告警</span>
       </div>
       <div
         v-if="corridorSummary"
-        class="mt-3 grid grid-cols-3 divide-x divide-pg-border border-t border-pg-border pt-3 text-[12px]"
+        class="mt-3 grid grid-cols-3 divide-x divide-pg-border border-t border-pg-border pt-3 text-[13px]"
       >
         <div class="pr-2">
-          <div class="text-[11px] text-pg-ink-muted">路线状态</div>
+          <div class="text-[13px] text-pg-ink-muted">路线状态</div>
           <div class="mt-0.5 font-semibold" :class="corridorSummary.deviated ? 'text-amber-700' : 'text-pg-ink'">
             {{ corridorSummary.corridorText }}
           </div>
         </div>
         <div class="px-3">
-          <div class="text-[11px] text-pg-ink-muted">距风险区</div>
+          <div class="text-[13px] text-pg-ink-muted">距风险区</div>
           <div class="mt-0.5 tabular font-semibold" :class="corridorSummary.nearDanger ? 'text-red-700' : 'text-pg-ink'">
             {{ corridorSummary.dangerText }}
           </div>
         </div>
         <div class="pl-3">
-          <div class="text-[11px] text-pg-ink-muted">离家距离</div>
+          <div class="text-[13px] text-pg-ink-muted">离家距离</div>
           <div class="mt-0.5 tabular font-semibold text-pg-ink">{{ corridorSummary.homeText }}</div>
         </div>
       </div>
-      <p v-else class="mt-1 text-[12px] text-pg-ink-muted">偏离日常路线、停留过久或触发求助时会立即提醒。</p>
+      <p v-else class="mt-1 text-[13px] text-pg-ink-muted">偏离日常路线、停留过久或触发求助时会立即提醒。</p>
     </section>
 
     <!-- Recent Alerts -->
     <CollapsibleRoot v-if="store.alerts.length > 0" v-model:open="listOpen" class="space-y-2">
-      <CollapsibleTrigger class="flex w-full items-center justify-between text-[13px] font-semibold text-pg-ink">
+      <CollapsibleTrigger class="flex w-full items-center justify-between text-[15px] font-semibold text-pg-ink">
         <span>近期告警 <span class="ml-1 tabular font-normal text-pg-ink-muted">{{ store.alerts.length }}</span></span>
         <ChevronDown class="h-4 w-4 text-pg-ink-muted transition-transform" :class="listOpen ? 'rotate-180' : ''" aria-hidden="true" />
       </CollapsibleTrigger>
@@ -257,25 +257,25 @@ const corridorSummary = computed(() => {
           v-for="a in store.alerts"
           :key="a.alert_id"
           type="button"
-          class="flex w-full items-start justify-between gap-3 px-4 py-3 text-left text-[12px] transition-colors"
+          class="flex w-full items-start justify-between gap-3 px-4 py-3 text-left text-[13px] transition-colors"
           :class="store.selectedAlertId === a.alert_id ? 'bg-zju-50' : 'hover:bg-pg-subtle'"
           @click="store.selectAlert(a.alert_id)"
         >
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">
-              <span class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none" :class="ALERT_LEVEL_META[a.level].chipClass">
+              <span class="rounded border px-1.5 py-0.5 font-mono text-[13px] font-bold leading-none" :class="ALERT_LEVEL_META[a.level].chipClass">
                 {{ ALERT_LEVEL_META[a.level].code }}
               </span>
               <span class="font-medium text-pg-ink">{{ ALERT_LEVEL_META[a.level].shortLabel }}</span>
-              <span class="text-[11px]" :class="a.status === 'closed' ? 'text-pg-ink-muted' : 'font-medium text-red-600'">
+              <span class="text-[13px]" :class="a.status === 'closed' ? 'text-pg-ink-muted' : 'font-medium text-red-600'">
                 {{ a.status === 'closed' ? '已处理' : '待处理' }}
               </span>
             </div>
-            <p class="mt-1 truncate text-[11px] text-pg-ink-muted">
+            <p class="mt-1 truncate text-[13px] text-pg-ink-muted">
               {{ (a.reason || []).map(formatReason).join('、') || '状态已更新' }}
             </p>
           </div>
-          <span class="tabular shrink-0 font-mono text-[11px] text-pg-ink-muted">{{ formatTimeShort(a.created_at) }}</span>
+          <span class="tabular shrink-0 font-mono text-[13px] text-pg-ink-muted">{{ formatTimeShort(a.created_at) }}</span>
         </button>
       </CollapsibleContent>
     </CollapsibleRoot>
@@ -296,14 +296,14 @@ const corridorSummary = computed(() => {
 
     <!-- Timeline -->
     <CollapsibleRoot v-if="store.selectedAlertId" v-model:open="timelineOpen" class="space-y-2">
-      <CollapsibleTrigger class="flex w-full items-center justify-between text-[13px] font-semibold text-pg-ink">
+      <CollapsibleTrigger class="flex w-full items-center justify-between text-[15px] font-semibold text-pg-ink">
         <span>处置时间线 <span class="ml-1 tabular font-normal text-pg-ink-muted">{{ sortedHistory.length }}</span></span>
         <ChevronDown class="h-4 w-4 text-pg-ink-muted transition-transform" :class="timelineOpen ? 'rotate-180' : ''" aria-hidden="true" />
       </CollapsibleTrigger>
       <CollapsibleContent class="pg-group-list p-4">
-        <p v-if="!sortedHistory.length" class="py-3 text-center text-[12px] text-pg-ink-muted">暂无处置记录</p>
+        <p v-if="!sortedHistory.length" class="py-3 text-center text-[13px] text-pg-ink-muted">暂无处置记录</p>
         <ol v-else class="relative ml-2 space-y-3 border-l border-pg-border pl-4">
-          <li v-for="h in sortedHistory" :key="h.history_id" class="relative text-[12px]">
+          <li v-for="h in sortedHistory" :key="h.history_id" class="relative text-[13px]">
             <span
               class="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-white"
               :style="{ backgroundColor: ALERT_LEVEL_META[h.level]?.accentHex ?? '#003F88' }"
@@ -311,15 +311,15 @@ const corridorSummary = computed(() => {
             />
             <div class="flex items-baseline justify-between gap-2">
               <span class="font-medium text-pg-ink">{{ formatAction(h.action) }}</span>
-              <span class="tabular shrink-0 font-mono text-[11px] text-pg-ink-muted">
+              <span class="tabular shrink-0 font-mono text-[13px] text-pg-ink-muted">
                 {{ formatDateTimeCompact(h.changed_at) }}
               </span>
             </div>
-            <p v-if="h.reason?.length" class="mt-0.5 text-[11px] text-pg-ink-secondary">
+            <p v-if="h.reason?.length" class="mt-0.5 text-[13px] text-pg-ink-secondary">
               {{ h.reason.map(formatReason).join('、') }}
             </p>
-            <p v-if="h.actor_name || h.actor_id || h.note" class="mt-0.5 text-[11px] text-pg-ink-muted">
-              <span v-if="h.actor_name || h.actor_id">{{ h.actor_name || `#${h.actor_id}` }}</span>
+            <p v-if="h.actor_name || h.actor_id || h.note" class="mt-0.5 text-[13px] text-pg-ink-muted">
+              <span v-if="h.actor_name || h.actor_id">{{ h.actor_name || `账号 ${h.actor_id}` }}</span>
               <span v-if="h.note" class="ml-1.5">{{ h.note }}</span>
             </p>
           </li>

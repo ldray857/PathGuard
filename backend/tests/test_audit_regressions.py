@@ -204,3 +204,58 @@ async def test_admin_elders_overview_and_worker_duty_endpoints(async_client: Asy
     r_off = await async_client.get("/api/manage/duty", headers={"X-User-Id": "317"})
     assert r_off.status_code == 200
     assert r_off.json()["registered"] is True and r_off.json()["on_duty"] is False
+
+
+def test_worker_ebike_speeds_and_rescue_step(mock_repo: MockPathGuardRepository):
+    """验证网格员电动车赶往/巡逻速度提升，且护送步行与打车送医保持合理速度。"""
+    from datetime import datetime
+
+    from app.constants import (
+        BEIJING_TZ,
+        ESCORT_WALK_SPEED_MPS,
+        TAXI_SPEED_MPS,
+        WORKER_APPROACH_SPEED_MPS,
+        WORKER_TICK_MAX_MULTIPLIER,
+    )
+    from app.services.rescue import RescueStateMachine
+
+    assert 6.5 <= WORKER_APPROACH_SPEED_MPS <= 7.0
+    assert ESCORT_WALK_SPEED_MPS == 1.2
+    assert TAXI_SPEED_MPS == 9.0
+    assert WORKER_TICK_MAX_MULTIPLIER == 3.0
+
+    on_duty_speeds = [w.speed_mps for w in mock_repo._worker_locations.values() if w.on_duty]
+    off_duty_speeds = [w.speed_mps for w in mock_repo._worker_locations.values() if not w.on_duty]
+    assert len(on_duty_speeds) == 6
+    assert all(5.5 <= s <= 6.9 for s in on_duty_speeds)
+    assert off_duty_speeds == [0.0]
+
+    ts = datetime(2026, 12, 28, 8, 10, 0, tzinfo=BEIJING_TZ)
+    sm = RescueStateMachine()
+    sm.start(
+        assist_type="normal",
+        elder_xy=(500.0, 0.0),
+        worker_id=311,
+        worker_name="张明",
+        worker_xy=(0.0, 0.0),
+        destination_type="home",
+        destination_name="家",
+        destination_xy=(1000.0, 0.0),
+        approach_route=[(0.0, 0.0), (500.0, 0.0)],
+        transport_route=[(500.0, 0.0), (1000.0, 0.0)],
+    )
+    assert "骑电动车赶往" in (sm.message or "")
+    rem_before = sm.to_schema().remaining_m
+    assert rem_before == 500.0
+    sm.advance(3.0, ts)
+    rem_after = sm.to_schema().remaining_m
+    assert rem_after == pytest.approx(500.0 - WORKER_APPROACH_SPEED_MPS * 3.0, abs=0.1)
+
+    sm.phase = "escorting_home"
+    sm.advance(3.0, ts)
+    assert sm.to_schema().remaining_m == pytest.approx(500.0 - ESCORT_WALK_SPEED_MPS * 3.0, abs=0.1)
+
+    sm.phase = "taxi_to_hospital"
+    sm.transport_route = [(500.0, 0.0), (1500.0, 0.0)]
+    sm.advance(3.0, ts)
+    assert sm.to_schema().remaining_m == pytest.approx(1000.0 - TAXI_SPEED_MPS * 3.0, abs=0.1)

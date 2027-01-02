@@ -33,7 +33,7 @@
   box-shadow: 0 0 0 4px var(--zju-focus-ring, rgba(0, 63, 136, 0.24));
 }
 .work small {
-  font-size: 12px;
+  font-size: var(--pg-text-meta, 13px);
   color: #64748b;
 }
 .work .primary {
@@ -43,11 +43,11 @@
   gap: 6px;
   border: 1px solid var(--zju-blue, #003f88);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--pg-text-body, 14px);
   font-weight: 600;
   color: #ffffff;
   padding: 6px 13px;
-  min-height: 34px;
+  min-height: 36px;
   background: var(--zju-blue, #003f88);
   transition: background-color 140ms ease, border-color 140ms ease;
 }
@@ -62,11 +62,11 @@
   gap: 6px;
   border: 1px solid var(--pg-border-strong, #d8e1ec);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--pg-text-body, 14px);
   font-weight: 500;
   color: #334155;
   padding: 6px 11px;
-  min-height: 34px;
+  min-height: 36px;
   background: #ffffff;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -107,7 +107,7 @@
   border-color: var(--zju-blue-border, #c5d7ee);
 }
 .records > h2 {
-  font-size: 15px;
+  font-size: var(--pg-text-title, 15px);
   font-weight: 600;
   color: #0f172a;
   margin-bottom: 10px;
@@ -131,7 +131,7 @@
 .sheet label {
   flex: 1 1 120px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--pg-text-meta, 13px);
   font-weight: 500;
   color: #334155;
 }
@@ -144,7 +144,7 @@
   padding: 7px 9px;
   background: #ffffff;
   color: #0f172a;
-  font-size: 13px;
+  font-size: var(--pg-text-body, 14px);
   min-width: 0;
   max-width: 100%;
 }
@@ -193,7 +193,7 @@
 }
 .entry > span {
   color: #64748b;
-  font-size: 12px;
+  font-size: var(--pg-text-meta, 13px);
 }
 .entry > button:first-of-type,
 .entry > div {
@@ -227,7 +227,7 @@
 }
 .maptools button {
   padding: 8px 8px;
-  font-size: 12px;
+  font-size: var(--pg-text-meta, 13px);
   color: #334155;
 }
 .maptools button:hover {
@@ -270,6 +270,9 @@
   background: #e9eff4;
 }
 .street-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font:
     12px/20px 'PingFang SC',
     'Microsoft YaHei',
@@ -283,8 +286,12 @@
     1px -1px white,
     -1px 1px white;
   pointer-events: none;
+  transition: none !important;
 }
 .district-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font:
     600 13px/22px 'PingFang SC',
     'Microsoft YaHei',
@@ -299,10 +306,14 @@
     -1px 0 0 rgba(255, 255, 255, 0.96),
     0 -1px 0 rgba(255, 255, 255, 0.96);
   pointer-events: none;
+  transition: none !important;
 }
 .water-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font:
-    italic 500 11px/18px 'PingFang SC',
+    italic 500 12px/18px 'PingFang SC',
     'Microsoft YaHei',
     sans-serif;
   letter-spacing: 0.08em;
@@ -313,6 +324,7 @@
     1px 1px rgba(255, 255, 255, 0.9),
     -1px -1px rgba(255, 255, 255, 0.9);
   pointer-events: none;
+  transition: none !important;
 }
 /* Let clicks reach the map even on top of existing features while drawing. */
 .work .picking .leaflet-pane .leaflet-interactive,

@@ -9,7 +9,7 @@ import json
 import math
 import time as monotonic_time
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,7 +24,9 @@ from app.constants import (
     DEMO_DEVICE_ID,
     DEMO_ELDER_ID,
     NEARBY_REFRESH_SECONDS,
+    SIM_DATE_STR,
     SIM_INTERVAL_SECONDS,
+    SIM_START_TIME,
     TASK_CANDIDATE_COUNT,
 )
 from app.rules import (
@@ -79,7 +81,11 @@ from app.seed_data import (
     build_worker_initial_states,
     get_demo_users,
 )
-from app.services.rescue import query_local_hospitals_bbox, query_local_nearest_hospitals
+from app.services.rescue import (
+    compute_local_road_route,
+    query_local_hospitals_bbox,
+    query_local_nearest_hospitals,
+)
 from app.spatial import (
     azimuth_deg,
     build_habit_corridor_geometry,
@@ -165,7 +171,7 @@ class _WorkerLocationRecord:
     geom: Point
     on_duty: bool = True
     heading_deg: float = 0.0
-    speed_mps: float = 6.0
+    speed_mps: float = 6.2
     road_idx: int = 0
     progress: float = 0.5
     forward: bool = True
@@ -271,8 +277,8 @@ class MockPathGuardRepository:
                 corridor_id=1,
                 route_name="公园路线",
                 day_type="daily",
-                start_time=time(7, 0, 0),
-                end_time=time(9, 0, 0),
+                start_time=time(8, 0, 0),
+                end_time=time(10, 0, 0),
                 geom=corridor_geom,
             )
         ]
@@ -362,7 +368,10 @@ class MockPathGuardRepository:
         self._next_place_id = 3
 
         worker_states = build_worker_initial_states()
+        sim_start_ts = self._trajectory[0].recorded_at
         self._worker_locations = {}
+        self._worker_initial_patrol: dict[int, tuple[int, float, bool]] = {}
+        self._worker_elapsed_s: dict[int, float] = {}
         for uid, (pt, on_duty, heading, speed) in worker_states.items():
             best_road = min(
                 range(len(self._patrol_roads)),
@@ -371,16 +380,19 @@ class MockPathGuardRepository:
             road = self._patrol_roads[best_road]
             proj = float(road.project(pt, normalized=True))
             snapped = road.interpolate(proj, normalized=True)
+            init_fwd = uid % 2 == 1
+            self._worker_initial_patrol[uid] = (best_road, proj, init_fwd)
+            self._worker_elapsed_s[uid] = 0.0
             self._worker_locations[uid] = _WorkerLocationRecord(
                 user_id=uid,
-                recorded_at=base_grant_time,
+                recorded_at=sim_start_ts,
                 geom=Point(float(snapped.x), float(snapped.y)),
                 on_duty=on_duty,
                 heading_deg=heading,
                 speed_mps=speed,
                 road_idx=best_road,
                 progress=proj,
-                forward=(uid % 2 == 1),
+                forward=init_fwd,
             )
         self._nearby_cache.clear()
 
@@ -1637,6 +1649,43 @@ class MockPathGuardRepository:
             # 系统管理员不可见协助任务
         return results
 
+    def _apply_worker_offset(
+        self, uid: int, wloc: _WorkerLocationRecord, offset_s: float, now_ts: datetime
+    ) -> None:
+        road_idx, init_prog, init_fwd = self._worker_initial_patrol[uid]
+        road = self._patrol_roads[road_idx]
+        length = max(1.0, float(road.length))
+        s0 = init_prog * length if init_fwd else (2.0 * length - init_prog * length)
+        s = (s0 + wloc.speed_mps * max(0.0, offset_s)) % (2.0 * length)
+        if s <= length:
+            prog = s / length
+            fwd = True
+        else:
+            prog = (2.0 * length - s) / length
+            fwd = False
+        p_pos = road.interpolate(prog, normalized=True)
+        p_a = road.interpolate(max(0.0, prog - 0.05) if fwd else min(1.0, prog + 0.05), normalized=True)
+        p_b = road.interpolate(min(1.0, prog + 0.05) if fwd else max(0.0, prog - 0.05), normalized=True)
+        wloc.progress = prog
+        wloc.forward = fwd
+        wloc.heading_deg = round(azimuth_deg(p_a, p_b), 1)
+        wloc.geom = Point(float(p_pos.x), float(p_pos.y))
+        wloc.recorded_at = now_ts
+        self._worker_elapsed_s[uid] = max(0.0, offset_s)
+
+    def sync_workers_to_time(
+        self, sim_time: datetime | None, skip_user_ids: list[int] | None = None
+    ) -> None:
+        """按演示时间轴（相对 08:00:00 的秒数）确定性定位在岗网格员位置（支持前进/后退/重置）。"""
+        skip = set(skip_user_ids or [])
+        start_ts = datetime.combine(date.fromisoformat(SIM_DATE_STR), SIM_START_TIME, tzinfo=BEIJING_TZ)
+        target_ts = sim_time or start_ts
+        offset_s = max(0.0, min(7200.0, (target_ts - start_ts).total_seconds()))
+        for uid, wloc in self._worker_locations.items():
+            if not wloc.on_duty or uid in skip:
+                continue
+            self._apply_worker_offset(uid, wloc, offset_s, target_ts)
+
     def tick_workers(self, step_seconds: float = 10.0, skip_user_ids: list[int] | None = None) -> None:
         """沿真实陆地道路折线平滑推进在岗网格员位置。"""
         skip = set(skip_user_ids or [])
@@ -1644,23 +1693,8 @@ class MockPathGuardRepository:
         for uid, wloc in self._worker_locations.items():
             if not wloc.on_duty or uid in skip:
                 continue
-            road = self._patrol_roads[wloc.road_idx]
-            length = max(1.0, float(road.length))
-            delta = (wloc.speed_mps * step_seconds) / length
-            prog = wloc.progress + (delta if wloc.forward else -delta)
-            if prog >= 1.0:
-                prog = 1.0
-                wloc.forward = False
-            elif prog <= 0.0:
-                prog = 0.0
-                wloc.forward = True
-            p_pos = road.interpolate(prog, normalized=True)
-            p_a = road.interpolate(max(0.0, prog - 0.05) if wloc.forward else min(1.0, prog + 0.05), normalized=True)
-            p_b = road.interpolate(min(1.0, prog + 0.05) if wloc.forward else max(0.0, prog - 0.05), normalized=True)
-            wloc.progress = prog
-            wloc.heading_deg = round(azimuth_deg(p_a, p_b), 1)
-            wloc.geom = Point(float(p_pos.x), float(p_pos.y))
-            wloc.recorded_at = now_ts
+            next_elapsed = self._worker_elapsed_s.get(uid, 0.0) + max(0.0, step_seconds)
+            self._apply_worker_offset(uid, wloc, next_elapsed, now_ts)
 
     async def trigger_assist_alert(self, elder_id: int = DEMO_ELDER_ID) -> dict[str, Any]:
         """触发普通求助（2 级告警并派单，不强制打车送医）。"""
@@ -1734,6 +1768,9 @@ class MockPathGuardRepository:
             dest_name = self._familiar_places[0].name if self._familiar_places else "家中"
             dest_xy = (float(self._home_point.x), float(self._home_point.y))
 
+        approach_route = compute_local_road_route(DEMO_COMMUNITY, worker_xy, elder_xy)
+        transport_route = compute_local_road_route(DEMO_COMMUNITY, elder_xy, dest_xy)
+
         return {
             "elder_xy": elder_xy,
             "worker_id": chosen.user_id,
@@ -1742,8 +1779,8 @@ class MockPathGuardRepository:
             "destination_type": dest_type,
             "destination_name": dest_name,
             "destination_xy": dest_xy,
-            "approach_route": None,
-            "transport_route": None,
+            "approach_route": approach_route,
+            "transport_route": transport_route,
         }
 
     async def get_nearby_workers(
@@ -1781,8 +1818,7 @@ class MockPathGuardRepository:
                 secs_left = max(1, int(math.ceil(NEARBY_REFRESH_SECONDS - elapsed)))
                 return cached_resp.model_copy(update={"next_refresh_seconds": secs_left})
 
-        skip = [assigned_worker_id] if assigned_worker_id is not None else []
-        self.tick_workers(10.0, skip_user_ids=skip)
+        # 网格员巡逻位置仅由 main.py 的 1 Hz 调度器在播放运行期间推进；查询接口保持只读，避免静止状态偷动或 2x 叠加位移
         origin = (self._latest_state.geom or self._home_point) if can_live_loc else self._home_point
         elon, elat = metric_to_lonlat(float(origin.x), float(origin.y))
         items: list[NearbyWorkerItem] = []

@@ -187,7 +187,7 @@ const tabs: { key: EditorTab; label: string }[] = [
         v-for="tab in tabs"
         :key="tab.key"
         type="button"
-        class="apple-press flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors"
+        class="apple-press flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[14px] font-semibold transition-colors"
         :class="
           mode === tab.key
             ? 'bg-white text-zju-800 shadow-apple-sm ring-1 ring-zju-200'
@@ -209,7 +209,7 @@ const tabs: { key: EditorTab; label: string }[] = [
         @submit.prevent="save()"
       >
         <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <label class="space-y-1 text-xs font-medium text-pg-ink-secondary" :class="isLine ? 'sm:col-span-2' : ''">
+          <label class="space-y-1 text-[13px] font-medium text-pg-ink-secondary" :class="isLine ? 'sm:col-span-2' : ''">
             <span>名称</span>
             <input
               v-model.trim="name"
@@ -220,12 +220,12 @@ const tabs: { key: EditorTab; label: string }[] = [
             />
           </label>
 
-          <label v-if="!isLine" class="space-y-1 text-xs font-medium text-pg-ink-secondary">
+          <label v-if="!isLine" class="space-y-1 text-[13px] font-medium text-pg-ink-secondary">
             <span>范围形状</span>
             <div class="flex gap-1.5">
               <button
                 type="button"
-                class="apple-press flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium"
+                class="apple-press flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-[14px] font-medium"
                 :class="
                   shape === '圆形'
                     ? 'border-zju-800 bg-zju-50 text-zju-800 font-semibold'
@@ -244,7 +244,7 @@ const tabs: { key: EditorTab; label: string }[] = [
               </button>
               <button
                 type="button"
-                class="apple-press flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium"
+                class="apple-press flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-[14px] font-medium"
                 :class="
                   shape === '多边形'
                     ? 'border-zju-800 bg-zju-50 text-zju-800 font-semibold'
@@ -264,7 +264,7 @@ const tabs: { key: EditorTab; label: string }[] = [
             </div>
           </label>
 
-          <label v-if="isCircle" class="space-y-1 text-xs font-medium text-pg-ink-secondary">
+          <label v-if="isCircle" class="space-y-1 text-[13px] font-medium text-pg-ink-secondary">
             <span>半径（米）</span>
             <input
               v-model.number="radius"
@@ -278,7 +278,7 @@ const tabs: { key: EditorTab; label: string }[] = [
 
           <label
             v-if="!isLine"
-            class="flex items-center gap-2 self-end rounded-lg border border-pg-border-strong bg-white px-3 py-2 text-xs font-medium text-pg-ink-secondary"
+            class="flex items-center gap-2 self-end rounded-lg border border-pg-border-strong bg-white px-3 py-2 text-[14px] font-medium text-pg-ink-secondary"
           >
             <input v-model="forbidden" type="checkbox" class="h-4 w-4 accent-red-600" />
             <span>设为禁入区（进入即 L3 告警）</span>
@@ -288,7 +288,7 @@ const tabs: { key: EditorTab; label: string }[] = [
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
-            class="apple-press inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold"
+            class="apple-press inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[14px] font-semibold"
             :class="
               s.pickPlaceMode
                 ? 'border-zju-800 bg-zju-800 text-white'
@@ -300,7 +300,7 @@ const tabs: { key: EditorTab; label: string }[] = [
             <Crosshair class="h-3.5 w-3.5" aria-hidden="true" />
             {{ s.pickPlaceMode ? '结束选点' : '地图选点' }}
             <span
-              class="tabular rounded px-1.5 py-0.5 font-mono text-[10px]"
+              class="tabular rounded px-1.5 py-0.5 font-mono text-[13px]"
               :class="s.pickPlaceMode ? 'bg-white/20 text-white' : 'bg-zju-100 text-zju-800'"
             >
               {{ s.drawing.length }}/{{ minPoints }}+
@@ -309,7 +309,7 @@ const tabs: { key: EditorTab; label: string }[] = [
 
           <button
             type="button"
-            class="apple-press inline-flex h-8 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted disabled:opacity-45"
+            class="apple-press inline-flex h-8 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 text-[14px] font-medium text-pg-ink-secondary hover:bg-pg-muted disabled:opacity-45"
             :disabled="s.drawing.length === 0"
             @click="undoPoint"
           >
@@ -321,14 +321,14 @@ const tabs: { key: EditorTab; label: string }[] = [
             <button
               v-if="id || s.drawing.length > 0"
               type="button"
-              class="apple-press h-8 rounded-lg border border-pg-border-strong bg-white px-3 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted"
+              class="apple-press h-8 rounded-lg border border-pg-border-strong bg-white px-3 text-[14px] font-medium text-pg-ink-secondary hover:bg-pg-muted"
               @click="reset()"
             >
               取消
             </button>
             <button
               type="submit"
-              class="apple-press inline-flex h-8 items-center gap-1 rounded-lg bg-zju-800 px-3.5 text-xs font-semibold text-white hover:bg-zju-hover disabled:opacity-50"
+              class="apple-press inline-flex h-8 items-center gap-1 rounded-lg bg-zju-800 px-3.5 text-[14px] font-semibold text-white hover:bg-zju-hover disabled:opacity-50"
               :disabled="busy"
             >
               <Plus v-if="!id" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -341,7 +341,7 @@ const tabs: { key: EditorTab; label: string }[] = [
       <p
         v-if="error"
         role="alert"
-        class="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs text-orange-800"
+        class="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-[13px] text-orange-800"
       >
         {{ error }}
       </p>
@@ -352,12 +352,12 @@ const tabs: { key: EditorTab; label: string }[] = [
           <div
             v-for="w in s.mapLayers?.walkways.features ?? []"
             :key="w.properties.path_id"
-            class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-xs"
+            class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-[14px]"
           >
             <span class="min-w-0 truncate font-medium text-pg-ink">{{ w.properties.name }}</span>
             <button
               type="button"
-              class="apple-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 py-1 text-[11px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
+              class="apple-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 py-1 text-[13px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
               @click="editItem(w.properties.path_id, w.properties.name, w.geometry.coordinates)"
             >
               <Pencil class="h-3 w-3" aria-hidden="true" />
@@ -366,7 +366,7 @@ const tabs: { key: EditorTab; label: string }[] = [
           </div>
           <p
             v-if="!(s.mapLayers?.walkways.features?.length)"
-            class="py-6 text-center text-xs text-pg-ink-muted"
+            class="py-6 text-center text-[13px] text-pg-ink-muted"
           >
             暂无参考步道记录
           </p>
@@ -376,7 +376,7 @@ const tabs: { key: EditorTab; label: string }[] = [
           <div
             v-for="z in s.mapLayers?.danger_zones.features ?? []"
             :key="z.properties.zone_id"
-            class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-xs"
+            class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-[14px]"
           >
             <div class="flex min-w-0 items-center gap-2">
               <span
@@ -386,7 +386,7 @@ const tabs: { key: EditorTab; label: string }[] = [
               />
               <span class="truncate font-medium text-pg-ink">{{ z.properties.name || '未命名区域' }}</span>
               <span
-                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[13px] font-semibold"
                 :class="
                   z.properties.is_forbidden
                     ? 'bg-red-50 text-red-700'
@@ -401,7 +401,7 @@ const tabs: { key: EditorTab; label: string }[] = [
               <button
                 v-if="z.geometry.type === 'Polygon' && z.geometry.coordinates.length === 1"
                 type="button"
-                class="apple-press inline-flex items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 py-1 text-[11px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
+                class="apple-press inline-flex items-center gap-1 rounded-lg border border-pg-border-strong bg-white px-2.5 py-1 text-[13px] font-medium text-pg-ink-secondary hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
                 @click="
                   editItem(
                     z.properties.zone_id,
@@ -416,7 +416,7 @@ const tabs: { key: EditorTab; label: string }[] = [
               </button>
               <button
                 type="button"
-                class="apple-press inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100"
+                class="apple-press inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-1 text-[13px] font-medium text-red-700 hover:bg-red-100"
                 @click="askDelete(z.properties.zone_id, z.properties.name || '未命名区域')"
               >
                 <Trash2 class="h-3 w-3" aria-hidden="true" />
@@ -426,7 +426,7 @@ const tabs: { key: EditorTab; label: string }[] = [
           </div>
           <p
             v-if="!(s.mapLayers?.danger_zones.features?.length)"
-            class="py-6 text-center text-xs text-pg-ink-muted"
+            class="py-6 text-center text-[13px] text-pg-ink-muted"
           >
             暂无风险区记录
           </p>
@@ -439,14 +439,14 @@ const tabs: { key: EditorTab; label: string }[] = [
         <div
           v-for="w in s.mapLayers?.workers.features ?? []"
           :key="w.properties.user_id"
-          class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-xs"
+          class="flex items-center justify-between gap-2 rounded-lg border border-pg-border bg-white px-3 py-2.5 text-[14px]"
         >
           <div class="flex min-w-0 items-center gap-2">
             <span class="truncate font-semibold text-pg-ink">{{ w.properties.name }}</span>
-            <span class="text-pg-ink-muted">{{ w.properties.community || '社区未知' }}</span>
+            <span class="text-[13px] text-pg-ink-muted">{{ w.properties.community || '社区未知' }}</span>
           </div>
           <span
-            class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+            class="shrink-0 rounded-full border px-2 py-0.5 text-[13px] font-semibold"
             :class="
               w.properties.on_duty
                 ? 'border-zju-200 bg-zju-50 text-zju-800'
@@ -458,7 +458,7 @@ const tabs: { key: EditorTab; label: string }[] = [
         </div>
         <p
           v-if="!(s.mapLayers?.workers.features?.length)"
-          class="py-6 text-center text-xs text-pg-ink-muted"
+          class="py-6 text-center text-[13px] text-pg-ink-muted"
         >
           暂无网格员数据
         </p>
@@ -475,22 +475,22 @@ const tabs: { key: EditorTab; label: string }[] = [
           class="pg-overlay-anim fixed inset-0 z-[1300] bg-pg-ink/30 backdrop-blur-[2px]"
         />
         <AlertDialogContent
-          class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1310] w-[min(92vw,360px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-pg-border-strong bg-white p-5 shadow-apple-lg outline-none"
+          class="pg-dialog-anim fixed left-1/2 top-1/2 z-[1310] w-[min(92vw,380px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-pg-border-strong bg-white p-5 shadow-apple-lg outline-none"
         >
-          <AlertDialogTitle class="text-sm font-semibold text-pg-ink">
+          <AlertDialogTitle class="text-[15px] font-semibold text-pg-ink">
             确认删除风险区
           </AlertDialogTitle>
-          <AlertDialogDescription class="mt-2 text-xs leading-relaxed text-pg-ink-muted">
+          <AlertDialogDescription class="mt-2 text-[14px] leading-relaxed text-pg-ink-muted">
             将删除「{{ pendingDeleteZone?.name }}」，删除后不再参与偏离与禁入判定。
           </AlertDialogDescription>
           <div class="mt-4 flex justify-end gap-2">
             <AlertDialogCancel
-              class="apple-press rounded-lg border border-pg-border-strong bg-white px-3 py-1.5 text-xs font-medium text-pg-ink-secondary hover:bg-pg-muted"
+              class="apple-press rounded-lg border border-pg-border-strong bg-white px-3 py-1.5 text-[14px] font-medium text-pg-ink-secondary hover:bg-pg-muted"
             >
               取消
             </AlertDialogCancel>
             <AlertDialogAction
-              class="apple-press rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+              class="apple-press rounded-lg bg-red-600 px-3 py-1.5 text-[14px] font-semibold text-white hover:bg-red-700"
               :disabled="busy"
               @click="pendingDeleteZone && save(pendingDeleteZone.id)"
             >

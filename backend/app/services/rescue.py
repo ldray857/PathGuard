@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import gzip
+import heapq
 import json
 import math
 import re
@@ -9,6 +12,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
+
+import shapely
+from shapely.geometry import Point as ShapelyPoint
 
 from app.constants import (
     ESCORT_WALK_SPEED_MPS,
@@ -28,6 +34,140 @@ from app.schemas import (
 from app.spatial import lonlat_to_metric, metric_to_lonlat
 
 _HOSPITALS_PATH = Path(__file__).resolve().parents[3] / "data" / "hangzhou" / "hospitals.json"
+_FEATURES_GZ_PATH = Path(__file__).resolve().parents[3] / "data" / "hangzhou" / "features.csv.gz"
+_DISTRICT_CENTERS: dict[str, tuple[float, float]] = {
+    "拱墅区": (120.132773, 30.308495),
+    "上城区": (120.173, 30.249),
+    "西湖区": (120.123, 30.261),
+    "滨江区": (120.211, 30.208),
+}
+_ROUTABLE_ROAD_KINDS = frozenset(
+    {
+        "footway",
+        "path",
+        "pedestrian",
+        "living_street",
+        "residential",
+        "service",
+        "unclassified",
+        "tertiary",
+        "secondary",
+        "primary",
+        "crossing",
+    }
+)
+_ROAD_GRAPH_CACHE: dict[str, dict[tuple[float, float], dict[tuple[float, float], float]]] = {}
+
+
+def _load_local_road_graph(
+    district: str,
+    radius_m: float = 3200.0,
+) -> dict[tuple[float, float], dict[tuple[float, float], float]]:
+    """从本地离线 features.csv.gz 构建指定城区的连通陆地路网图（模块级缓存）。"""
+    cached = _ROAD_GRAPH_CACHE.get(district)
+    if cached is not None:
+        return cached
+    center_ll = _DISTRICT_CENTERS.get(district)
+    if center_ll is None or not _FEATURES_GZ_PATH.is_file():
+        return {}
+    csv.field_size_limit(10_000_000)
+    center_pt = lonlat_to_metric(*center_ll)
+    area = ShapelyPoint(float(center_pt.x), float(center_pt.y)).buffer(radius_m)
+    raw_graph: dict[tuple[float, float], dict[tuple[float, float], float]] = {}
+    with gzip.open(_FEATURES_GZ_PATH, "rt", encoding="utf-8") as src:
+        for layer, d, _, _, _name, kind, tags_raw, _, hexgeom in csv.reader(src):
+            if layer != "road" or d != district or kind not in _ROUTABLE_ROAD_KINDS:
+                continue
+            geom = shapely.from_wkb(hexgeom)
+            if not geom.intersects(area):
+                continue
+            tags = json.loads(tags_raw) if tags_raw else {}
+            if tags.get("access") in ("private", "no", "customers") or tags.get("foot") in ("no", "private"):
+                continue
+            lines = geom.geoms if hasattr(geom, "geoms") else [geom]
+            for line in lines:
+                coords = list(line.coords)
+                for a, b in zip(coords, coords[1:], strict=False):
+                    pa = (float(a[0]), float(a[1]))
+                    pb = (float(b[0]), float(b[1]))
+                    if pa == pb:
+                        continue
+                    w = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+                    raw_graph.setdefault(pa, {})[pb] = w
+                    raw_graph.setdefault(pb, {})[pa] = w
+
+    # 仅保留最大连通分量，防止起终点落入孤立短段
+    seen: set[tuple[float, float]] = set()
+    best_comp: set[tuple[float, float]] = set()
+    for node in raw_graph:
+        if node in seen:
+            continue
+        comp: set[tuple[float, float]] = {node}
+        stack = [node]
+        while stack:
+            u = stack.pop()
+            for v in raw_graph[u]:
+                if v not in comp:
+                    comp.add(v)
+                    stack.append(v)
+        seen.update(comp)
+        if len(comp) > len(best_comp):
+            best_comp = comp
+
+    graph = {n: {v: w for v, w in raw_graph[n].items() if v in best_comp} for n in best_comp}
+    _ROAD_GRAPH_CACHE[district] = graph
+    return graph
+
+
+def compute_local_road_route(
+    district: str,
+    origin_xy: tuple[float, float],
+    dest_xy: tuple[float, float],
+    *,
+    max_snap_m: float = 600.0,
+) -> list[tuple[float, float]] | None:
+    """使用 A* 在本地 EPSG:4549 路网图中计算起终点之间的道路折线。"""
+    graph = _load_local_road_graph(district)
+    if not graph:
+        return None
+    start = min(graph, key=lambda p: math.hypot(p[0] - origin_xy[0], p[1] - origin_xy[1]))
+    goal = min(graph, key=lambda p: math.hypot(p[0] - dest_xy[0], p[1] - dest_xy[1]))
+    if math.hypot(start[0] - origin_xy[0], start[1] - origin_xy[1]) > max_snap_m:
+        return None
+    if math.hypot(goal[0] - dest_xy[0], goal[1] - dest_xy[1]) > max_snap_m:
+        return None
+    if start == goal:
+        return [origin_xy, dest_xy]
+
+    g_cost: dict[tuple[float, float], float] = {start: 0.0}
+    prev: dict[tuple[float, float], tuple[float, float]] = {}
+    pq: list[tuple[float, float, tuple[float, float]]] = [
+        (math.hypot(start[0] - goal[0], start[1] - goal[1]), 0.0, start)
+    ]
+    while pq:
+        _, cost, u = heapq.heappop(pq)
+        if u == goal:
+            break
+        if cost > g_cost[u]:
+            continue
+        for v, w in graph[u].items():
+            nc = cost + w
+            if nc < g_cost.get(v, math.inf):
+                g_cost[v] = nc
+                prev[v] = u
+                heapq.heappush(pq, (nc + math.hypot(v[0] - goal[0], v[1] - goal[1]), nc, v))
+
+    if goal not in g_cost:
+        return None
+    path: list[tuple[float, float]] = [goal]
+    while path[-1] != start:
+        path.append(prev[path[-1]])
+    path.reverse()
+    if math.hypot(path[0][0] - origin_xy[0], path[0][1] - origin_xy[1]) > 1.0:
+        path.insert(0, origin_xy)
+    if math.hypot(path[-1][0] - dest_xy[0], path[-1][1] - dest_xy[1]) > 1.0:
+        path.append(dest_xy)
+    return path if len(path) >= 2 else None
 
 
 @dataclass(frozen=True)
@@ -59,6 +199,9 @@ def load_local_hospitals() -> list[HospitalRecord]:
     raw = json.loads(_HOSPITALS_PATH.read_text(encoding="utf-8"))
     records: list[HospitalRecord] = []
     for item in raw:
+        district = str(item.get("district") or "")
+        if district not in _DISTRICT_CENTERS:
+            continue
         lon = float(item["lon"])
         lat = float(item["lat"])
         pt = lonlat_to_metric(lon, lat)
@@ -66,7 +209,7 @@ def load_local_hospitals() -> list[HospitalRecord]:
             HospitalRecord(
                 id=str(item["id"]),
                 name=str(item["name"]),
-                district=str(item.get("district") or ""),
+                district=district,
                 address=str(item.get("address") or ""),
                 kind=str(item.get("kind") or "医院"),
                 source=str(item.get("source") or "osm"),
@@ -278,9 +421,9 @@ class RescueStateMachine:
         )
         self.completed_at = None
         if assist_type == "sos":
-            self.message = f"已指派网格员{worker_name}赶往现场，汇合后打车送往{destination_name}"
+            self.message = f"已指派网格员{worker_name}骑电动车赶往现场，汇合后打车送往{destination_name}"
         else:
-            self.message = f"已指派网格员{worker_name}赶往现场，汇合后护送回家"
+            self.message = f"已指派网格员{worker_name}骑电动车赶往现场，汇合后护送回家"
 
     def advance(
         self, step_seconds: float, sim_time: datetime

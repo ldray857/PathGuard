@@ -109,7 +109,7 @@ const chartOption = computed(() => {
       trigger: 'axis',
       backgroundColor: '#FFFFFF',
       borderColor: '#D8E1EC',
-      textStyle: { color: '#0F172A', fontSize: 12 },
+      textStyle: { color: '#0F172A', fontSize: 13 },
       formatter: (params: Array<{ name: string; value: number }>) => {
         const p = params[0]
         if (!p) return ''
@@ -123,14 +123,14 @@ const chartOption = computed(() => {
       data: labels,
       axisLine: { lineStyle: { color: '#E2E8F0' } },
       axisTick: { show: false },
-      axisLabel: { color: '#64748B', fontSize: 10, fontFamily: 'SF Mono, monospace' }
+      axisLabel: { color: '#64748B', fontSize: 12, fontFamily: 'SF Mono, monospace' }
     },
     yAxis: {
       type: 'value',
       min: 50,
       max: (val: { max: number }) => Math.max(130, Math.ceil(val.max / 10) * 10),
       splitLine: { lineStyle: { color: '#E2E8F0', type: 'dashed' } },
-      axisLabel: { color: '#64748B', fontSize: 10, fontFamily: 'SF Mono, monospace' }
+      axisLabel: { color: '#64748B', fontSize: 12, fontFamily: 'SF Mono, monospace' }
     },
     series: [
       {
@@ -161,7 +161,7 @@ const chartOption = computed(() => {
           markLines.length > 0
             ? {
                 symbol: ['none', 'none'],
-                label: { formatter: '{b}', fontSize: 10, fontWeight: 600 },
+                label: { formatter: '{b}', fontSize: 12, fontWeight: 600 },
                 data: markLines
               }
             : undefined,
@@ -173,7 +173,7 @@ const chartOption = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-5 text-[13px]">
+  <div class="space-y-5 text-[14px]">
     <!-- Elder Watch SOS / Fall Controls -->
     <section v-if="isElder" class="grid grid-cols-2 gap-3">
       <AppleButton variant="danger" size="lg" :pill="false" block @click="report('sos')">
@@ -192,38 +192,38 @@ const chartOption = computed(() => {
       class="pg-group-list grid grid-cols-2 divide-y sm:grid-cols-4 sm:divide-y-0 sm:divide-x divide-pg-border"
     >
       <div class="px-4 py-3">
-        <div class="text-[11px] text-pg-ink-muted">最近心率</div>
-        <div class="tabular mt-0.5 font-mono text-[18px] font-semibold text-zju-800">
-          {{ stats.latest }} <span class="text-[11px] font-normal text-pg-ink-muted">bpm</span>
+        <div class="text-[13px] text-pg-ink-muted">最近心率</div>
+        <div class="tabular mt-0.5 font-mono text-[16px] font-semibold text-zju-800">
+          {{ stats.latest }} <span class="text-[13px] font-normal text-pg-ink-muted">bpm</span>
         </div>
       </div>
       <div class="px-4 py-3">
-        <div class="text-[11px] text-pg-ink-muted">平均值</div>
-        <div class="tabular mt-0.5 font-mono text-[18px] font-semibold text-pg-ink">
-          {{ stats.avg }} <span class="text-[11px] font-normal text-pg-ink-muted">bpm</span>
+        <div class="text-[13px] text-pg-ink-muted">平均值</div>
+        <div class="tabular mt-0.5 font-mono text-[16px] font-semibold text-pg-ink">
+          {{ stats.avg }} <span class="text-[13px] font-normal text-pg-ink-muted">bpm</span>
         </div>
       </div>
       <div class="px-4 py-3">
-        <div class="text-[11px] text-pg-ink-muted">范围</div>
-        <div class="tabular mt-1.5 font-mono text-[13px] font-semibold text-pg-ink">
+        <div class="text-[13px] text-pg-ink-muted">范围</div>
+        <div class="tabular mt-1 font-mono text-[14px] font-semibold text-pg-ink">
           {{ stats.min }}–{{ stats.max }} bpm
         </div>
       </div>
       <div class="px-4 py-3">
-        <div class="text-[11px] text-pg-ink-muted">异常事件</div>
-        <div class="tabular mt-0.5 text-[18px] font-semibold text-pg-ink">{{ urgentEvents.length }} 次</div>
+        <div class="text-[13px] text-pg-ink-muted">异常事件</div>
+        <div class="tabular mt-0.5 text-[16px] font-semibold text-pg-ink">{{ urgentEvents.length }} 次</div>
       </div>
     </section>
 
     <!-- Heart Rate Trend Chart -->
     <section class="space-y-2">
       <div class="flex items-center justify-between">
-        <h3 class="text-[13px] font-semibold text-pg-ink">心率趋势</h3>
-        <span class="text-[12px] text-pg-ink-muted">常规区间 60–100 bpm</span>
+        <h3 class="text-[15px] font-semibold text-pg-ink">心率趋势</h3>
+        <span class="text-[13px] text-pg-ink-muted">常规区间 60–100 bpm</span>
       </div>
       <div
         v-if="!heartRateEvents.length"
-        class="pg-group-list px-4 py-8 text-center text-[12px] text-pg-ink-muted"
+        class="pg-group-list px-4 py-8 text-center text-[13px] text-pg-ink-muted"
       >
         {{ store.healthDeniedReason || '暂无心率记录' }}
       </div>
@@ -234,7 +234,7 @@ const chartOption = computed(() => {
 
     <!-- Events List -->
     <CollapsibleRoot v-model:open="eventsOpen" class="space-y-2">
-      <CollapsibleTrigger class="flex w-full items-center justify-between text-[13px] font-semibold text-pg-ink">
+      <CollapsibleTrigger class="flex w-full items-center justify-between text-[15px] font-semibold text-pg-ink">
         <span>记录明细 <span class="ml-1 tabular font-normal text-pg-ink-muted">{{ details.length }}</span></span>
         <ChevronDown class="h-4 w-4 text-pg-ink-muted transition-transform" :class="eventsOpen ? 'rotate-180' : ''" aria-hidden="true" />
       </CollapsibleTrigger>
@@ -245,10 +245,10 @@ const chartOption = computed(() => {
             <option v-for="(label, id) in types" :key="id" :value="id">{{ label }}</option>
           </select>
         </div>
-        <p v-if="!details.length" class="py-4 text-center text-[12px] text-pg-ink-muted">暂无匹配记录</p>
-        <table v-else class="w-full border-collapse text-left text-[12px]">
+        <p v-if="!details.length" class="py-4 text-center text-[13px] text-pg-ink-muted">暂无匹配记录</p>
+        <table v-else class="w-full border-collapse text-left text-[13px]">
           <thead>
-            <tr class="border-b border-pg-border text-[11px] text-pg-ink-muted">
+            <tr class="border-b border-pg-border text-[13px] text-pg-ink-muted">
               <th class="py-1.5 font-medium">时间</th>
               <th class="py-1.5 font-medium">类型</th>
               <th class="py-1.5 font-medium">数值 / 说明</th>
@@ -256,7 +256,7 @@ const chartOption = computed(() => {
           </thead>
           <tbody>
             <tr v-for="ev in details" :key="ev.event_id" class="border-b border-pg-border/70 last:border-b-0">
-              <td class="tabular py-2 font-mono text-[11px] text-pg-ink-secondary">
+              <td class="tabular py-2 font-mono text-[13px] text-pg-ink-secondary">
                 {{ formatDateTimeCompact(ev.recorded_at) }}
               </td>
               <td class="py-2">
@@ -265,7 +265,7 @@ const chartOption = computed(() => {
                   {{ ev.event_type === 'sos' ? 'SOS 求助' : '疑似跌倒' }}
                 </StatusPill>
               </td>
-              <td class="py-2 text-[11px] text-pg-ink-muted">
+              <td class="py-2 text-[13px] text-pg-ink-muted">
                 {{ ev.event_type === 'heart_rate' && ev.value != null ? ev.value + ' bpm' : ev.note || '—' }}
               </td>
             </tr>

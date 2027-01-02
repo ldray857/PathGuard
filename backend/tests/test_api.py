@@ -176,30 +176,53 @@ async def test_feedback_validation_and_closure(async_client: AsyncClient):
 
 
 @pytest.mark.anyio
-async def test_nearby_workers_hospitals_and_rescue_flows(async_client: AsyncClient):
+async def test_nearby_workers_hospitals_and_rescue_flows(async_client: AsyncClient, app):
     """验证 5km 周边动态网格员、医院 POI 缩放过滤与护送回家/打车送医救援状态机。"""
-    # 周边 5km 网格员查询与 30 秒缓存窗口
+    # 周边 5km 网格员查询与 1 秒刷新窗口（初始/暂停静止时不推进，播放时 1 Hz 推进）
     r1 = await async_client.get("/api/elders/2/nearby-workers?radius_m=5000")
     assert r1.status_code == 200
     d1 = r1.json()
-    assert d1["refresh_interval_seconds"] == 30
+    assert d1["refresh_interval_seconds"] == 1
     assert len(d1["workers"]) >= 4
     assert all(w["distance_m"] <= 5000.0 for w in d1["workers"])
-    # force=true 强制重算后在岗网格员应发生位移
+    # 初始未播放时 force=true 仅刷新查询，不得推进网格员位置
+    r_idle = await async_client.get("/api/elders/2/nearby-workers?radius_m=5000&force=true")
+    assert r_idle.status_code == 200
+    p1 = {w["user_id"]: (w["lon"], w["lat"]) for w in d1["workers"]}
+    p_idle = {w["user_id"]: (w["lon"], w["lat"]) for w in r_idle.json()["workers"]}
+    assert sum(1 for uid in p1 if uid in p_idle and p1[uid] != p_idle[uid]) == 0
+    # 模拟点击播放推进后，在岗网格员应发生位移
+    await async_client.post("/api/simulation/control", json={"action": "start", "speed": 30})
+    app.state.container.mock_repo.tick_workers(1.0)
     r2 = await async_client.get("/api/elders/2/nearby-workers?radius_m=5000&force=true")
     assert r2.status_code == 200
-    p1 = {w["user_id"]: (w["lon"], w["lat"]) for w in d1["workers"]}
     p2 = {w["user_id"]: (w["lon"], w["lat"]) for w in r2.json()["workers"]}
-    moved = sum(1 for uid in p1 if uid in p2 and p1[uid] != p2[uid])
-    assert moved >= 3
+    assert sum(1 for uid in p1 if uid in p2 and p1[uid] != p2[uid]) >= 3
+    # 暂停后 force=true 不得继续推进网格员位置
+    await async_client.post("/api/simulation/control", json={"action": "pause"})
+    r_paused = await async_client.get("/api/elders/2/nearby-workers?radius_m=5000&force=true")
+    p_paused = {w["user_id"]: (w["lon"], w["lat"]) for w in r_paused.json()["workers"]}
+    assert sum(1 for uid in p2 if uid in p_paused and p2[uid] != p_paused[uid]) == 0
 
-    # 医院 POI：zoom < 13 必须返回空集合；zoom >= 13 返回杭州真实医院
+    # 拖动时间条（前进/后退/回起点）应确定性同步网格员位置
+    await async_client.post("/api/simulation/control", json={"action": "seek", "index": 0})
+    p_t0 = {w["user_id"]: (w["lon"], w["lat"]) for w in (await async_client.get("/api/elders/2/nearby-workers?radius_m=5000")).json()["workers"]}
+    await async_client.post("/api/simulation/control", json={"action": "seek", "index": 180})
+    p_t180 = {w["user_id"]: (w["lon"], w["lat"]) for w in (await async_client.get("/api/elders/2/nearby-workers?radius_m=5000")).json()["workers"]}
+    assert sum(1 for uid in p_t0 if uid in p_t180 and p_t0[uid] != p_t180[uid]) >= 3
+    await async_client.post("/api/simulation/control", json={"action": "seek", "index": 0})
+    p_back = {w["user_id"]: (w["lon"], w["lat"]) for w in (await async_client.get("/api/elders/2/nearby-workers?radius_m=5000")).json()["workers"]}
+    assert p_back == p_t0
+
+    # 医院 POI：zoom < 13 必须返回空集合；zoom >= 13 返回研究区（四城区）内真实医院
     h_low = await async_client.get("/api/hospitals?bbox=120.1,30.2,120.2,30.35&zoom=12")
     assert h_low.status_code == 200
     assert h_low.json()["features"] == []
-    h_high = await async_client.get("/api/hospitals?bbox=120.1,30.2,120.2,30.35&zoom=14")
+    h_high = await async_client.get("/api/hospitals?bbox=119.8,29.95,120.5,30.5&zoom=14")
     assert h_high.status_code == 200
-    assert len(h_high.json()["features"]) >= 5
+    feats = h_high.json()["features"]
+    assert len(feats) == 104
+    assert all(f["properties"]["district"] in {"拱墅区", "上城区", "西湖区", "滨江区"} for f in feats)
     nearest = await async_client.get("/api/hospitals/nearest?elder_id=2&limit=3")
     assert nearest.status_code == 200
     assert len(nearest.json()["hospitals"]) == 3
@@ -228,7 +251,7 @@ async def test_nearby_workers_hospitals_and_rescue_flows(async_client: AsyncClie
             break
     assert {"waiting_worker", "escorting_home", "completed_home"}.issubset(phases)
 
-    # SOS 求助：waiting_worker -> taxi_to_hospital -> arrived_hospital（目标为真实杭州医院）
+    # SOS 求助：waiting_worker -> taxi_to_hospital -> arrived_hospital（目标为真实杭州医院，且路线沿路网折线）
     await async_client.post("/api/simulation/control", json={"action": "seek", "index": 15})
     r_sos = await async_client.post("/api/simulation/inject", json={"type": "sos"})
     assert r_sos.status_code == 200
@@ -236,10 +259,14 @@ async def test_nearby_workers_hospitals_and_rescue_flows(async_client: AsyncClie
     sos_st = r_sos.json()["data"]
     assert sos_st["rescue"]["destination_type"] == "hospital"
     sos_phases = {sos_st["rescue"]["phase"]}
+    taxi_route_max_pts = 0
     for _ in range(120):
         step_st = (await async_client.post("/api/simulation/control", json={"action": "step"})).json()
         sos_phases.add(step_st["rescue"]["phase"])
+        if step_st["rescue"]["phase"] == "taxi_to_hospital":
+            taxi_route_max_pts = max(taxi_route_max_pts, len(step_st["rescue"]["route_coords"]))
         assert step_st["current_index"] == 15
         if step_st["rescue"]["phase"] == "arrived_hospital":
             break
     assert {"waiting_worker", "taxi_to_hospital", "arrived_hospital"}.issubset(sos_phases)
+    assert taxi_route_max_pts >= 10

@@ -13,7 +13,7 @@ import math
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -23,10 +23,13 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from app.constants import (
+    BEIJING_TZ,
     DEFAULT_NEARBY_RADIUS_M,
     DEMO_ELDER_ID,
     NEARBY_REFRESH_SECONDS,
     ROLE_TO_PG_ROLE,
+    SIM_DATE_STR,
+    SIM_START_TIME,
     SRID_METRIC,
     SRID_WGS84,
     TASK_CANDIDATE_COUNT,
@@ -92,6 +95,9 @@ class PostgresPathGuardRepository:
         self.demo_replay = demo_replay
         self._nearby_cache: dict[tuple[int, int, int | None, bool], tuple[float, NearbyWorkersResponse]] = {}
         self._last_worker_pos: dict[int, tuple[float, float]] = {}
+        # 缓存按城区构建的确定性陆地路网巡逻折线：elder_id -> [(uid, speed_mps, pts, cum_lens)]
+        self._patrol_chains: dict[int, list[tuple[int, float, list[tuple[float, float]], list[float]]]] = {}
+        self._worker_elapsed_s: dict[int, float] = {}
 
     def invalidate_nearby_cache(self, elder_id: int | None = None) -> None:
         """派单或重置后清空周边网格员 30 秒缓存。"""
@@ -1341,6 +1347,199 @@ class PostgresPathGuardRepository:
         match = tasks[0] if tasks else None
         return match.model_dump(mode="json") if match else None
 
+    async def _ensure_patrol_chains(
+        self, elder_id: int
+    ) -> list[tuple[int, float, list[tuple[float, float]], list[float]]]:
+        """从 sw.demo_patrol_snapshot 一次性构建某老人所在城区的连通陆地路网巡逻链。"""
+        cached = self._patrol_chains.get(elder_id)
+        if cached is not None:
+            return cached
+        district_map = {2: "拱墅区", 3: "上城区", 4: "西湖区", 5: "滨江区"}
+        district = district_map.get(elder_id)
+        if district is None:
+            return []
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute("SELECT sw.demo_patrol_snapshot(%s)", (district,))
+            row = await cur.fetchone()
+        if not row or not row[0]:
+            return []
+        snap = row[0]
+        workers = snap.get("workers") or []
+        edges_raw = snap.get("edges") or []
+        edge_by_id: dict[int, dict[str, Any]] = {int(e["id"]): e for e in edges_raw}
+        adj: dict[int, list[int]] = {}
+        for e in edges_raw:
+            eid = int(e["id"])
+            adj.setdefault(int(e["s"]), []).append(eid)
+            adj.setdefault(int(e["t"]), []).append(eid)
+
+        chains: list[tuple[int, float, list[tuple[float, float]], list[float]]] = []
+        for w in workers:
+            if not w.get("on_duty"):
+                continue
+            uid = int(w["user_id"])
+            speed = float(w.get("speed_mps") or 0.0)
+            start_eid = int(w["edge_id"])
+            start_prog = float(w.get("progress") or 0.5)
+            start_fwd = bool(w.get("forward", True))
+            start_edge = edge_by_id.get(start_eid)
+            if start_edge is None or speed <= 0.0:
+                continue
+            must_route = (uid % 10) in (1, 2) and bool(start_edge.get("r"))
+
+            ax, ay = float(start_edge["ax"]), float(start_edge["ay"])
+            bx, by = float(start_edge["bx"]), float(start_edge["by"])
+            sx = ax + (bx - ax) * start_prog
+            sy = ay + (by - ay) * start_prog
+            pts: list[tuple[float, float]] = [(sx, sy)]
+            cur_node = int(start_edge["t"]) if start_fwd else int(start_edge["s"])
+            pts.append((bx, by) if start_fwd else (ax, ay))
+            cur_len = math.hypot(pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
+            cum_lens: list[float] = [0.0, cur_len]
+            visited_edges: set[int] = {start_eid}
+            prev_eid = start_eid
+
+            for hop in range(80):
+                if cur_len >= 1600.0:
+                    break
+                cands = [
+                    eid
+                    for eid in adj.get(cur_node, [])
+                    if eid != prev_eid and (not must_route or bool(edge_by_id[eid].get("r")))
+                ]
+                if not cands:
+                    break
+                unvisited = [eid for eid in cands if eid not in visited_edges]
+                pool = unvisited or cands
+                def _edge_sort_key(eid: int, u: int = uid, h: int = hop) -> int:
+                    return abs((eid * 2654435761 ^ u * 31 ^ h) % 9973)
+
+                pool.sort(key=_edge_sort_key)
+                nxt_eid = pool[0]
+                nxt = edge_by_id[nxt_eid]
+                visited_edges.add(nxt_eid)
+                prev_eid = nxt_eid
+                if int(nxt["s"]) == cur_node:
+                    nxt_pt = (float(nxt["bx"]), float(nxt["by"]))
+                    cur_node = int(nxt["t"])
+                else:
+                    nxt_pt = (float(nxt["ax"]), float(nxt["ay"]))
+                    cur_node = int(nxt["s"])
+                seg = math.hypot(nxt_pt[0] - pts[-1][0], nxt_pt[1] - pts[-1][1])
+                if seg > 0.1:
+                    pts.append(nxt_pt)
+                    cur_len += seg
+                    cum_lens.append(cur_len)
+
+            if len(pts) >= 2 and cur_len > 1.0:
+                chains.append((uid, speed, pts, cum_lens))
+
+        self._patrol_chains[elder_id] = chains
+        return chains
+
+    @staticmethod
+    def _sample_chain(
+        pts: list[tuple[float, float]], cum_lens: list[float], dist_m: float
+    ) -> tuple[float, float]:
+        total = cum_lens[-1]
+        if total <= 1e-6:
+            return pts[0]
+        s = dist_m % (2.0 * total)
+        if s > total:
+            s = 2.0 * total - s
+        lo, hi = 0, len(cum_lens) - 1
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            if cum_lens[mid] <= s:
+                lo = mid
+            else:
+                hi = mid
+        seg = cum_lens[hi] - cum_lens[lo]
+        t = (s - cum_lens[lo]) / seg if seg > 1e-6 else 0.0
+        return (
+            pts[lo][0] + (pts[hi][0] - pts[lo][0]) * t,
+            pts[lo][1] + (pts[hi][1] - pts[lo][1]) * t,
+        )
+
+    async def _write_chains_offset(
+        self,
+        chains: list[tuple[int, float, list[tuple[float, float]], list[float]]],
+        offset_s: float,
+        skip_user_ids: list[int] | None,
+        recorded_at: datetime | None = None,
+    ) -> None:
+        skip = set(skip_user_ids or [])
+        items: list[dict[str, Any]] = []
+        for uid, speed, pts, cum_lens in chains:
+            if uid in skip:
+                continue
+            x, y = self._sample_chain(pts, cum_lens, speed * max(0.0, offset_s))
+            items.append({"user_id": uid, "x": round(x, 3), "y": round(y, 3)})
+        if not items:
+            return
+        async with self.pool.connection() as conn, conn.transaction():
+            await conn.execute(
+                "SELECT sw.demo_set_workers_batch(%s::jsonb, %s::timestamptz)",
+                (json.dumps(items), recorded_at),
+            )
+
+    async def sync_demo_workers_to_time(
+        self,
+        elder_id: int,
+        sim_time: datetime | None,
+        skip_user_ids: list[int] | None = None,
+    ) -> bool:
+        """按演示时间轴（相对 08:00:00 的秒数）确定性同步某城区全部在岗网格员到对应陆地道路位置。"""
+        if not self.demo_replay:
+            return False
+        start_ts = datetime.combine(date.fromisoformat(SIM_DATE_STR), SIM_START_TIME, tzinfo=BEIJING_TZ)
+        target_ts = sim_time or start_ts
+        offset_s = max(0.0, min(7200.0, (target_ts - start_ts).total_seconds()))
+        try:
+            chains = await self._ensure_patrol_chains(elder_id)
+            if not chains:
+                return False
+            self._worker_elapsed_s[elder_id] = offset_s
+            await self._write_chains_offset(chains, offset_s, skip_user_ids, target_ts)
+            return True
+        except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable):
+            return False
+
+    async def tick_demo_workers(
+        self,
+        step_seconds: float = 1.0,
+        skip_user_ids: list[int] | None = None,
+        *,
+        elder_ids: list[int] | None = None,
+    ) -> None:
+        """演示模式下按秒平滑推进在岗网格员陆地道路巡逻位置（与拖动时间条共享同一条确定性巡逻链）。"""
+        if not self.demo_replay:
+            return
+        if elder_ids is not None:
+            try:
+                any_used = False
+                for eid in elder_ids:
+                    chains = await self._ensure_patrol_chains(eid)
+                    if not chains:
+                        continue
+                    next_s = self._worker_elapsed_s.get(eid, 0.0) + max(0.0, step_seconds)
+                    self._worker_elapsed_s[eid] = next_s
+                    await self._write_chains_offset(chains, next_s, skip_user_ids)
+                    any_used = True
+                if any_used:
+                    return
+            except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable):
+                pass
+        try:
+            skip_ids = list(skip_user_ids or [])
+            async with self.pool.connection() as conn, conn.transaction():
+                await conn.execute(
+                    "SELECT sw.demo_tick_workers(%s::double precision, %s::bigint[])",
+                    (step_seconds, skip_ids),
+                )
+        except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable):
+            pass
+
     async def get_nearby_workers(
         self,
         user: DemoUserOut,
@@ -1379,16 +1578,7 @@ class PostgresPathGuardRepository:
                 secs_left = max(1, int(math.ceil(NEARBY_REFRESH_SECONDS - elapsed)))
                 return cached_resp.model_copy(update={"next_refresh_seconds": secs_left})
 
-        if self.demo_replay:
-            try:
-                skip_ids = [assigned_worker_id] if assigned_worker_id is not None else []
-                async with self.pool.connection() as conn:
-                    await conn.execute(
-                        "SELECT sw.demo_tick_workers(%s::double precision, %s::bigint[])",
-                        (10.0, skip_ids),
-                    )
-            except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable):
-                pass
+        # 网格员巡逻位置仅由 main.py 的 1 Hz 调度器在播放运行期间推进；查询接口保持只读，避免静止状态偷动或 2x 叠加位移
 
         async with self.scoped_cursor(user) as cur:
             await cur.execute(
@@ -1518,6 +1708,10 @@ class PostgresPathGuardRepository:
                            ST_Y(ST_Transform(geom, 4326)) AS lat
                     FROM hangzhou_osm.hospital
                     WHERE ST_Intersects(geom, ST_Transform(ST_MakeEnvelope(%s,%s,%s,%s,4326),4549))
+                      AND EXISTS (
+                          SELECT 1 FROM (SELECT ST_Union(b.geom) AS geom FROM hangzhou_osm.boundary b) u
+                          WHERE ST_Covers(u.geom, hangzhou_osm.hospital.geom)
+                      )
                     ORDER BY id
                     LIMIT 200
                     """,
@@ -1602,6 +1796,10 @@ class PostgresPathGuardRepository:
                         FROM hangzhou_osm.hospital h CROSS JOIN origin o
                         WHERE h.kind IN ('综合医院', '中医院')
                           AND h.name !~ '美容|整形|口腔|牙科|眼科|皮肤|医美|妇产|妇幼|儿童|精神|心理|耳鼻喉|康复|肛肠|生殖|不孕|植发|体检|月子|护理|宠物|兽医'
+                          AND EXISTS (
+                              SELECT 1 FROM (SELECT ST_Union(b.geom) AS geom FROM hangzhou_osm.boundary b) u
+                              WHERE ST_Covers(u.geom, h.geom)
+                          )
                         ORDER BY h.geom <-> o.geom
                         LIMIT %s
                         """,
@@ -1619,6 +1817,10 @@ class PostgresPathGuardRepository:
                                ST_Y(ST_Transform(h.geom, 4326)) AS lat,
                                ST_Distance(h.geom, o.geom) AS distance_m
                         FROM hangzhou_osm.hospital h CROSS JOIN origin o
+                        WHERE EXISTS (
+                            SELECT 1 FROM (SELECT ST_Union(b.geom) AS geom FROM hangzhou_osm.boundary b) u
+                            WHERE ST_Covers(u.geom, h.geom)
+                        )
                         ORDER BY h.geom <-> o.geom
                         LIMIT %s
                         """,

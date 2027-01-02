@@ -29,9 +29,10 @@ def test_corridor_and_circular_fence_areas(mock_repo: MockPathGuardRepository):
 
 def test_road_trajectory(mock_repo: MockPathGuardRepository):
     traj = mock_repo.trajectory
-    assert len(traj) == 183
+    assert len(traj) == 401
     assert traj[0].point.distance(lonlat_to_metric(120.1306491, 30.3091888)) < 0.01
-    assert traj[-1].point.distance(lonlat_to_metric(120.1381792, 30.3154413)) < 0.01
+    assert traj[182].point.distance(lonlat_to_metric(120.1381792, 30.3154413)) < 0.01
+    assert traj[-1].point.distance(lonlat_to_metric(120.1306491, 30.3091888)) < 0.01
 
 
 def test_worker_guidance_summary_exact():

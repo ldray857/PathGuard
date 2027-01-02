@@ -58,7 +58,7 @@ def histories(districts=None):
                     points.extend([points[-1]] * rng.randint(0, 9))
                     rest_at = float("inf")
             trips.append(
-                {"days": day, "minutes": rng.randint(-25, 19), "points": points}
+                {"days": day, "minutes": rng.randint(0, 45), "points": points}
             )
         roads = shapely.STRtree([g for layer, _, _, _, g in rows if layer == "road"])
         fixes = [

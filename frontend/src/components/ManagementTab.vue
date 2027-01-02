@@ -137,7 +137,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
 </script>
 
 <template>
-  <div class="space-y-5 text-xs">
+  <div class="space-y-5 text-[14px]">
     <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
       {{ error }}
     </p>
@@ -146,13 +146,13 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
     <section v-if="family" class="space-y-3">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h3 class="font-semibold text-pg-ink">日常路线样本</h3>
-          <p class="mt-0.5 text-[11px] text-pg-ink-muted">
+          <h3 class="text-[15px] font-semibold text-pg-ink">日常路线样本</h3>
+          <p class="mt-0.5 text-[13px] text-pg-ink-muted">
             确认常走的历史行程后，系统会据此更新日常活动走廊范围
           </p>
         </div>
         <span
-          class="tabular shrink-0 rounded-md border border-zju-200 bg-zju-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-zju-800"
+          class="tabular shrink-0 rounded-md border border-zju-200 bg-zju-50 px-2 py-0.5 font-mono text-[13px] font-semibold text-zju-800"
         >
           {{ Math.round(area).toLocaleString() }} m²
         </span>
@@ -160,7 +160,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
 
       <p
         v-if="!canReview"
-        class="rounded-lg border border-dashed border-pg-border-strong px-3 py-5 text-center text-[11px] text-pg-ink-muted"
+        class="rounded-lg border border-dashed border-pg-border-strong px-3 py-5 text-center text-[13px] text-pg-ink-muted"
       >
         当前未获得定位授权，无法查看历史行程
       </p>
@@ -179,13 +179,13 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
                 </span>
                 <button
                   type="button"
-                  class="shrink-0 text-[11px] font-medium text-zju-800 hover:text-zju-hover hover:underline"
+                  class="shrink-0 text-[13px] font-medium text-zju-800 hover:text-zju-hover hover:underline"
                   @click="togglePreview(t)"
                 >
                   {{ preview === t.binding_id + '-' + t.trip_id ? '隐藏轨迹' : '地图预览' }}
                 </button>
               </div>
-              <div class="tabular mt-0.5 text-[11px] text-pg-ink-muted">
+              <div class="tabular mt-0.5 text-[13px] text-pg-ink-muted">
                 {{ formatDateTimeCompact(t.started_at) }}，{{ t.points }} 个点，{{ t.meters }} m
               </div>
             </div>
@@ -202,7 +202,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
         </div>
         <p
           v-else
-          class="rounded-xl border border-dashed border-slate-200 px-3 py-5 text-center text-[11px] text-slate-400"
+          class="rounded-xl border border-dashed border-slate-200 px-3 py-5 text-center text-[13px] text-slate-400"
         >
           暂无历史出行记录
         </p>
@@ -214,8 +214,8 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
       <section v-if="!devicesOnly" class="space-y-3">
         <div class="flex items-center justify-between">
           <div>
-            <h3 class="font-semibold text-pg-ink">值班状态与位置</h3>
-            <p class="mt-0.5 text-[11px] text-pg-ink-muted">更新当前位置后，派单将按新位置就近计算</p>
+            <h3 class="text-[15px] font-semibold text-pg-ink">值班状态与位置</h3>
+            <p class="mt-0.5 text-[13px] text-pg-ink-muted">更新当前位置后，派单将按新位置就近计算</p>
           </div>
           <AppleButton
             size="xs"
@@ -230,19 +230,19 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
 
         <p
           v-if="!dutyRegistered"
-          class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800"
+          class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800"
         >
           当前账号尚未在数据库登记值班位置，请先点击“地图选点”并保存后方可参与在岗派单。
         </p>
 
         <div
-          class="tabular rounded-lg border border-pg-border bg-pg-subtle px-3 py-2 font-mono text-[11px] text-pg-ink-secondary"
+          class="tabular rounded-lg border border-pg-border bg-pg-subtle px-3 py-2 font-mono text-[13px] text-pg-ink-secondary"
         >
           坐标：{{ coords ? formatCoord(coords.lon, coords.lat) : '请先在地图上点击位置' }}
         </div>
 
         <div class="flex items-center justify-between border-t border-pg-border pt-2.5">
-          <div class="inline-flex items-center gap-2 text-xs font-medium text-pg-ink">
+          <div class="inline-flex items-center gap-2 text-[14px] font-medium text-pg-ink">
             <AppleSwitch v-model="onDuty" size="sm" label="在岗接单" />
             <span>{{ onDuty ? '在岗可接单' : '暂离岗' }}</span>
           </div>
@@ -259,7 +259,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
       </section>
 
       <section v-if="admin" class="space-y-2.5 border-t border-pg-border pt-4">
-        <h3 class="flex items-center gap-1.5 font-semibold text-pg-ink">
+        <h3 class="flex items-center gap-1.5 text-[15px] font-semibold text-pg-ink">
           <Watch class="h-3.5 w-3.5 text-pg-ink-muted" aria-hidden="true" />
           <span>手表设备台账</span>
         </h3>
@@ -268,7 +268,7 @@ async function save(path: string, method: 'PUT' | 'DELETE' | 'POST' = 'PUT', dat
             v-for="d in devices"
             :key="d.device_id"
             type="button"
-            class="apple-press rounded-lg border border-pg-border bg-pg-subtle px-2 py-1 font-mono text-[11px] font-medium text-pg-ink hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
+            class="apple-press rounded-lg border border-pg-border bg-pg-subtle px-2 py-1 font-mono text-[13px] font-medium text-pg-ink hover:border-zju-200 hover:bg-zju-50 hover:text-zju-800"
             @click="
               () => {
                 deviceId = d.device_id

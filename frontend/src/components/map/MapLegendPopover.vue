@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { BookOpen, Hospital, Navigation, X } from 'lucide-vue-next'
+import { BookOpen, Navigation, X } from 'lucide-vue-next'
 import {
   PopoverClose,
   PopoverContent,
@@ -14,6 +14,7 @@ import {
   TooltipTrigger
 } from 'reka-ui'
 import { usePathGuardStore } from '@/stores/pathguard'
+import { HOSPITAL_LEGEND_SVG } from './hospitalIcon'
 
 const props = withDefaults(
   defineProps<{
@@ -39,7 +40,7 @@ const isOpen = computed({
 <template>
   <section
     v-if="props.inline"
-    class="w-[min(88vw,276px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
+    class="w-[min(88vw,310px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
     role="dialog"
     aria-label="地图图例"
   >
@@ -48,7 +49,7 @@ const isOpen = computed({
         <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
           <BookOpen class="h-4 w-4" aria-hidden="true" />
         </div>
-        <h3 class="text-xs font-semibold text-[#0F172A]">图例</h3>
+        <h3 class="text-[15px] font-semibold text-[#0F172A]">图例</h3>
       </div>
       <button
         type="button"
@@ -60,9 +61,9 @@ const isOpen = computed({
       </button>
     </div>
 
-    <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-xs text-[#334155]">
+    <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-[14px] text-[#334155]">
       <div>
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">空间范围</div>
+        <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">空间范围</div>
         <ul class="space-y-1.5">
           <li class="flex items-center gap-2.5">
             <span class="inline-block h-3 w-4 shrink-0 rounded-sm border-2 border-[#003F88] bg-[#003F88]/15" />
@@ -92,35 +93,33 @@ const isOpen = computed({
       </div>
 
       <div class="border-t border-[#E2E8F0] pt-2.5">
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">人员与设施</div>
+        <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">人员与设施</div>
         <ul class="space-y-1.5">
           <li class="flex items-center gap-2.5">
-            <span class="inline-block h-3 w-3 shrink-0 rounded-full bg-[#2563A8] ring-2 ring-[#C5D7EE]" />
+            <span class="inline-block h-3.5 w-3.5 shrink-0 rounded-full bg-[#2563A8] ring-2 ring-[#C5D7EE]" />
             <span>常去地点</span>
           </li>
           <li class="flex items-center gap-2.5">
-            <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md border border-rose-200 bg-white text-rose-600 shadow-sm">
-              <Hospital class="h-2.5 w-2.5" aria-hidden="true" />
-            </span>
+            <span class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center" v-html="HOSPITAL_LEGEND_SVG" />
             <span>医院（13 级及以上显示）</span>
           </li>
           <li class="flex items-center gap-2.5">
-            <span class="inline-block h-3 w-3 shrink-0 rounded-full border-2 border-white bg-[#2B5B9E] shadow-sm" />
+            <span class="inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 border-white bg-[#2B5B9E] shadow-sm" />
             <span>在岗网格员</span>
           </li>
           <li class="flex items-center gap-2.5">
-            <span class="inline-block h-3 w-3 shrink-0 rounded-full border-2 border-white bg-amber-500 ring-2 ring-amber-200" />
+            <span class="inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 border-white bg-amber-500 ring-2 ring-amber-200" />
             <span>响应中网格员</span>
           </li>
         </ul>
       </div>
 
       <div class="border-t border-[#E2E8F0] pt-2.5">
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">救援路线</div>
+        <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">救援路线</div>
         <ul class="space-y-1.5">
           <li class="flex items-center gap-2.5">
             <span class="inline-block h-0.5 w-4 shrink-0 border-t-2 border-dashed border-amber-500" />
-            <span>网格员赶往老人</span>
+            <span>网格员骑电动车赶往</span>
           </li>
           <li class="flex items-center gap-2.5">
             <span class="inline-flex h-3 w-4 shrink-0 items-center justify-center">
@@ -138,8 +137,8 @@ const isOpen = computed({
       </div>
 
       <div class="border-t border-[#E2E8F0] pt-2.5">
-        <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">轨迹点状态</div>
-        <div class="flex items-center justify-between text-[11px]">
+        <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">轨迹点状态</div>
+        <div class="grid grid-cols-2 gap-y-1.5 text-[13px]">
           <span class="inline-flex items-center gap-1.5">
             <span class="inline-block h-2.5 w-2.5 rounded-full bg-[#003F88]" />
             有效
@@ -153,7 +152,7 @@ const isOpen = computed({
             漂移
           </span>
           <span class="inline-flex items-center gap-1">
-            <Navigation class="h-2.5 w-2.5 rotate-90 text-orange-600" aria-hidden="true" />
+            <Navigation class="h-3 w-3 rotate-90 text-orange-600" aria-hidden="true" />
             偏离
           </span>
         </div>
@@ -177,7 +176,7 @@ const isOpen = computed({
           <TooltipContent
             side="left"
             :side-offset="8"
-            class="z-[1150] rounded-md bg-[#0F172A] px-2 py-1 text-[11px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
+            class="z-[1150] rounded-md bg-[#0F172A] px-2.5 py-1 text-[13px] font-medium text-white shadow-[0_4px_12px_rgba(15,23,42,0.18)]"
           >
             图例
           </TooltipContent>
@@ -190,14 +189,14 @@ const isOpen = computed({
           align="end"
           :side-offset="12"
           :collision-padding="16"
-          class="pg-popover-anim z-[1100] w-[min(88vw,276px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)] outline-none"
+          class="pg-popover-anim z-[1100] w-[min(88vw,310px)] rounded-xl border border-[#D8E1EC] bg-white p-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.12)] outline-none"
         >
           <div class="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
             <div class="flex items-center gap-2">
               <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EEF4FB] text-[#003F88]">
                 <BookOpen class="h-4 w-4" aria-hidden="true" />
               </div>
-              <h3 class="text-xs font-semibold text-[#0F172A]">图例</h3>
+              <h3 class="text-[15px] font-semibold text-[#0F172A]">图例</h3>
             </div>
             <PopoverClose
               class="apple-press flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
@@ -207,9 +206,9 @@ const isOpen = computed({
             </PopoverClose>
           </div>
 
-          <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-xs text-[#334155]">
+          <div class="pg-scroll mt-2.5 max-h-[56vh] space-y-3 overflow-y-auto pr-0.5 text-[14px] text-[#334155]">
             <div>
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">空间范围</div>
+              <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">空间范围</div>
               <ul class="space-y-1.5">
                 <li class="flex items-center gap-2.5">
                   <span class="inline-block h-3 w-4 shrink-0 rounded-sm border-2 border-[#003F88] bg-[#003F88]/15" />
@@ -239,35 +238,33 @@ const isOpen = computed({
             </div>
 
             <div class="border-t border-[#E2E8F0] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">人员与设施</div>
+              <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">人员与设施</div>
               <ul class="space-y-1.5">
                 <li class="flex items-center gap-2.5">
-                  <span class="inline-block h-3 w-3 shrink-0 rounded-full bg-[#2563A8] ring-2 ring-[#C5D7EE]" />
+                  <span class="inline-block h-3.5 w-3.5 shrink-0 rounded-full bg-[#2563A8] ring-2 ring-[#C5D7EE]" />
                   <span>常去地点</span>
                 </li>
                 <li class="flex items-center gap-2.5">
-                  <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md border border-rose-200 bg-white text-rose-600 shadow-sm">
-                    <Hospital class="h-2.5 w-2.5" aria-hidden="true" />
-                  </span>
+                  <span class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center" v-html="HOSPITAL_LEGEND_SVG" />
                   <span>医院（13 级及以上显示）</span>
                 </li>
                 <li class="flex items-center gap-2.5">
-                  <span class="inline-block h-3 w-3 shrink-0 rounded-full border-2 border-white bg-[#2B5B9E] shadow-sm" />
+                  <span class="inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 border-white bg-[#2B5B9E] shadow-sm" />
                   <span>在岗网格员</span>
                 </li>
                 <li class="flex items-center gap-2.5">
-                  <span class="inline-block h-3 w-3 shrink-0 rounded-full border-2 border-white bg-amber-500 ring-2 ring-amber-200" />
+                  <span class="inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 border-white bg-amber-500 ring-2 ring-amber-200" />
                   <span>响应中网格员</span>
                 </li>
               </ul>
             </div>
 
             <div class="border-t border-[#E2E8F0] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">救援路线</div>
+              <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">救援路线</div>
               <ul class="space-y-1.5">
                 <li class="flex items-center gap-2.5">
                   <span class="inline-block h-0.5 w-4 shrink-0 border-t-2 border-dashed border-amber-500" />
-                  <span>网格员赶往老人</span>
+                  <span>网格员骑电动车赶往</span>
                 </li>
                 <li class="flex items-center gap-2.5">
                   <span class="h-[3px] w-4 shrink-0 rounded-full bg-[#2563A8]" />
@@ -281,8 +278,8 @@ const isOpen = computed({
             </div>
 
             <div class="border-t border-[#E2E8F0] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-semibold text-[#64748B]">轨迹点状态</div>
-              <div class="flex items-center justify-between text-[11px]">
+              <div class="mb-1.5 text-[13px] font-semibold text-[#64748B]">轨迹点状态</div>
+              <div class="grid grid-cols-2 gap-y-1.5 text-[13px]">
                 <span class="inline-flex items-center gap-1.5">
                   <span class="inline-block h-2.5 w-2.5 rounded-full bg-[#003F88]" />
                   有效
@@ -296,7 +293,7 @@ const isOpen = computed({
                   漂移
                 </span>
                 <span class="inline-flex items-center gap-1">
-                  <Navigation class="h-2.5 w-2.5 rotate-90 text-orange-600" aria-hidden="true" />
+                  <Navigation class="h-3 w-3 rotate-90 text-orange-600" aria-hidden="true" />
                   偏离
                 </span>
               </div>
